@@ -5,6 +5,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -49,8 +52,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -416,6 +422,8 @@ internal fun DeepProbeDialog(
     var upload by rememberSaveable(member) { mutableStateOf(false) }
     val url = endpoint.trim().toHttpUrlOrNull()?.takeIf { it.username.isEmpty() && it.password.isEmpty() }
     val locked = busy || cancelling
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     AlertDialog(
         onDismissRequest = { if (!locked) onDismiss() },
         title = { Text(stringResource(R.string.proxy_adaptive_deep_test) + " · " + member) },
@@ -429,11 +437,25 @@ internal fun DeepProbeDialog(
                     label = { Text(stringResource(R.string.proxy_adaptive_test_url)) },
                     singleLine = true,
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(modifier = Modifier.testTag("adaptive_probe_download"), selected = !upload, enabled = !locked, onClick = { upload = false })
-                    Text(stringResource(R.string.proxy_adaptive_download))
-                    RadioButton(modifier = Modifier.testTag("adaptive_probe_upload"), selected = upload, enabled = !locked, onClick = { upload = true })
-                    Text(stringResource(R.string.proxy_adaptive_upload))
+                Row(
+                    modifier = Modifier.fillMaxWidth().selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ProbeDirection(
+                        modifier = Modifier.weight(1f).testTag("adaptive_probe_download"),
+                        label = stringResource(R.string.traffic_download),
+                        selected = !upload,
+                        enabled = !locked,
+                        onSelect = { upload = false },
+                    )
+                    ProbeDirection(
+                        modifier = Modifier.weight(1f).testTag("adaptive_probe_upload"),
+                        label = stringResource(R.string.traffic_upload),
+                        selected = upload,
+                        enabled = !locked,
+                        onSelect = { upload = true },
+                    )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(modifier = Modifier.testTag("adaptive_probe_apply"), checked = apply, enabled = !locked, onCheckedChange = { apply = it })
@@ -453,14 +475,52 @@ internal fun DeepProbeDialog(
             }
         },
         confirmButton = {
-            TextButton(modifier = Modifier.testTag("adaptive_probe_start"), enabled = !locked && url != null, onClick = { url?.let { onConfirm(it.toString(), upload, apply) } }) {
+            TextButton(
+                modifier = Modifier.testTag("adaptive_probe_start"),
+                enabled = !locked && url != null,
+                onClick = {
+                    if (!locked && url != null) {
+                        focus.clearFocus()
+                        keyboard?.hide()
+                        onConfirm(url.toString(), upload, apply)
+                    }
+                },
+            ) {
                 if (locked) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 else Text(stringResource(R.string.proxy_adaptive_start))
             }
         },
         dismissButton = {
             if (locked) TextButton(modifier = Modifier.testTag("adaptive_probe_cancel"), enabled = !cancelling, onClick = onCancel) { Text(stringResource(android.R.string.cancel)) }
-            else TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.ok)) }
+            else TextButton(modifier = Modifier.testTag("adaptive_probe_close"), onClick = onDismiss) {
+                Text(stringResource(R.string.common_close))
+            }
         },
     )
+}
+
+
+@Composable
+private fun ProbeDirection(
+    modifier: Modifier,
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onSelect: () -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect)
+            .sizeIn(minHeight = 48.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, enabled = enabled, onClick = null)
+        Text(
+            text = label,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.meowzAndroid.mutedText,
+        )
+    }
 }
