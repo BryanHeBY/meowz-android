@@ -764,26 +764,8 @@ private fun ProxyGroupsRoute(
 
     val deepTesting by viewModel.deepTesting.collectAsStateWithLifecycle()
     val deepResult by viewModel.deepResult.collectAsStateWithLifecycle()
-    deepResult?.let { result ->
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = viewModel::dismissDeepResult,
-            title = { Text(stringResource(R.string.proxy_adaptive_deep_test)) },
-            text = {
-                Text(
-                    stringResource(
-                        R.string.proxy_adaptive_result,
-                        result.mbps,
-                        stringResource(if (result.applied) R.string.proxy_adaptive_applied else R.string.proxy_adaptive_not_applied),
-                    ),
-                )
-            },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = viewModel::dismissDeepResult) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            },
-        )
-    }
+    val deepError by viewModel.deepError.collectAsStateWithLifecycle()
+    val deepCancelling by viewModel.deepCancelling.collectAsStateWithLifecycle()
 
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { viewModel.stopTests() }
     ControllerActionNotice(viewModel.selectionFailed, R.string.proxy_groups_select_failed, snackbarHost)
@@ -806,6 +788,11 @@ private fun ProxyGroupsRoute(
             onSelectNode = viewModel::onSelectNode,
             onTestGroup = viewModel::onTestGroup,
             deepTesting = deepTesting,
+            deepCancelling = deepCancelling,
+            deepResult = deepResult,
+            deepError = deepError,
+            onDeepCancel = viewModel::onCancelDeepTest,
+            onDeepDismiss = viewModel::dismissDeepResult,
             onDeepTest = viewModel::onDeepTest,
             onRetry = viewModel::onRetry,
             onOpenNode = onOpenNode,

@@ -116,6 +116,10 @@ class MeowzAndroidApi private constructor(
         val probeDispatcher by lazy { Dispatcher().apply { maxRequestsPerHost = PROBE_CONCURRENCY } }
         // The engine answers only after download, with up to 15 s to connect and 60 s to read.
         val providerUpdate by lazy { client.newBuilder().readTimeout(90, TimeUnit.SECONDS).build() }
+        // A group cancel must not queue behind its own POST or other local API traffic.
+        val adaptiveCancel by lazy {
+            client.newBuilder().dispatcher(Dispatcher()).callTimeout(3, TimeUnit.SECONDS).build()
+        }
         val groupOrder by lazy { client.newBuilder().callTimeout(1, TimeUnit.SECONDS).build() }
     }
 
@@ -198,7 +202,19 @@ class MeowzAndroidApi private constructor(
             .followRedirects(false)
             .build()
         val body = execute(request, "adaptiveSpeedTest", client = scoped)
-        return decode("adaptiveSpeedTest") { json.decodeFromString<AdaptiveSpeedResult>(body) }
+        return decode("adaptiveSpeedTest") {
+            json.decodeFromString<AdaptiveSpeedResult>(body).also {
+                require(it.mbps.isFinite() && it.mbps >= 0 && it.bytes >= 0)
+            }
+        }
+    }
+
+    suspend fun cancelAdaptiveSpeedTest(group: String) {
+        val request = Request.Builder()
+            .url(adaptiveUrl(group).addPathSegment("speed-test").build())
+            .delete()
+            .build()
+        execute(request, "cancelAdaptiveSpeedTest", okCodes = setOf(204), client = clients.adaptiveCancel)
     }
 
     suspend fun selectProxy(group: String, name: String) {

@@ -15,4 +15,4 @@ private fun Double?.normalizedFraction(): Float? =
     this?.takeIf { it.isFinite() && it in 0.0..1.0 }?.toFloat()
 
 @Serializable
-data class AdaptiveSpeedResult(val mbps: Double, val applied: Boolean)
+data class AdaptiveSpeedResult(val mbps: Double, val applied: Boolean, val bytes: Long = 0)

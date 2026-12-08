@@ -2,6 +2,8 @@ package io.github.bryanheby.meowz.android.api
 
 import java.util.concurrent.TimeUnit
 import io.github.bryanheby.meowz.android.aidl.ByteTotals
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.mockwebserver.Dispatcher
@@ -73,7 +75,7 @@ class MeowzAndroidApiTest {
         val api = MeowzAndroidApi(baseUrl = server.url("/"), secret = "fixture")
         enqueue("""{"mbps":0.75,"applied":false,"bytes":100000}""")
         val result = api.adaptiveSpeedTest("test", "member", "https://example.test/up", upload = true, apply = false)
-        assertEquals(AdaptiveSpeedResult(0.75, false), result)
+        assertEquals(AdaptiveSpeedResult(0.75, false, 100000), result)
         val request = requireNotNull(server.takeRequest(1, TimeUnit.SECONDS))
         assertEquals("POST", request.method)
         assertEquals("/group/test/adaptive/speed-test", request.path)
@@ -86,6 +88,36 @@ class MeowzAndroidApiTest {
 
     private fun enqueue(body: String, code: Int = 200) {
         server.enqueue(MockResponse().setResponseCode(code).setBody(body))
+    }
+
+    @Test
+    fun `adaptive cancel addresses exactly the escaped active group`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(204))
+        api.cancelAdaptiveSpeedTest("office/a")
+        val request = requireNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+        assertEquals("DELETE", request.method)
+        assertEquals("/group/office%2Fa/adaptive/speed-test", request.path)
+    }
+
+    @Test
+    fun `cancel is sent while the matching probe POST is still pending`() = runTest {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        server.enqueue(MockResponse().setResponseCode(204))
+        val probe = async(Dispatchers.IO) {
+            api.adaptiveSpeedTest("office/a", "member", "https://example.test/object", upload = false, apply = true)
+        }
+        try {
+            val start = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+            assertEquals("POST", start.method)
+            assertTrue(start.body.readUtf8().contains("\"apply\":true"))
+            api.cancelAdaptiveSpeedTest("office/a")
+            val cancel = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS))
+            assertEquals("DELETE", cancel.method)
+            assertEquals(start.path, cancel.path)
+            assertFalse(probe.isCompleted)
+        } finally {
+            probe.cancel()
+        }
     }
 
     /**

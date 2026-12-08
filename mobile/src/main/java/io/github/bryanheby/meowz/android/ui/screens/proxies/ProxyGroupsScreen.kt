@@ -2,6 +2,7 @@ package io.github.bryanheby.meowz.android.ui.screens.proxies
 
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.mutableStateOf
@@ -9,6 +10,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
@@ -57,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import io.github.bryanheby.meowz.android.R
+import io.github.bryanheby.meowz.android.api.AdaptiveSpeedResult
 import io.github.bryanheby.meowz.android.api.ControllerStatus
 import io.github.bryanheby.meowz.android.bg.BaseService
 import io.github.bryanheby.meowz.android.ui.components.DelayBadge
@@ -79,6 +83,11 @@ fun ProxyGroupsScreen(
     onOpenNode: (node: String, testUrl: String?) -> Unit,
     modifier: Modifier = Modifier,
     deepTesting: Boolean = false,
+    deepCancelling: Boolean = false,
+    deepResult: AdaptiveSpeedResult? = null,
+    deepError: Boolean = false,
+    onDeepCancel: (String) -> Unit = {},
+    onDeepDismiss: () -> Unit = {},
     onDeepTest: (String, String, String, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
 ) {
     var deepGroup by rememberSaveable { mutableStateOf<String?>(null) }
@@ -87,13 +96,14 @@ fun ProxyGroupsScreen(
     val memberToTest = deepMember
     if (groupToTest != null && memberToTest != null) {
         DeepProbeDialog(
-            memberToTest,
-            onDismiss = { deepGroup = null; deepMember = null },
-            onConfirm = { url, upload, apply ->
-                deepGroup = null
-                deepMember = null
-                onDeepTest(groupToTest, memberToTest, url, upload, apply)
-            },
+            member = memberToTest,
+            busy = deepTesting,
+            cancelling = deepCancelling,
+            result = deepResult,
+            failed = deepError,
+            onDismiss = { deepGroup = null; deepMember = null; onDeepDismiss() },
+            onCancel = { onDeepCancel(groupToTest) },
+            onConfirm = { url, upload, apply -> onDeepTest(groupToTest, memberToTest, url, upload, apply) },
         )
     }
     LazyColumn(
@@ -142,7 +152,7 @@ fun ProxyGroupsScreen(
                     onSelectNode = { node -> onSelectNode(group.name, node) },
                     onOpenNode = { node -> onOpenNode(node, group.testUrl) },
                     onTest = { onTestGroup(group.name) },
-                    deepTesting = deepTesting,
+                    deepTesting = deepTesting || deepCancelling,
                     onDeepTest = { member -> deepGroup = group.name; deepMember = member },
                 )
             }
@@ -375,7 +385,14 @@ private fun ShareBadge(protocol: String, fraction: Float?) {
     Text(
         label,
         modifier = Modifier.background(
-            colors.accent.copy(alpha = if (fraction == null) 0.04f else 0.06f + fraction * 0.26f),
+            colors.accent.copy(
+                alpha = when {
+                    fraction == null -> 0.04f
+                    fraction <= 0f -> 0f
+                    MaterialTheme.colorScheme.surface.luminance() < 0.5f -> 0.38f * sqrt(fraction)
+                    else -> 0.22f * sqrt(fraction)
+                },
+            ),
             RoundedCornerShape(8.dp),
         ).padding(horizontal = 6.dp, vertical = 3.dp),
         color = MaterialTheme.colorScheme.onSurface,
@@ -384,38 +401,66 @@ private fun ShareBadge(protocol: String, fraction: Float?) {
 }
 
 @Composable
-private fun DeepProbeDialog(member: String, onDismiss: () -> Unit, onConfirm: (String, Boolean, Boolean) -> Unit) {
+internal fun DeepProbeDialog(
+    member: String,
+    busy: Boolean,
+    cancelling: Boolean,
+    result: AdaptiveSpeedResult?,
+    failed: Boolean,
+    onDismiss: () -> Unit,
+    onCancel: () -> Unit,
+    onConfirm: (String, Boolean, Boolean) -> Unit,
+) {
     var endpoint by rememberSaveable(member) { mutableStateOf("") }
     var apply by rememberSaveable(member) { mutableStateOf(true) }
     var upload by rememberSaveable(member) { mutableStateOf(false) }
     val url = endpoint.trim().toHttpUrlOrNull()?.takeIf { it.username.isEmpty() && it.password.isEmpty() }
+    val locked = busy || cancelling
     AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.proxy_adaptive_deep_test)) },
+        onDismissRequest = { if (!locked) onDismiss() },
+        title = { Text(stringResource(R.string.proxy_adaptive_deep_test) + " · " + member) },
         text = {
-            Column {
-                Text(member, style = MaterialTheme.typography.titleSmall)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = endpoint,
+                    modifier = Modifier.testTag("adaptive_probe_url"),
                     onValueChange = { endpoint = it },
+                    enabled = !locked,
                     label = { Text(stringResource(R.string.proxy_adaptive_test_url)) },
                     singleLine = true,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = upload, onCheckedChange = { upload = it })
+                    RadioButton(modifier = Modifier.testTag("adaptive_probe_download"), selected = !upload, enabled = !locked, onClick = { upload = false })
+                    Text(stringResource(R.string.proxy_adaptive_download))
+                    RadioButton(modifier = Modifier.testTag("adaptive_probe_upload"), selected = upload, enabled = !locked, onClick = { upload = true })
                     Text(stringResource(R.string.proxy_adaptive_upload))
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = apply, onCheckedChange = { apply = it })
+                    Checkbox(modifier = Modifier.testTag("adaptive_probe_apply"), checked = apply, enabled = !locked, onCheckedChange = { apply = it })
                     Text(stringResource(R.string.proxy_adaptive_apply))
+                }
+                if (failed) Text(stringResource(R.string.proxy_detail_failed), modifier = Modifier.testTag("adaptive_probe_error"), color = MaterialTheme.colorScheme.error)
+                if (result != null) {
+                    Text(
+                        modifier = Modifier.testTag("adaptive_probe_result"),
+                        text = stringResource(
+                            R.string.proxy_adaptive_result,
+                            result.mbps,
+                            stringResource(if (result.applied) R.string.proxy_adaptive_applied else R.string.proxy_adaptive_not_applied),
+                        ) + " · " + (result.bytes / 1024.0).roundToInt() + " KiB",
+                    )
                 }
             }
         },
         confirmButton = {
-            TextButton(enabled = url != null, onClick = { url?.let { onConfirm(it.toString(), upload, apply) } }) {
-                Text(stringResource(R.string.proxy_adaptive_start))
+            TextButton(modifier = Modifier.testTag("adaptive_probe_start"), enabled = !locked && url != null, onClick = { url?.let { onConfirm(it.toString(), upload, apply) } }) {
+                if (locked) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                else Text(stringResource(R.string.proxy_adaptive_start))
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) } },
+        dismissButton = {
+            if (locked) TextButton(modifier = Modifier.testTag("adaptive_probe_cancel"), enabled = !cancelling, onClick = onCancel) { Text(stringResource(android.R.string.cancel)) }
+            else TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.ok)) }
+        },
     )
 }
