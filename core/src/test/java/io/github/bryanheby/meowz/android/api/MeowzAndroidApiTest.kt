@@ -57,6 +57,33 @@ class MeowzAndroidApiTest {
         assertEquals(2, server.requestCount)
     }
 
+    @Test
+    fun `adaptive status preserves separate normalized shares and escapes group name`() = runTest {
+        enqueue("""{"weightsRevision":"fixture","members":[{"name":"test","share":0.75,"udpShare":0.25}]}""")
+        val member = requireNotNull(api.adaptiveStatus("a/b")).members.single()
+        assertEquals(0.75f, member.tcpFraction)
+        assertEquals(0.25f, member.udpFraction)
+        assertEquals("/group/a%2Fb/adaptive", requireNotNull(server.takeRequest(1, TimeUnit.SECONDS)).path)
+        enqueue("", 400)
+        assertNull(api.adaptiveStatus("plain-load-balance"))
+    }
+
+    @Test
+    fun `manual adaptive test posts byte and time bounds and observation opt out`() = runTest {
+        val api = MeowzAndroidApi(baseUrl = server.url("/"), secret = "fixture")
+        enqueue("""{"mbps":0.75,"applied":false,"bytes":100000}""")
+        val result = api.adaptiveSpeedTest("test", "member", "https://example.test/up", upload = true, apply = false)
+        assertEquals(AdaptiveSpeedResult(0.75, false), result)
+        val request = requireNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+        assertEquals("POST", request.method)
+        assertEquals("/group/test/adaptive/speed-test", request.path)
+        assertEquals("Bearer fixture", request.getHeader("Authorization"))
+        assertEquals(
+            """{"member":"member","direction":"upload","url":"https://example.test/up","max_bytes":1048576,"timeout_ms":5000,"apply":false}""",
+            request.body.readUtf8(),
+        )
+    }
+
     private fun enqueue(body: String, code: Int = 200) {
         server.enqueue(MockResponse().setResponseCode(code).setBody(body))
     }

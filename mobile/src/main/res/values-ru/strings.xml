@@ -597,4 +597,13 @@
     <string name="dns_clear_cache_busy">Очистка кеша DNS meowz…</string>
     <string name="dns_clear_cache_done">Кеш DNS meowz очищен</string>
     <string name="dns_clear_cache_failed">Не удалось очистить кеш DNS meowz</string>
+    <string name="proxy_adaptive_type">Адаптивная балансировка</string>
+    <string name="proxy_adaptive_deep_test">Углублённая проверка</string>
+    <string name="proxy_adaptive_test_url">Адрес для проверки (HTTP/HTTPS)</string>
+    <string name="proxy_adaptive_upload">Проверить отправку вместо загрузки</string>
+    <string name="proxy_adaptive_apply">Учитывать в статистике</string>
+    <string name="proxy_adaptive_start">Начать проверку</string>
+    <string name="proxy_adaptive_result">%1$.2f Мбит/с · %2$s</string>
+    <string name="proxy_adaptive_applied">Учтено</string>
+    <string name="proxy_adaptive_not_applied">Не учтено</string>
 </resources>

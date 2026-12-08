@@ -3,6 +3,8 @@ package io.github.bryanheby.meowz.android.ui.screens.proxies
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.bryanheby.meowz.android.api.AdaptiveGroupStatus
+import io.github.bryanheby.meowz.android.api.AdaptiveSpeedResult
 import io.github.bryanheby.meowz.android.api.ControllerAccess
 import io.github.bryanheby.meowz.android.api.ControllerSnapshot
 import io.github.bryanheby.meowz.android.api.ControllerStatus
@@ -17,6 +19,7 @@ import io.github.bryanheby.meowz.android.diagnostics.FaultDiagnostics
 import io.github.bryanheby.meowz.android.diagnostics.FaultKind
 import io.github.bryanheby.meowz.android.diagnostics.FaultProcess
 import io.github.bryanheby.meowz.android.database.ClashProfile
+import io.github.bryanheby.meowz.android.ui.screens.providers.adaptiveGroupNamesFromYaml
 import io.github.bryanheby.meowz.android.ui.screens.providers.proxyDialersFromYaml
 import io.github.bryanheby.meowz.android.vpn.ControllerSession
 import kotlinx.coroutines.CancellationException
@@ -57,6 +60,9 @@ data class ProxyGroupUi(
     val testUrl: String? = null,
     /** Share of members tested while a latency test runs; `null` otherwise. */
     val testProgress: Float? = null,
+    val adaptive: AdaptiveGroupStatus? = null,
+    val adaptiveConfigured: Boolean = false,
+    val selectable: Boolean = !type.equals("LoadBalance", ignoreCase = true),
 )
 
 @Immutable
@@ -83,6 +89,12 @@ class ProxyGroupsViewModel(
     private val reload = MutableStateFlow(0L)
     private val expanded = MutableStateFlow<String?>(null)
     private val groupTests = MutableStateFlow<Map<String, GroupTestProgress>>(emptyMap())
+    private var deepJob: Job? = null
+    private val _deepResult = MutableStateFlow<AdaptiveSpeedResult?>(null)
+    val deepResult: StateFlow<AdaptiveSpeedResult?> = _deepResult
+    private val _deepTesting = MutableStateFlow(false)
+    val deepTesting: StateFlow<Boolean> = _deepTesting
+
     private val testJobs = HashMap<String, Job>()
     private val selection = Mutex()
     private val _selectionFailed = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -95,9 +107,23 @@ class ProxyGroupsViewModel(
         val mode = api.configs().routeMode
         val proxies = api.proxies()
         val pending = api.proxyProviders().any { it.awaitingFirstUpdate }
-        val dialers = loadDialers(session)
+        val yaml = loadActiveProfile(session)
+        val dialers = yaml?.let(::proxyDialersFromYaml).orEmpty()
+        val adaptiveNames = yaml?.let(::adaptiveGroupNamesFromYaml).orEmpty()
         controller.requireCurrent(session)
-        GroupsRead(proxies.rows(mode, dialers), pending)
+        val rows = proxies.rows(mode, dialers, adaptiveNames)
+        val expandedName = expanded.value
+        val active = rows.firstOrNull { it.name == expandedName && !it.selectable }
+        val adaptive = active?.let {
+            try {
+                api.adaptiveStatus(it.name)
+            } catch (e: MeowzAndroidApiException) {
+                Timber.w(e, "loading adaptive group status failed")
+                null
+            }
+        }
+        controller.requireCurrent(session)
+        GroupsRead(rows.map { if (it.name == active?.name) it.copy(adaptive = adaptive) else it }, pending)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), ControllerSnapshot())
 
     val uiState: StateFlow<ProxyGroupsUiState> = combine(
@@ -131,10 +157,15 @@ class ProxyGroupsViewModel(
         testJobs.clear()
         jobs.forEach { it.cancel() }
         groupTests.value = emptyMap()
+        deepJob?.cancel()
+        deepJob = null
+        _deepResult.value = null
+        _deepTesting.value = false
     }
 
     fun onToggleExpanded(group: String) {
         expanded.value = if (expanded.value == group) null else group
+        onRetry()
     }
 
     fun onRetry() {
@@ -144,7 +175,7 @@ class ProxyGroupsViewModel(
     fun onSelectNode(group: String, node: String) {
         val session = currentGroups() ?: return
         val target = snapshot.value.value?.rows?.firstOrNull { it.name == group } ?: return
-        if (target.nodes.none { it.name == node }) return
+        if (!target.selectable || target.nodes.none { it.name == node }) return
         viewModelScope.launch {
             selection.withLock {
                 if (!controller.isCurrent(session)) return@withLock
@@ -164,6 +195,41 @@ class ProxyGroupsViewModel(
                 if (controller.isCurrent(session)) onRetry()
             }
         }
+    }
+
+    fun onDeepTest(group: String, member: String, url: String, upload: Boolean, apply: Boolean) {
+        if (_deepTesting.value) return
+        val session = currentGroups() ?: return
+        val target = snapshot.value.value?.rows?.firstOrNull { it.name == group } ?: return
+        if (target.adaptive?.members?.none { it.name == member } != false) return
+        _deepResult.value = null
+        _deepTesting.value = true
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val result = controller.write(session) {
+                    apiForSession(session).adaptiveSpeedTest(group, member, url, upload, apply)
+                }
+                if (controller.isCurrent(session)) {
+                    _deepResult.value = result
+                    onRetry()
+                }
+            } catch (e: MeowzAndroidApiException) {
+                if (controller.isCurrent(session)) {
+                    _testFailed.tryEmit(Unit)
+                }
+            } finally {
+                if (deepJob === coroutineContext.job) {
+                    deepJob = null
+                    _deepTesting.value = false
+                }
+            }
+        }
+        deepJob = job
+        job.start()
+    }
+
+    fun dismissDeepResult() {
+        _deepResult.value = null
     }
 
     fun onTestGroup(group: String) {
@@ -203,13 +269,13 @@ class ProxyGroupsViewModel(
     }
 
     // Editor selection may point to a different profile while this session is running.
-    private suspend fun loadDialers(session: ControllerSession): Map<String, String> = try {
-        session.profileId?.let { loadProfileYaml(it)?.let(::proxyDialersFromYaml) }.orEmpty()
+    private suspend fun loadActiveProfile(session: ControllerSession): String? = try {
+        session.profileId?.let { loadProfileYaml(it) }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        Timber.w(e, "loading proxy dialers failed")
-        emptyMap()
+        Timber.w(e, "loading proxy group metadata failed")
+        null
     }
 
     private fun currentGroups(): ControllerSession? = snapshot.value.let { data ->
@@ -217,12 +283,17 @@ class ProxyGroupsViewModel(
     }
 }
 
-private fun ProxiesResult.rows(mode: RouteMode?, dialers: Map<String, String>): List<ProxyGroupUi> = visibleGroups(mode).map { group ->
+private fun ProxiesResult.rows(
+    mode: RouteMode?,
+    dialers: Map<String, String>,
+    adaptiveNames: Set<String>,
+): List<ProxyGroupUi> = visibleGroups(mode).map { group ->
     ProxyGroupUi(
         name = group.name,
         type = group.type,
         now = group.now,
         testUrl = group.testUrl,
+        adaptiveConfigured = group.type == "LoadBalance" && group.name in adaptiveNames,
         nodes = group.all.map { name ->
             val node = proxies[name]
             val member = groups[name]

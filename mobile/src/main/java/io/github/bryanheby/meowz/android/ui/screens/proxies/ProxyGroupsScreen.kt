@@ -1,5 +1,14 @@
 package io.github.bryanheby.meowz.android.ui.screens.proxies
 
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import kotlin.math.roundToInt
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
@@ -69,7 +78,24 @@ fun ProxyGroupsScreen(
     onRetry: () -> Unit,
     onOpenNode: (node: String, testUrl: String?) -> Unit,
     modifier: Modifier = Modifier,
+    deepTesting: Boolean = false,
+    onDeepTest: (String, String, String, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
 ) {
+    var deepGroup by rememberSaveable { mutableStateOf<String?>(null) }
+    var deepMember by rememberSaveable { mutableStateOf<String?>(null) }
+    val groupToTest = deepGroup
+    val memberToTest = deepMember
+    if (groupToTest != null && memberToTest != null) {
+        DeepProbeDialog(
+            memberToTest,
+            onDismiss = { deepGroup = null; deepMember = null },
+            onConfirm = { url, upload, apply ->
+                deepGroup = null
+                deepMember = null
+                onDeepTest(groupToTest, memberToTest, url, upload, apply)
+            },
+        )
+    }
     LazyColumn(
         modifier = modifier
             .fillMaxWidth()
@@ -116,6 +142,8 @@ fun ProxyGroupsScreen(
                     onSelectNode = { node -> onSelectNode(group.name, node) },
                     onOpenNode = { node -> onOpenNode(node, group.testUrl) },
                     onTest = { onTestGroup(group.name) },
+                    deepTesting = deepTesting,
+                    onDeepTest = { member -> deepGroup = group.name; deepMember = member },
                 )
             }
         }
@@ -188,6 +216,8 @@ private fun ProxyGroupCard(
     onSelectNode: (String) -> Unit,
     onOpenNode: (String) -> Unit,
     onTest: () -> Unit,
+    deepTesting: Boolean,
+    onDeepTest: (String) -> Unit,
 ) {
     val colors = MaterialTheme.meowzAndroid
     val chevronRotation by animateFloatAsState(
@@ -206,7 +236,11 @@ private fun ProxyGroupCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(text = group.name, style = MaterialTheme.typography.titleMedium)
                 Text(
-                    text = "${group.type} · ${group.now}",
+                    text = when {
+                        group.adaptive != null || group.adaptiveConfigured -> stringResource(R.string.proxy_adaptive_type)
+                        group.now.isBlank() || !group.selectable -> group.type
+                        else -> "${group.type} · ${group.now}"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.mutedText,
                 )
@@ -250,9 +284,22 @@ private fun ProxyGroupCard(
                 group.nodes.forEach { node ->
                     ProxyNodeRow(
                         node = node,
-                        onClick = { onSelectNode(node.name) },
+                        selectable = group.selectable,
+                        onClick = { if (group.selectable) onSelectNode(node.name) else onOpenNode(node.name) },
                         onLongClick = { onOpenNode(node.name) },
                     )
+                    group.adaptive?.members?.firstOrNull { it.name == node.name }?.let { member ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ShareBadge("TCP", member.tcpFraction)
+                            ShareBadge("UDP", member.udpFraction)
+                            TextButton(enabled = !deepTesting, onClick = { onDeepTest(node.name) }) {
+                                Text(stringResource(R.string.proxy_adaptive_deep_test))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -260,7 +307,7 @@ private fun ProxyGroupCard(
 }
 
 @Composable
-private fun ProxyNodeRow(node: ProxyNodeUi, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun ProxyNodeRow(node: ProxyNodeUi, selectable: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     val colors = MaterialTheme.meowzAndroid
     val haptics = LocalHapticFeedback.current
     Row(
@@ -277,17 +324,19 @@ private fun ProxyNodeRow(node: ProxyNodeUi, onClick: () -> Unit, onLongClick: ()
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = if (node.selected) {
-                Icons.Filled.CheckCircle
-            } else {
-                Icons.Filled.RadioButtonUnchecked
-            },
-            contentDescription = null,
-            tint = if (node.selected) colors.accent else colors.mutedText.copy(alpha = 0.5f),
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(Modifier.size(12.dp))
+        if (selectable) {
+            Icon(
+                imageVector = if (node.selected) {
+                    Icons.Filled.CheckCircle
+                } else {
+                    Icons.Filled.RadioButtonUnchecked
+                },
+                contentDescription = null,
+                tint = if (node.selected) colors.accent else colors.mutedText.copy(alpha = 0.5f),
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.size(12.dp))
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(text = node.name, style = MaterialTheme.typography.bodyMedium)
             val dialer = node.dialer?.let { stringResource(R.string.proxy_node_dialer, it) }
@@ -316,4 +365,57 @@ private fun ProxyNodeRow(node: ProxyNodeUi, onClick: () -> Unit, onLongClick: ()
             timedOut = node.delay == NodeDelay.TimedOut,
         )
     }
+}
+
+
+@Composable
+private fun ShareBadge(protocol: String, fraction: Float?) {
+    val colors = MaterialTheme.meowzAndroid
+    val label = if (fraction == null) "$protocol —" else "$protocol ${(fraction * 100).roundToInt()}%"
+    Text(
+        label,
+        modifier = Modifier.background(
+            colors.accent.copy(alpha = if (fraction == null) 0.04f else 0.06f + fraction * 0.26f),
+            RoundedCornerShape(8.dp),
+        ).padding(horizontal = 6.dp, vertical = 3.dp),
+        color = MaterialTheme.colorScheme.onSurface,
+        style = MaterialTheme.typography.labelMedium,
+    )
+}
+
+@Composable
+private fun DeepProbeDialog(member: String, onDismiss: () -> Unit, onConfirm: (String, Boolean, Boolean) -> Unit) {
+    var endpoint by rememberSaveable(member) { mutableStateOf("") }
+    var apply by rememberSaveable(member) { mutableStateOf(true) }
+    var upload by rememberSaveable(member) { mutableStateOf(false) }
+    val url = endpoint.trim().toHttpUrlOrNull()?.takeIf { it.username.isEmpty() && it.password.isEmpty() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.proxy_adaptive_deep_test)) },
+        text = {
+            Column {
+                Text(member, style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(
+                    value = endpoint,
+                    onValueChange = { endpoint = it },
+                    label = { Text(stringResource(R.string.proxy_adaptive_test_url)) },
+                    singleLine = true,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = upload, onCheckedChange = { upload = it })
+                    Text(stringResource(R.string.proxy_adaptive_upload))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = apply, onCheckedChange = { apply = it })
+                    Text(stringResource(R.string.proxy_adaptive_apply))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = url != null, onClick = { url?.let { onConfirm(it.toString(), upload, apply) } }) {
+                Text(stringResource(R.string.proxy_adaptive_start))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) } },
+    )
 }

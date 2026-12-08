@@ -588,4 +588,13 @@
     <string name="dns_clear_cache_busy">Clearing meowz DNS cache…</string>
     <string name="dns_clear_cache_done">meowz DNS cache cleared</string>
     <string name="dns_clear_cache_failed">Could not clear meowz DNS cache</string>
+    <string name="proxy_adaptive_type">Adaptive load balance</string>
+    <string name="proxy_adaptive_deep_test">Deep test</string>
+    <string name="proxy_adaptive_test_url">Test URL (HTTP/HTTPS)</string>
+    <string name="proxy_adaptive_upload">Test upload instead of download</string>
+    <string name="proxy_adaptive_apply">Include in observations</string>
+    <string name="proxy_adaptive_start">Start test</string>
+    <string name="proxy_adaptive_result">%1$.2f Mbps · %2$s</string>
+    <string name="proxy_adaptive_applied">Applied</string>
+    <string name="proxy_adaptive_not_applied">Not applied</string>
 </resources>

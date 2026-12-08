@@ -567,4 +567,13 @@
     <string name="dns_clear_cache_busy">正在清除 meowz DNS 缓存…</string>
     <string name="dns_clear_cache_done">已清除 meowz DNS 缓存</string>
     <string name="dns_clear_cache_failed">无法清除 meowz DNS 缓存</string>
+    <string name="proxy_adaptive_type">自适应负载均衡</string>
+    <string name="proxy_adaptive_deep_test">深度测试</string>
+    <string name="proxy_adaptive_test_url">测试地址（HTTP/HTTPS）</string>
+    <string name="proxy_adaptive_upload">测试上传而非下载</string>
+    <string name="proxy_adaptive_apply">加入观测数据</string>
+    <string name="proxy_adaptive_start">开始测试</string>
+    <string name="proxy_adaptive_result">%1$.2f Mbps · %2$s</string>
+    <string name="proxy_adaptive_applied">已加入观测</string>
+    <string name="proxy_adaptive_not_applied">未加入观测</string>
 </resources>

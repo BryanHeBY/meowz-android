@@ -567,4 +567,13 @@
     <string name="dns_clear_cache_busy">Đang xóa bộ nhớ đệm DNS của meowz…</string>
     <string name="dns_clear_cache_done">Đã xóa bộ nhớ đệm DNS của meowz</string>
     <string name="dns_clear_cache_failed">Không thể xóa bộ nhớ đệm DNS của meowz</string>
+    <string name="proxy_adaptive_type">Cân bằng tải thích ứng</string>
+    <string name="proxy_adaptive_deep_test">Kiểm tra chuyên sâu</string>
+    <string name="proxy_adaptive_test_url">Địa chỉ kiểm tra (HTTP/HTTPS)</string>
+    <string name="proxy_adaptive_upload">Kiểm tra tải lên thay vì tải xuống</string>
+    <string name="proxy_adaptive_apply">Đưa vào dữ liệu quan sát</string>
+    <string name="proxy_adaptive_start">Bắt đầu kiểm tra</string>
+    <string name="proxy_adaptive_result">%1$.2f Mbps · %2$s</string>
+    <string name="proxy_adaptive_applied">Đã áp dụng</string>
+    <string name="proxy_adaptive_not_applied">Chưa áp dụng</string>
 </resources>

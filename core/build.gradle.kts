@@ -23,8 +23,8 @@ setupCore()
 val prepareMeowz = tasks.register<PrepareMeowzAndroidBundle>("prepareMeowzAndroidBundle") {
     group = "build setup"
     description = "Verify and unpack the pinned MeowZ Android Full release"
-    releaseTag.set("v1.3.0")
-    archiveSha256.set("7c899e8d260eb2c7bde7deea611a5e0baec4edac317511e8ef94df107a0e1fb0")
+    releaseTag.set("v1.4.0")
+    archiveSha256.set("ab906580763f206d5e3da88f1049daefbd7891aab0d07f0619a0a065399e3e5c")
     localArchive.set(layout.file(providers.gradleProperty("MEOWZ_ANDROID_ZIP").map { rootProject.file(it) }))
     bundleDirectory.set(layout.buildDirectory.dir("meowz/android-bundle"))
 }
@@ -189,7 +189,7 @@ tasks.matching { it.name.startsWith("cargoBuild") }.configureEach {
     inputs.dir(prepareMeowz.flatMap { it.bundleDirectory })
     inputs.property("withZeroTier", withZeroTier)
     doFirst {
-        check(withZeroTier) { "MeowZ v1.3.0 provides an Android Full release ZIP only." }
+        check(withZeroTier) { "MeowZ v1.4.0 provides an Android Full release ZIP only." }
     }
 }
 

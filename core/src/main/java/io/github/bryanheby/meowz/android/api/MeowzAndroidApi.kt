@@ -18,6 +18,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -162,6 +164,41 @@ class MeowzAndroidApi private constructor(
             .build()
         val body = execute(request, "proxy")
         return decode("proxy") { ProxyInfo.parse(json.parseToJsonElement(body).jsonObject) }
+    }
+
+    private fun adaptiveUrl(group: String) =
+        baseUrl.newBuilder().addPathSegment("group").addPathSegment(group).addPathSegment("adaptive")
+
+    suspend fun adaptiveStatus(group: String): AdaptiveGroupStatus? {
+        val body = try {
+            execute(Request.Builder().url(adaptiveUrl(group).build()).build(), "adaptiveStatus", client = clients.groupOrder)
+        } catch (e: MeowzAndroidApiException.Http) {
+            if (e.code == 400 || e.code == 404) return null
+            throw e
+        }
+        return decode("adaptiveStatus") { json.decodeFromString<AdaptiveGroupStatus>(body) }
+    }
+
+    suspend fun adaptiveSpeedTest(group: String, member: String, url: String, upload: Boolean, apply: Boolean): AdaptiveSpeedResult {
+        val payload = buildJsonObject {
+            put("member", member)
+            put("direction", if (upload) "upload" else "download")
+            put("url", url)
+            put("max_bytes", 1048576)
+            put("timeout_ms", 5000)
+            put("apply", apply)
+        }
+        val request = Request.Builder()
+            .url(adaptiveUrl(group).addPathSegment("speed-test").build())
+            .post(payload.toString().toRequestBody(JSON_MEDIA))
+            .build()
+        val scoped = client.newBuilder()
+            .callTimeout(8, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .followRedirects(false)
+            .build()
+        val body = execute(request, "adaptiveSpeedTest", client = scoped)
+        return decode("adaptiveSpeedTest") { json.decodeFromString<AdaptiveSpeedResult>(body) }
     }
 
     suspend fun selectProxy(group: String, name: String) {

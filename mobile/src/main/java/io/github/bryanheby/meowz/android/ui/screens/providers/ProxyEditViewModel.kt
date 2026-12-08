@@ -702,6 +702,24 @@ internal fun proxyDialersFromYaml(yaml: String): Map<String, String> {
     }.toMap()
 }
 
+/** Cosmetic preclassification only; live commands still require the runtime's adaptive status. */
+internal fun adaptiveGroupNamesFromYaml(yaml: String): Set<String> {
+    val lines = yaml.replace("\r\n", "\n").split('\n')
+    return yamlListLocations(lines, "proxy-groups").mapNotNull { location ->
+        val values = if (location.flow) {
+            parseFlowValues(lines[location.start])
+                .map { ParsedValue(it.first, yamlScalar(it.second), inferFieldKind(it.first, it.second)) }
+        } else {
+            val block = blockProxyLines(lines, location)
+            parseBlockValues(block, 0, block.size)
+        }
+        fun value(key: String) = values.firstOrNull { it.path == key }?.value
+        value("name")?.takeIf {
+            it.isNotBlank() && value("type") == "load-balance" && value("strategy") == "adaptive"
+        }
+    }.toSet()
+}
+
 /** Named routing targets in the saved profile; nested member lists are not targets. */
 internal fun proxyTargetNamesFromYaml(yaml: String): List<String> {
     val lines = yaml.replace("\r\n", "\n").split('\n')
