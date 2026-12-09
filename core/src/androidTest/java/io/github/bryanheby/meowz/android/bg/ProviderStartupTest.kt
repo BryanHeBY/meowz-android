@@ -12,6 +12,7 @@ import io.github.bryanheby.meowz.android.database.ClashProfile
 import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -33,7 +34,9 @@ class ProviderStartupTest {
     fun delayedProviderDoesNotBlockMainAndPopulatesItsGroup() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()
         Core.init(app)
-        val configDir = File(app.cacheDir, "meowz-engine-test").apply { mkdirs() }
+        val configDir = MeowzAndroidInstance.homeDir(app)
+        // The native engine home is process-wide. Only clean this test's provider cache.
+        val cacheDir = File(configDir, "provider-startup-${UUID.randomUUID()}").apply { check(mkdir()) }
         val requested = CountDownLatch(1)
         val releaseResponse = CountDownLatch(1)
         val mainAlive = CountDownLatch(1)
@@ -63,7 +66,7 @@ class ProviderStartupTest {
               remote:
                 type: http
                 url: http://127.0.0.1:${server.localPort}/nodes.yaml
-                path: ./nodes.yaml
+                path: ./${cacheDir.name}/nodes.yaml
                 interval: 3600
             proxy-groups:
               - name: selected
@@ -100,7 +103,7 @@ class ProviderStartupTest {
                 responder.join(10_000)
                 instance.stop()
             }
-            configDir.deleteRecursively()
+            cacheDir.deleteRecursively()
         }
     }
 }

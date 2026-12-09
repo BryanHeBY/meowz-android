@@ -6,7 +6,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.bryanheby.meowz.android.Core
 import io.github.bryanheby.meowz.android.core.MeowzAndroidCore
 import io.github.bryanheby.meowz.android.database.ClashProfile
-import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import kotlin.concurrent.thread
@@ -40,7 +39,7 @@ class ProxyProbeTest {
     fun probesRunThroughTheNamedProxyOfTheRunningEngine() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()
         Core.init(app)
-        val configDir = File(app.cacheDir, "meowz-engine-test").apply { mkdirs() }
+        val configDir = MeowzAndroidInstance.homeDir(app)
         val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
         val responder = thread(isDaemon = true) {
             try {
@@ -87,7 +86,6 @@ class ProxyProbeTest {
                 responder.join(10_000)
                 instance.stop()
             }
-            configDir.deleteRecursively()
         }
     }
 }

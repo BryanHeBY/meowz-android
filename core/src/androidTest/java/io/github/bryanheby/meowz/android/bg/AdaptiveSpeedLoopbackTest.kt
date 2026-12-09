@@ -7,7 +7,6 @@ import io.github.bryanheby.meowz.android.Core
 import io.github.bryanheby.meowz.android.api.MeowzAndroidApi
 import io.github.bryanheby.meowz.android.database.ClashProfile
 import java.io.BufferedInputStream
-import java.io.File
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -27,7 +26,7 @@ class AdaptiveSpeedLoopbackTest {
     @Test fun authenticatedControllerRunsDownloadAndUploadThroughEachNamedMember() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()
         Core.init(app)
-        val directory = File(app.cacheDir, "meowz-adaptive-speed-test").apply { mkdirs() }
+        val directory = MeowzAndroidInstance.homeDir(app)
         val instance = MeowzAndroidInstance(ClashProfile(
             name = "Adaptive fixture",
             yamlContent = """
@@ -98,7 +97,6 @@ class AdaptiveSpeedLoopbackTest {
         } finally {
             methods.shutdownNow()
             withContext(Dispatchers.IO) { instance.stop() }
-            directory.deleteRecursively()
         }
     }
 
