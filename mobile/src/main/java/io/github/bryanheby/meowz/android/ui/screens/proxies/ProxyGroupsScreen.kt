@@ -54,6 +54,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -496,15 +497,25 @@ private fun ShareBadge(protocol: String, share: SchedulingShare, tint: Float, mo
             if (tenths % 10 == 0) "${tenths / 10}%" else "${tenths / 10}.${tenths % 10}%"
         }
     }
+    val compact = when (share) {
+        SchedulingShare.Unsupported -> "×"
+        is SchedulingShare.Unavailable -> "!"
+        else -> label
+    }
+    val accessibility = if (compact == label) Modifier else Modifier.clearAndSetSemantics {
+        contentDescription = "$protocol $label"
+    }
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     Text(
-        "$protocol $label",
-        modifier = modifier
+        "$protocol $compact",
+        modifier = modifier.then(accessibility)
             .background(colors.accent.copy(alpha = 0.05f + tint * if (dark) 0.15f else 0.10f), RoundedCornerShape(8.dp))
             .padding(horizontal = 5.dp, vertical = 3.dp),
         color = MaterialTheme.colorScheme.onSurface,
         style = MaterialTheme.typography.labelMedium,
         textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
     )
 }
 

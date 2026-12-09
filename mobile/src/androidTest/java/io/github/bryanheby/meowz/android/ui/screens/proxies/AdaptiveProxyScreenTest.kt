@@ -1,17 +1,21 @@
 package io.github.bryanheby.meowz.android.ui.screens.proxies
 
 import android.graphics.Bitmap
+import android.os.SystemClock
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.bryanheby.meowz.android.R
@@ -97,14 +101,19 @@ class AdaptiveProxyScreenTest {
         compose.runOnIdle { assertEquals(1, starts) }
         compose.onAllNodesWithTag("adaptive_probe_result")[0].assertExists()
         screenshot("adaptive-android-completed.png")
+        // The short-screen dialog keeps all six results scrollable, rather than clipping the last direction.
+        val finalResult = compose.onAllNodesWithTag("adaptive_probe_result")[5]
+        finalResult.performScrollTo().assertIsDisplayed()
+        screenshot("adaptive-android-completed-scrolled.png")
         compose.onNodeWithTag("adaptive_probe_close").performClick()
         compose.onNodeWithTag("adaptive_probe_site").assertDoesNotExist()
         compose.onNodeWithText("TCP 67%").assertExists()
         compose.onNodeWithText("UDP 85%").assertExists()
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        compose.onNodeWithContentDescription("UDP " + app.getString(R.string.proxy_adaptive_unsupported)).assertExists()
         screenshot("adaptive-android-after-close.png")
 
         compose.onNodeWithTag("adaptive_sort").performClick()
-        val app = InstrumentationRegistry.getInstrumentation().targetContext
         compose.onNodeWithText(app.getString(R.string.proxy_adaptive_sort_udp)).performClick()
         val highestUdp = compose.onNodeWithText("nb", useUnmergedTree = true).fetchSemanticsNode()
         val lowerUdp = compose.onNodeWithText("hy", useUnmergedTree = true).fetchSemanticsNode()
@@ -118,6 +127,9 @@ class AdaptiveProxyScreenTest {
         compose.waitForIdle()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         if (InstrumentationRegistry.getArguments().getString("adaptiveScreenshots") != "true") return
+        // Compose semantics are idle before the platform window exit/enter transition finishes.
+        SystemClock.sleep(550)
+        instrumentation.waitForIdleSync()
         val directory = File(instrumentation.targetContext.filesDir, "adaptive-screenshots").apply { mkdirs() }
         val bitmap = checkNotNull(instrumentation.uiAutomation.takeScreenshot())
         try {
