@@ -577,4 +577,16 @@
     <string name="proxy_adaptive_applied">已加入观测</string>
     <string name="proxy_adaptive_not_applied">未加入观测</string>
     <string name="proxy_adaptive_download">下载</string>
+    <string name="proxy_adaptive_latency">测延迟</string>
+    <string name="proxy_adaptive_sort">按调度占比排序</string>
+    <string name="proxy_adaptive_sort_source">配置顺序</string>
+    <string name="proxy_adaptive_sort_tcp">TCP 占比</string>
+    <string name="proxy_adaptive_sort_udp">UDP 占比</string>
+    <string name="proxy_adaptive_unsupported">不支持</string>
+    <string name="proxy_adaptive_unavailable">暂不可用</string>
+    <string name="proxy_adaptive_site">测速站点</string>
+    <string name="proxy_adaptive_waiting">等待测试</string>
+    <string name="proxy_adaptive_busy">测速忙碌或中断</string>
+    <string name="proxy_adaptive_cancelled">已取消</string>
+    <string name="proxy_adaptive_skipped">已跳过</string>
 </resources>

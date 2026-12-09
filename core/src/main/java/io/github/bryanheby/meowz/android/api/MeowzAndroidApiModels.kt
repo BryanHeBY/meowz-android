@@ -75,6 +75,7 @@ data class Proxy(
     val history: List<ProxyHistory>,
     /** Empty for inline proxies, null if the engine does not report provenance. */
     val providerName: String? = null,
+    val udpSupported: Boolean? = null,
 ) {
     /** Delay of the most recent probe; 0 when never tested or timed out. */
     val latestDelay: Int get() = history.lastOrNull()?.delay ?: 0
@@ -268,6 +269,7 @@ data class ProxiesResult(
                         type = type,
                         history = data.historyList(),
                         providerName = (data["provider-name"] as? JsonPrimitive)?.contentOrNull,
+                        udpSupported = (data["udp"] as? JsonPrimitive)?.booleanOrNull,
                     )
                 }
             }

@@ -598,4 +598,16 @@
     <string name="proxy_adaptive_applied">Applied</string>
     <string name="proxy_adaptive_not_applied">Not applied</string>
     <string name="proxy_adaptive_download">Download</string>
+    <string name="proxy_adaptive_latency">Test latency</string>
+    <string name="proxy_adaptive_sort">Sort by scheduling share</string>
+    <string name="proxy_adaptive_sort_source">Configuration order</string>
+    <string name="proxy_adaptive_sort_tcp">TCP share</string>
+    <string name="proxy_adaptive_sort_udp">UDP share</string>
+    <string name="proxy_adaptive_unsupported">Unsupported</string>
+    <string name="proxy_adaptive_unavailable">Unavailable</string>
+    <string name="proxy_adaptive_site">Test site</string>
+    <string name="proxy_adaptive_waiting">Waiting</string>
+    <string name="proxy_adaptive_busy">Test busy or interrupted</string>
+    <string name="proxy_adaptive_cancelled">Cancelled</string>
+    <string name="proxy_adaptive_skipped">Skipped</string>
 </resources>

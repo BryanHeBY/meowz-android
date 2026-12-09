@@ -763,7 +763,7 @@ private fun ProxyGroupsRoute(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
     val deepTesting by viewModel.deepTesting.collectAsStateWithLifecycle()
-    val deepResult by viewModel.deepResult.collectAsStateWithLifecycle()
+    val deepResults by viewModel.deepResults.collectAsStateWithLifecycle()
     val deepError by viewModel.deepError.collectAsStateWithLifecycle()
     val deepCancelling by viewModel.deepCancelling.collectAsStateWithLifecycle()
 
@@ -787,9 +787,10 @@ private fun ProxyGroupsRoute(
             onToggleExpanded = viewModel::onToggleExpanded,
             onSelectNode = viewModel::onSelectNode,
             onTestGroup = viewModel::onTestGroup,
+            onTestNode = viewModel::onTestNode,
             deepTesting = deepTesting,
             deepCancelling = deepCancelling,
-            deepResult = deepResult,
+            deepResults = deepResults,
             deepError = deepError,
             onDeepCancel = viewModel::onCancelDeepTest,
             onDeepDismiss = viewModel::dismissDeepResult,

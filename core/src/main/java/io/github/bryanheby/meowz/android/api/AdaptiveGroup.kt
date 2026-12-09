@@ -6,7 +6,13 @@ import kotlinx.serialization.Serializable
 data class AdaptiveGroupStatus(val members: List<AdaptiveMember>)
 
 @Serializable
-data class AdaptiveMember(val name: String, val share: Double? = null, val udpShare: Double? = null) {
+data class AdaptiveMember(
+    val name: String,
+    val share: Double? = null,
+    val udpShare: Double? = null,
+    val available: Boolean? = null,
+    val udpAvailable: Boolean? = null,
+) {
     val tcpFraction: Float? get() = share.normalizedFraction()
     val udpFraction: Float? get() = udpShare.normalizedFraction()
 }

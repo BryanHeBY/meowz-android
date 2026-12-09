@@ -577,4 +577,16 @@
     <string name="proxy_adaptive_applied">Đã áp dụng</string>
     <string name="proxy_adaptive_not_applied">Chưa áp dụng</string>
     <string name="proxy_adaptive_download">Tải xuống</string>
+    <string name="proxy_adaptive_latency">Đo độ trễ</string>
+    <string name="proxy_adaptive_sort">Sắp theo tỷ lệ điều phối</string>
+    <string name="proxy_adaptive_sort_source">Thứ tự cấu hình</string>
+    <string name="proxy_adaptive_sort_tcp">Tỷ lệ TCP</string>
+    <string name="proxy_adaptive_sort_udp">Tỷ lệ UDP</string>
+    <string name="proxy_adaptive_unsupported">Không hỗ trợ</string>
+    <string name="proxy_adaptive_unavailable">Không khả dụng</string>
+    <string name="proxy_adaptive_site">Trang kiểm tra</string>
+    <string name="proxy_adaptive_waiting">Đang chờ</string>
+    <string name="proxy_adaptive_busy">Kiểm tra đang bận hoặc bị gián đoạn</string>
+    <string name="proxy_adaptive_cancelled">Đã hủy</string>
+    <string name="proxy_adaptive_skipped">Đã bỏ qua</string>
 </resources>

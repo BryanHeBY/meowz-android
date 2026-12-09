@@ -4,7 +4,6 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.bryanheby.meowz.android.api.AdaptiveGroupStatus
-import io.github.bryanheby.meowz.android.api.AdaptiveSpeedResult
 import io.github.bryanheby.meowz.android.api.ControllerAccess
 import io.github.bryanheby.meowz.android.api.ControllerSnapshot
 import io.github.bryanheby.meowz.android.api.ControllerStatus
@@ -48,6 +47,7 @@ data class ProxyNodeUi(
     val selected: Boolean,
     /** The saved inline dialer setting; not evidence of the live route. */
     val dialer: String? = null,
+    val udpSupported: Boolean? = null,
 )
 
 @Immutable
@@ -96,8 +96,8 @@ class ProxyGroupsViewModel(
     val deepError: StateFlow<Boolean> = _deepError
     private val _deepCancelling = MutableStateFlow(false)
     val deepCancelling: StateFlow<Boolean> = _deepCancelling
-    private val _deepResult = MutableStateFlow<AdaptiveSpeedResult?>(null)
-    val deepResult: StateFlow<AdaptiveSpeedResult?> = _deepResult
+    private val _deepResults = MutableStateFlow<Map<AdaptiveProbeStep, AdaptiveProbeState>>(emptyMap())
+    val deepResults: StateFlow<Map<AdaptiveProbeStep, AdaptiveProbeState>> = _deepResults
     private val _deepTesting = MutableStateFlow(false)
     val deepTesting: StateFlow<Boolean> = _deepTesting
 
@@ -169,7 +169,7 @@ class ProxyGroupsViewModel(
         deepSession = null
         // Do not start another test while a group-scoped DELETE is still in flight.
         _deepError.value = false
-        _deepResult.value = null
+        _deepResults.value = emptyMap()
         _deepTesting.value = false
     }
 
@@ -207,12 +207,14 @@ class ProxyGroupsViewModel(
         }
     }
 
-    fun onDeepTest(group: String, member: String, url: String, upload: Boolean, apply: Boolean) {
-        if (_deepTesting.value || _deepCancelling.value) return
+    fun onDeepTest(group: String, member: String?, download: Boolean, upload: Boolean, apply: Boolean) {
+        if (_deepTesting.value || _deepCancelling.value || (!download && !upload)) return
         dismissDeepResult()
         val session = currentGroups()
         val target = snapshot.value.value?.rows?.firstOrNull { it.name == group }
-        if (session == null || target?.adaptive?.members?.none { it.name == member } != false) {
+        if (session == null || target == null || (target.adaptive == null && !target.adaptiveConfigured) ||
+            (member != null && target.nodes.none { it.name == member })
+        ) {
             _deepError.value = true
             return
         }
@@ -220,20 +222,43 @@ class ProxyGroupsViewModel(
         deepGroup = group
         _deepTesting.value = true
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val self = coroutineContext.job
+            val isCurrent = {
+                controller.isCurrent(session) && deepJob === self && !_deepCancelling.value
+            }
             try {
-                val result = controller.write(session) {
-                    apiForSession(session).adaptiveSpeedTest(group, member, url, upload, apply)
+                val adaptive = target.adaptive ?: apiForSession(session).adaptiveStatus(group)
+                if (!isCurrent()) return@launch
+                val current = adaptive?.members?.mapTo(hashSetOf()) { it.name }.orEmpty()
+                val members = (member?.let(::listOf) ?: target.nodes.map { it.name }).filter { it in current }
+                val plan = adaptiveProbePlan(members, download, upload)
+                if (plan.isEmpty()) {
+                    _deepError.value = true
+                    return@launch
                 }
-                if (controller.isCurrent(session)) {
-                    _deepResult.value = result
+                _deepResults.value = plan.associateWith { AdaptiveProbeState.Waiting }
+                val completed = runAdaptiveProbePlan(
+                    plan = plan,
+                    isCurrent = isCurrent,
+                    publish = { step, result -> _deepResults.update { it + (step to result) } },
+                    measure = { step ->
+                        controller.write(session) {
+                            apiForSession(session).adaptiveSpeedTest(
+                                group, step.member, step.direction.url,
+                                upload = step.direction == AdaptiveProbeDirection.Upload,
+                                apply = apply,
+                            )
+                        }
+                    },
+                )
+                if (isCurrent()) {
+                    if (!completed) _deepResults.update { it.finishPending(AdaptiveProbeState.Skipped) }
                     onRetry()
                 }
             } catch (e: MeowzAndroidApiException) {
-                if (controller.isCurrent(session) && !_deepCancelling.value) {
-                    _deepError.value = true
-                }
+                if (isCurrent()) _deepError.value = true
             } finally {
-                if (deepJob === coroutineContext.job) {
+                if (deepJob === self) {
                     deepJob = null
                     _deepTesting.value = false
                 }
@@ -246,39 +271,51 @@ class ProxyGroupsViewModel(
     fun onCancelDeepTest(group: String) {
         val session = deepSession ?: return
         val job = deepJob ?: return
-        if (deepGroup != group || _deepCancelling.value) return
+        if (deepGroup != group || _deepCancelling.value || !controller.isCurrent(session)) return
         _deepCancelling.value = true
+        val inFlight = _deepResults.value.values.any { it == AdaptiveProbeState.Running }
+        _deepResults.update { it.finishPending(AdaptiveProbeState.Cancelled) }
         viewModelScope.launch {
             try {
-                // Separate request: awaiting the running POST here would deadlock cancellation.
-                controller.write(session) { apiForSession(session).cancelAdaptiveSpeedTest(group) }
-                if (deepSession == session && deepGroup == group && deepJob === job) job.cancel()
+                // This separate request is only necessary while a POST is active.
+                if (inFlight) controller.write(session) { apiForSession(session).cancelAdaptiveSpeedTest(group) }
             } catch (e: MeowzAndroidApiException) {
-                if (controller.isCurrent(session) && deepSession == session && deepGroup == group &&
-                    _deepResult.value == null) _deepError.value = true
+                // A completion racing the DELETE leaves no active test to stop.
+                if (e !is MeowzAndroidApiException.Http || e.code != 404) {
+                    if (controller.isCurrent(session) && deepSession == session && deepGroup == group) {
+                        _deepError.value = true
+                    }
+                }
             } finally {
+                if (deepJob === job) job.cancel()
                 _deepCancelling.value = false
+                if (controller.isCurrent(session)) onRetry()
             }
         }
     }
 
     fun dismissDeepResult() {
-        _deepResult.value = null
+        _deepResults.value = emptyMap()
         _deepError.value = false
     }
 
-    fun onTestGroup(group: String) {
+    fun onTestGroup(group: String) = testLatency(group, null)
+
+    fun onTestNode(group: String, node: String) = testLatency(group, node)
+
+    private fun testLatency(group: String, node: String?) {
         val session = currentGroups() ?: return
         val target = snapshot.value.value?.rows?.firstOrNull { it.name == group } ?: return
         testJobs.remove(group)?.cancel()
-        val members = target.nodes.map { it.name }
+        val members = target.nodes.map { it.name }.filter { node == null || it == node }
+        if (members.isEmpty()) return
         groupTests.update { it + (group to GroupTestProgress.start(members)) }
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val self = coroutineContext.job
             try {
                 controller.write(session) {
                     val delayTester = GroupDelayTester(apiForSession(session))
-                    delayTester.test(group, target.type, members, target.testUrl).collect { result ->
+                    delayTester.test(group, if (node == null) target.type else "LoadBalance", members, target.testUrl).collect { result ->
                         controller.requireCurrent(session)
                         groupTests.update { tests ->
                             val progress = tests[group] ?: return@update tests
@@ -338,6 +375,7 @@ private fun ProxiesResult.rows(
                 delay = NodeDelay.fromHistory(node?.history ?: member?.history.orEmpty()),
                 selected = name == group.now,
                 dialer = dialers[name].takeIf { node?.providerName == "" },
+                udpSupported = node?.udpSupported,
             )
         }.sortedForGroup(group.type),
     )

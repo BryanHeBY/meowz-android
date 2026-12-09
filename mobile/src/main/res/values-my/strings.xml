@@ -582,4 +582,16 @@
     <string name="proxy_adaptive_applied">အသုံးပြုပြီး</string>
     <string name="proxy_adaptive_not_applied">အသုံးမပြုပါ</string>
     <string name="proxy_adaptive_download">ဒေါင်းလုဒ်</string>
+    <string name="proxy_adaptive_latency">တုံ့ပြန်ချိန် စမ်းသပ်ရန်</string>
+    <string name="proxy_adaptive_sort">ဖြန့်ဝေမှုအချိုးအလိုက် စီရန်</string>
+    <string name="proxy_adaptive_sort_source">ဖွဲ့စည်းမှု အစီအစဉ်</string>
+    <string name="proxy_adaptive_sort_tcp">TCP အချိုး</string>
+    <string name="proxy_adaptive_sort_udp">UDP အချိုး</string>
+    <string name="proxy_adaptive_unsupported">မပံ့ပိုးပါ</string>
+    <string name="proxy_adaptive_unavailable">မရနိုင်ပါ</string>
+    <string name="proxy_adaptive_site">စမ်းသပ်ဆိုက်</string>
+    <string name="proxy_adaptive_waiting">စောင့်ဆိုင်းနေသည်</string>
+    <string name="proxy_adaptive_busy">စမ်းသပ်မှု လုပ်ဆောင်နေသည် သို့မဟုတ် ရပ်တန့်သွားသည်</string>
+    <string name="proxy_adaptive_cancelled">ပယ်ဖျက်ပြီး</string>
+    <string name="proxy_adaptive_skipped">ကျော်သွားသည်</string>
 </resources>
