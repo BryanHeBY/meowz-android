@@ -93,16 +93,14 @@ jobs:
           key: cargo-clippy-${{ runner.os }}-${{ hashFiles('core/src/main/rust/**/Cargo.lock') }}
           restore-keys: cargo-clippy-${{ runner.os }}-
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-
-      - name: Install Android NDK
-        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.0.12077973"'
+      - name: Verify the host header preparation path
+        run: python3 -B tools/test_prepare_meowz_headers.py
 
       - name: Prepare the pinned MeowZ headers
-        run: bash tools/gradle-ci.sh :core:prepareMeowzAndroidBundle
+        run: |
+          bundle="$RUNNER_TEMP/meowz-host-headers"
+          python3 -B tools/prepare_meowz_headers.py "$bundle"
+          printf 'MEOWZ_FFI_BUNDLE=%s\n' "$bundle" >> "$GITHUB_ENV"
 
       - name: Clippy
         working-directory: core/src/main/rust/meowz-android-ffi

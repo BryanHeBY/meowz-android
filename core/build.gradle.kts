@@ -1,6 +1,7 @@
 import com.android.build.api.variant.LibraryAndroidComponentsExtension
 import java.io.File
 import java.net.URI
+import java.util.Properties
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.tasks.InputDirectory
@@ -20,11 +21,15 @@ plugins {
 
 setupCore()
 
+val meowzBundlePin = providers.fileContents(
+    rootProject.layout.projectDirectory.file("gradle/meowz-android-bundle.properties"),
+).asText.map { raw -> Properties().apply { raw.reader().use { load(it) } } }
+
 val prepareMeowz = tasks.register<PrepareMeowzAndroidBundle>("prepareMeowzAndroidBundle") {
     group = "build setup"
     description = "Verify and unpack the pinned MeowZ Android Full release"
-    releaseTag.set("v1.4.0")
-    archiveSha256.set("ab906580763f206d5e3da88f1049daefbd7891aab0d07f0619a0a065399e3e5c")
+    releaseTag.set(meowzBundlePin.map { it.getProperty("releaseTag") })
+    archiveSha256.set(meowzBundlePin.map { it.getProperty("archiveSha256") })
     localArchive.set(layout.file(providers.gradleProperty("MEOWZ_ANDROID_ZIP").map { rootProject.file(it) }))
     bundleDirectory.set(layout.buildDirectory.dir("meowz/android-bundle"))
 }
