@@ -39,46 +39,41 @@ internal class DefaultNetwork(
     private val callback = object : ConnectivityManager.NetworkCallback() {
         // Callbacks run serially on the registered handler or on the system's
         // connectivity thread on API 24–25.
-        private var current: Network? = null
-        private var selected: Network? = null
+        private val selection = DefaultNetworkSelection(
+            isUsable = { capabilities: NetworkCapabilities ->
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                    !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            },
+            onSelected = onSelected,
+            onNetwork = onNetwork,
+            onLinks = onLinks,
+        )
 
         // Below API 26 a network's capabilities need not follow its
         // onAvailable, so it is read there.
         override fun onAvailable(network: Network) {
             if (!listening) return
-            if (selected != network) onSelected(network)
-            selected = network
+            selection.available(network)
             if (Build.VERSION.SDK_INT < 26) {
-                changed(network, connectivity.getNetworkCapabilities(network))
-                connectivity.getLinkProperties(network)?.let { onLinks(network, it) }
+                selection.capabilities(network, connectivity.getNetworkCapabilities(network))
+                connectivity.getLinkProperties(network)?.let { selection.linkProperties(network, it) }
             }
         }
 
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-            if (listening && network == selected) changed(network, capabilities)
+            if (listening) selection.capabilities(network, capabilities)
         }
 
         override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
             // Android delivers the ordered payload after onAvailable. Do not
             // re-query the framework here or accept the previous default.
-            if (listening && network == selected && network == current) onLinks(network, properties)
-        }
-
-        private fun changed(network: Network, capabilities: NetworkCapabilities?) {
-            if (network == current) return
-            current = network
-            onNetwork(network, capabilities)
+            if (listening) selection.linkProperties(network, properties)
         }
 
         override fun onLost(network: Network) {
             // The network handed over from can be reported lost after the
             // one that took over: that one still carries the traffic.
-            if (!listening || network != selected) return
-            selected = null
-            if (current != null) {
-                current = null
-                onNetwork(null, null)
-            }
+            if (listening) selection.lost(network)
         }
     }
 
@@ -88,13 +83,15 @@ internal class DefaultNetwork(
         .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
         .build()
 
-    fun start() {
+    @Synchronized
+    fun start(): Boolean {
+        if (listening) return true
         if (backgroundCallbacks && Build.VERSION.SDK_INT >= 26) {
             callbackThread = HandlerThread("MeowZ network callbacks").apply { start() }
         }
         val handler = Handler(callbackThread?.looper ?: Looper.getMainLooper())
         listening = true
-        try {
+        return try {
             when {
                 Build.VERSION.SDK_INT >= 31 -> registerBestMatching(handler)
                 // A request, not a listen: it follows the network that wins.
@@ -102,13 +99,16 @@ internal class DefaultNetwork(
                 Build.VERSION.SDK_INT >= 26 -> connectivity.registerDefaultNetworkCallback(callback, handler)
                 else -> connectivity.registerDefaultNetworkCallback(callback)
             }
+            true
         } catch (e: RuntimeException) {
             listening = false
             callbackThread?.quitSafely()
             callbackThread = null
-            // Too many requests for this uid, or an OEM refusal: the session
-            // runs on without hearing of network changes.
+            // Too many requests for this uid, or an OEM refusal. Let the owner
+            // distinguish registration failure from a registered path waiting
+            // for the network's initial payload.
             Timber.w(e, "DefaultNetwork: could not track the default network")
+            false
         }
     }
 
@@ -116,6 +116,7 @@ internal class DefaultNetwork(
     private fun registerBestMatching(handler: Handler) =
         connectivity.registerBestMatchingNetworkCallback(request, callback, handler)
 
+    @Synchronized
     fun stop() {
         listening = false
         try {
