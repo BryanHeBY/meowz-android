@@ -7,6 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import io.github.bryanheby.meowz.android.Core
+import java.io.File
 
 @Database(entities = [ClashProfile::class, DailyTraffic::class], version = 6)
 abstract class PrivateDatabase : RoomDatabase() {
@@ -61,19 +62,11 @@ abstract class PrivateDatabase : RoomDatabase() {
         }
 
         private val instance by lazy {
-            // The database was named mihomo.db before the app-wide
-            // mihomo→meow rename; move an existing file (and its WAL/SHM
-            // sidecars) so installed users keep their profiles.
+            // Keep the original SQLite name on an unmigrated install. SQLite
+            // opens its WAL together with the database even across a restart.
             val legacy = Core.deviceStorage.getDatabasePath("mihomo.db")
             val current = Core.deviceStorage.getDatabasePath("meow.db")
-            if (legacy.exists() && !current.exists()) {
-                current.parentFile?.mkdirs()
-                for (suffix in listOf("", "-wal", "-shm")) {
-                    val from = java.io.File(legacy.path + suffix)
-                    if (from.exists()) from.renameTo(java.io.File(current.path + suffix))
-                }
-            }
-            Room.databaseBuilder(Core.deviceStorage, PrivateDatabase::class.java, "meow.db")
+            Room.databaseBuilder(Core.deviceStorage, PrivateDatabase::class.java, profileDatabaseName(legacy, current))
                 .allowMainThreadQueries()
                 .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 // Only reached when no migration path exists (e.g. a downgrade).
@@ -92,3 +85,6 @@ abstract class PrivateDatabase : RoomDatabase() {
     abstract fun profileDao(): ProfileDao
     abstract fun dailyTrafficDao(): DailyTrafficDao
 }
+
+internal fun profileDatabaseName(legacy: File, current: File): String =
+    if (current.exists() || !legacy.exists()) current.name else legacy.name
