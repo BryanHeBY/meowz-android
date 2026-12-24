@@ -194,7 +194,7 @@ tasks.matching { it.name.startsWith("cargoBuild") }.configureEach {
     inputs.dir(prepareMeowz.flatMap { it.bundleDirectory })
     inputs.property("withZeroTier", withZeroTier)
     doFirst {
-        check(withZeroTier) { "MeowZ v1.4.0 provides an Android Full release ZIP only." }
+        check(withZeroTier) { "MeowZ provides an Android Full release ZIP only." }
     }
 }
 
