@@ -473,6 +473,7 @@
     <string name="perapp_save_failed">Uygulama seçimi kaydedilemedi</string>
     <string name="perapp_imported">%1$d uygulama içe aktarıldı, %2$d tanesi yüklü olmadığı için atlandı</string>
     <string name="perapp_import_invalid">Pano boş veya bir uygulama listesi değil</string>
+    <string name="perapp_import_no_matches">%1$d uygulamanın hiçbiri kullanılabilir değil. Seçiminiz korundu.</string>
     <string name="perapp_status">%1$s, %2$s</string>
     <string name="perapp_disabled_hint">Uygulama seçilmediği sürece devre dışı</string>
     <string name="perapp_restart_required">VPN\'i yeniden bağlayın</string>

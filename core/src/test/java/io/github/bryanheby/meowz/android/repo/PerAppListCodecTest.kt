@@ -115,4 +115,20 @@ class PerAppListCodecTest {
         val text = PerAppListCodec.encode(PerAppMode.Bypass, setOf("com.a", "com.b"))
         assertEquals(Parsed(PerAppMode.Bypass, setOf("com.a", "com.b")), PerAppListCodec.parse(text))
     }
+
+    @Test
+    fun nonemptyImportWithNoMatchIsDistinctFromAnExplicitEmptyList() {
+        val imported = setOf("example.absent")
+        assertNull(PerAppListCodec.matchInstalled(imported, setOf("example.installed")))
+        assertNull(PerAppListCodec.matchInstalled(imported, emptySet()))
+        assertEquals(emptySet<String>(), PerAppListCodec.matchInstalled(emptySet(), emptySet()))
+    }
+
+    @Test
+    fun partialImportMatchesExactlyAndAnUnavailableInventoryPreservesNames() {
+        val imported = setOf("example.installed", "example.unavailable")
+        assertEquals(setOf("example.installed"),
+            PerAppListCodec.matchInstalled(imported, setOf("example.installed", "example.unavailable.other")))
+        assertEquals(imported, PerAppListCodec.matchInstalled(imported, null))
+    }
 }

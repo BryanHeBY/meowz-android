@@ -16,6 +16,13 @@ object PerAppListCodec {
     /** A parsed list: [mode] is null when the text named no mode. */
     data class Parsed(val mode: PerAppMode?, val packages: Set<String>)
 
+    /** A zero-match import cannot become the explicitly empty selection.
+     * A missing inventory keeps package names so the picker can explain them. */
+    fun matchInstalled(imported: Set<String>, installed: Set<String>?): Set<String>? {
+        if (imported.isEmpty() || installed == null) return imported
+        return (imported intersect installed).takeIf { it.isNotEmpty() }
+    }
+
     /** The store's wire format: `mode.key` on line one, then a package per line. */
     fun encode(mode: PerAppMode, packages: Collection<String>): String =
         (listOf(mode.key) + packages).joinToString("\n")

@@ -976,13 +976,16 @@ private fun PerAppProxyRoute(snackbarHost: SnackbarHostState, onBack: () -> Unit
     val saveFailed = stringResource(R.string.perapp_save_failed)
     val importedFmt = stringResource(R.string.perapp_imported)
     val importInvalid = stringResource(R.string.perapp_import_invalid)
-    LaunchedEffect(viewModel, saveFailed, importedFmt, importInvalid) {
+    val importNoMatches = stringResource(R.string.perapp_import_no_matches)
+    LaunchedEffect(viewModel, saveFailed, importedFmt, importInvalid, importNoMatches) {
         viewModel.events.collect { event ->
             val message = when (event) {
                 is PerAppProxyViewModel.PerAppEvent.SaveFailed -> saveFailed
                 is PerAppProxyViewModel.PerAppEvent.Imported ->
                     String.format(importedFmt, event.applied, event.skipped)
                 is PerAppProxyViewModel.PerAppEvent.ImportInvalid -> importInvalid
+                is PerAppProxyViewModel.PerAppEvent.ImportNoMatches ->
+                    String.format(importNoMatches, event.count)
             }
             snackbarHost.showSnackbar(message)
         }

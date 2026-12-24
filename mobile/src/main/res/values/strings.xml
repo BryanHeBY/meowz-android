@@ -491,6 +491,7 @@
     <string name="perapp_save_failed">Couldn\'t save app selection</string>
     <string name="perapp_imported">Imported %1$d apps, skipped %2$d not installed</string>
     <string name="perapp_import_invalid">Clipboard is empty or not an app list</string>
+    <string name="perapp_import_no_matches">None of the %1$d apps are available. Your selection was kept.</string>
     <string name="perapp_status">%1$s — %2$s</string>
     <string name="perapp_disabled_hint">Disabled while no apps are selected</string>
     <string name="perapp_restart_required">restart VPN to apply</string>

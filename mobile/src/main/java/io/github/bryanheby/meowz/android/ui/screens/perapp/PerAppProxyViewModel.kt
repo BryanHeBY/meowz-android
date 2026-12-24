@@ -76,6 +76,7 @@ class PerAppProxyViewModel(
 
         /** The clipboard held nothing parseable as an app list. */
         data object ImportInvalid : PerAppEvent
+        data class ImportNoMatches(val count: Int) : PerAppEvent
     }
 
     private val _events = MutableSharedFlow<PerAppEvent>(extraBufferCapacity = 4)
@@ -173,11 +174,10 @@ class PerAppProxyViewModel(
         // Reuse the census loaded with the picker. Applying the selection
         // synchronously ensures an immediate Save sees this import, and a
         // second import or manual edit cannot be overwritten by a late census.
-        val applied = if (installedPackages.isEmpty()) {
-            // Enumeration unavailable: preserve the imported list verbatim.
-            parsed.packages
-        } else {
-            parsed.packages intersect installedPackages
+        val applied = PerAppListCodec.matchInstalled(parsed.packages, installedPackages.takeIf { it.isNotEmpty() })
+        if (applied == null) {
+            _events.tryEmit(PerAppEvent.ImportNoMatches(parsed.packages.size))
+            return
         }
         config.value = config.value.copy(
             mode = parsed.mode ?: config.value.mode,

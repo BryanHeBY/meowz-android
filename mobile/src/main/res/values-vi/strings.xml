@@ -464,6 +464,7 @@
     <string name="perapp_save_failed">Không thể lưu lựa chọn ứng dụng</string>
     <string name="perapp_imported">Đã nhập %1$d ứng dụng, bỏ qua %2$d chưa cài đặt</string>
     <string name="perapp_import_invalid">Bảng nhớ tạm trống hoặc không phải danh sách ứng dụng</string>
+    <string name="perapp_import_no_matches">Không có ứng dụng nào trong số %1$d ứng dụng khả dụng. Đã giữ nguyên lựa chọn.</string>
     <string name="perapp_status">%1$s, %2$s</string>
     <string name="perapp_disabled_hint">Không có tác dụng khi chưa chọn ứng dụng nào</string>
     <string name="perapp_restart_required">kết nối lại VPN</string>
