@@ -1,0 +1,127 @@
+type meowz_sock_file file_type
+typeattribute meowz_sock_file mlstrustedobject
+
+allow meowz_sock_file tmpfs filesystem { associate }
+
+allow untrusted_app meowz_sock_file dir { search getattr }
+allow untrusted_app meowz_sock_file sock_file { read write getattr }
+allow untrusted_app_25 meowz_sock_file dir { search getattr }
+allow untrusted_app_25 meowz_sock_file sock_file { read write getattr }
+allow untrusted_app_27 meowz_sock_file dir { search getattr }
+allow untrusted_app_27 meowz_sock_file sock_file { read write getattr }
+allow untrusted_app_29 meowz_sock_file dir { search getattr }
+allow untrusted_app_29 meowz_sock_file sock_file { read write getattr }
+allow untrusted_app_30 meowz_sock_file dir { search getattr }
+allow untrusted_app_30 meowz_sock_file sock_file { read write getattr }
+allow untrusted_app_32 meowz_sock_file dir { search getattr }
+allow untrusted_app_32 meowz_sock_file sock_file { read write getattr }
+allow untrusted_app_all meowz_sock_file dir { search getattr }
+allow untrusted_app_all meowz_sock_file sock_file { read write getattr }
+
+# Keep ksu, su, and magisk on separate lines so ksud/magiskpolicy still loads
+# ksu rules even if su or magisk types do not exist in the kernel policy.
+
+# KernelSU (u:r:ksu:s0)
+allow untrusted_app ksu unix_stream_socket { connectto }
+allow untrusted_app_25 ksu unix_stream_socket { connectto }
+allow untrusted_app_27 ksu unix_stream_socket { connectto }
+allow untrusted_app_29 ksu unix_stream_socket { connectto }
+allow untrusted_app_30 ksu unix_stream_socket { connectto }
+allow untrusted_app_32 ksu unix_stream_socket { connectto }
+allow untrusted_app_all ksu unix_stream_socket { connectto }
+allow ksu device dir { add_name remove_name write relabelfrom }
+allow ksu tmpfs dir { add_name remove_name write relabelfrom }
+allow ksu tmpfs sock_file { relabelfrom }
+allow ksu meowz_sock_file dir { create setattr getattr read write open search add_name remove_name rmdir unlink relabelfrom relabelto }
+allow ksu meowz_sock_file sock_file { create setattr getattr read write open unlink relabelfrom relabelto }
+allow ksu untrusted_app_all unix_stream_socket { getattr }
+allow ksu tun_device chr_file { open read write ioctl getattr }
+allow ksu ksu tun_socket { create attach_queue getattr setattr read write ioctl relabelfrom relabelto }
+allow ksu ksu netlink_route_socket { create bind connect getattr setopt getopt read write nlmsg_read nlmsg_write }
+allow ksu ksu netlink_netfilter_socket { create bind connect getattr setopt getopt read write }
+allow ksu ksu netlink_tcpdiag_socket { create bind connect getattr setopt getopt read write nlmsg_read nlmsg_readpriv }
+allow ksu ksu udp_socket { create bind connect getattr setattr setopt getopt read write ioctl shutdown }
+allow ksu ksu tcp_socket { create bind connect listen accept getattr setattr setopt getopt read write ioctl shutdown }
+allow ksu ksu rawip_socket { create getopt setopt getattr read write }
+allow ksu ksu unix_stream_socket { create bind listen accept connect getattr setattr setopt getopt read write shutdown }
+allow ksu ksu capability { net_admin net_raw net_bind_service chown fowner fsetid dac_override dac_read_search }
+allow ksu netd unix_stream_socket { connectto }
+allow ksu dnsproxyd_socket sock_file { write getattr }
+allow ksu fwmarkd_socket sock_file { write getattr }
+allow ksu system_data_file dir { search read open getattr }
+allow ksu system_data_file file { read open getattr }
+allow ksu packages_list_file file { read open getattr }
+allow ksu shell_data_file dir { create setattr getattr read write open search add_name remove_name rmdir }
+allow ksu shell_data_file file { create setattr getattr read write open unlink rename append lock }
+allow ksu proc_net file { read write open getattr }
+allow ksu system_file file { execute execute_no_trans read open getattr }
+
+# Legacy su domain compatibility
+allow untrusted_app su unix_stream_socket { connectto }
+allow untrusted_app_25 su unix_stream_socket { connectto }
+allow untrusted_app_27 su unix_stream_socket { connectto }
+allow untrusted_app_29 su unix_stream_socket { connectto }
+allow untrusted_app_30 su unix_stream_socket { connectto }
+allow untrusted_app_32 su unix_stream_socket { connectto }
+allow untrusted_app_all su unix_stream_socket { connectto }
+allow su device dir { add_name remove_name write relabelfrom }
+allow su tmpfs dir { add_name remove_name write relabelfrom }
+allow su tmpfs sock_file { relabelfrom }
+allow su meowz_sock_file dir { create setattr getattr read write open search add_name remove_name rmdir unlink relabelfrom relabelto }
+allow su meowz_sock_file sock_file { create setattr getattr read write open unlink relabelfrom relabelto }
+allow su untrusted_app_all unix_stream_socket { getattr }
+allow su tun_device chr_file { open read write ioctl getattr }
+allow su su tun_socket { create attach_queue getattr setattr read write ioctl relabelfrom relabelto }
+allow su su netlink_route_socket { create bind connect getattr setopt getopt read write nlmsg_read nlmsg_write }
+allow su su netlink_netfilter_socket { create bind connect getattr setopt getopt read write }
+allow su su netlink_tcpdiag_socket { create bind connect getattr setopt getopt read write nlmsg_read nlmsg_readpriv }
+allow su su udp_socket { create bind connect getattr setattr setopt getopt read write ioctl shutdown }
+allow su su tcp_socket { create bind connect listen accept getattr setattr setopt getopt read write ioctl shutdown }
+allow su su rawip_socket { create getopt setopt getattr read write }
+allow su su unix_stream_socket { create bind listen accept connect getattr setattr setopt getopt read write shutdown }
+allow su su capability { net_admin net_raw net_bind_service chown fowner fsetid dac_override dac_read_search }
+allow su netd unix_stream_socket { connectto }
+allow su dnsproxyd_socket sock_file { write getattr }
+allow su fwmarkd_socket sock_file { write getattr }
+allow su system_data_file dir { search read open getattr }
+allow su system_data_file file { read open getattr }
+allow su packages_list_file file { read open getattr }
+allow su shell_data_file dir { create setattr getattr read write open search add_name remove_name rmdir }
+allow su shell_data_file file { create setattr getattr read write open unlink rename append lock }
+allow su proc_net file { read write open getattr }
+allow su system_file file { execute execute_no_trans read open getattr }
+
+# Magisk domain compatibility
+allow untrusted_app magisk unix_stream_socket { connectto }
+allow untrusted_app_25 magisk unix_stream_socket { connectto }
+allow untrusted_app_27 magisk unix_stream_socket { connectto }
+allow untrusted_app_29 magisk unix_stream_socket { connectto }
+allow untrusted_app_30 magisk unix_stream_socket { connectto }
+allow untrusted_app_32 magisk unix_stream_socket { connectto }
+allow untrusted_app_all magisk unix_stream_socket { connectto }
+allow magisk device dir { add_name remove_name write relabelfrom }
+allow magisk tmpfs dir { add_name remove_name write relabelfrom }
+allow magisk tmpfs sock_file { relabelfrom }
+allow magisk meowz_sock_file dir { create setattr getattr read write open search add_name remove_name rmdir unlink relabelfrom relabelto }
+allow magisk meowz_sock_file sock_file { create setattr getattr read write open unlink relabelfrom relabelto }
+allow magisk untrusted_app_all unix_stream_socket { getattr }
+allow magisk tun_device chr_file { open read write ioctl getattr }
+allow magisk magisk tun_socket { create attach_queue getattr setattr read write ioctl relabelfrom relabelto }
+allow magisk magisk netlink_route_socket { create bind connect getattr setopt getopt read write nlmsg_read nlmsg_write }
+allow magisk magisk netlink_netfilter_socket { create bind connect getattr setopt getopt read write }
+allow magisk magisk netlink_tcpdiag_socket { create bind connect getattr setopt getopt read write nlmsg_read nlmsg_readpriv }
+allow magisk magisk udp_socket { create bind connect getattr setattr setopt getopt read write ioctl shutdown }
+allow magisk magisk tcp_socket { create bind connect listen accept getattr setattr setopt getopt read write ioctl shutdown }
+allow magisk magisk rawip_socket { create getopt setopt getattr read write }
+allow magisk magisk unix_stream_socket { create bind listen accept connect getattr setattr setopt getopt read write shutdown }
+allow magisk magisk capability { net_admin net_raw net_bind_service chown fowner fsetid dac_override dac_read_search }
+allow magisk netd unix_stream_socket { connectto }
+allow magisk dnsproxyd_socket sock_file { write getattr }
+allow magisk fwmarkd_socket sock_file { write getattr }
+allow magisk system_data_file dir { search read open getattr }
+allow magisk system_data_file file { read open getattr }
+allow magisk packages_list_file file { read open getattr }
+allow magisk shell_data_file dir { create setattr getattr read write open search add_name remove_name rmdir }
+allow magisk shell_data_file file { create setattr getattr read write open unlink rename append lock }
+allow magisk proc_net file { read write open getattr }
+allow magisk system_file file { execute execute_no_trans read open getattr }

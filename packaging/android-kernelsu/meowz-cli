@@ -1,0 +1,10 @@
+#!/system/bin/sh
+case "$0" in
+    */*) BIN_DIR=${0%/*} ;;
+    *) BIN_DIR=/data/adb/modules/meowz-ksu/bin ;;
+esac
+DAEMON_BIN="$BIN_DIR/meowz-daemon"
+if [ ! -x "$DAEMON_BIN" ]; then
+    DAEMON_BIN=/data/adb/modules/meowz-ksu/bin/meowz-daemon
+fi
+exec "$DAEMON_BIN" cli "$@"

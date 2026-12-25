@@ -1,0 +1,6 @@
+id=meowz-ksu
+name=MeowZ KSU
+version=v@VERSION@
+versionCode=@VERSION_CODE@
+author=MeowZ
+description=Zero-mount native Android Bionic MeowZ daemon exposing a peer-authenticated Unix socket for the unprivileged MeowZ KSU app.
