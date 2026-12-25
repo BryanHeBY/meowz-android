@@ -149,9 +149,7 @@ jobs:
           "$bt/apksigner" verify "$RUNNER_TEMP/meowz-ksu-test.apk"
 
       - name: Cross-compile meowz-daemon (aarch64-linux-android)
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
-        run: bash meowz-android/scripts/build-ksu-daemon.sh
+        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358" bash meowz-android/scripts/build-ksu-daemon.sh
 
       - name: Package KernelSU module ZIP
         run: |
@@ -161,10 +159,25 @@ jobs:
             --version 0.1.0 \
             --out meowz-android/ksu-daemon/target/meowz-ksu-module.zip
 
-      - name: Verify KernelSU module ZIP
+      - name: Verify KernelSU module ZIP and print receipt
         run: |
           python3 meowz-android/packaging/android-kernelsu/test_package.py \
+            meowz-android/ksu-daemon/target/meowz-ksu-module.zip \
+            --expected-apk "$RUNNER_TEMP/meowz-ksu-test.apk"
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          "$bt/apksigner" verify --print-certs "$RUNNER_TEMP/meowz-ksu-test.apk" | grep "SHA-256"
+          sha256sum "$RUNNER_TEMP/meowz-ksu-test.apk" \
+            meowz-android/ksu-daemon/target/aarch64-linux-android/release/meowz-daemon \
             meowz-android/ksu-daemon/target/meowz-ksu-module.zip
+
+      - name: Upload standalone KSU APK (byte-identical to ZIP)
+        uses: actions/upload-artifact@v4
+        with:
+          name: meowz-ksu-test-apk
+          path: ${{ runner.temp }}/meowz-ksu-test.apk
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
 
       - name: Upload KernelSU module ZIP
         uses: actions/upload-artifact@v4

@@ -139,6 +139,20 @@ class KsuDaemonClientTest {
         val forbidden = runCatching { client.stopRuntime() }.exceptionOrNull()
         assertTrue(forbidden is KsuManageDisabledException)
         assertEquals(403, (forbidden as KsuManageDisabledException).code)
+
+        server.enqueue(
+            MockResponse().setResponseCode(409).setBody(
+                """{"error":"port_in_use","message":"Port 7890 in use","code":"port_in_use"}""",
+            ),
+        )
+        val portInUse = runCatching { client.startRuntime(profileId = 1) }.exceptionOrNull()
+        assertTrue(portInUse is KsuHttpException)
+        assertTrue(portInUse !is KsuRevisionConflictException)
+        val httpErr = portInUse as KsuHttpException
+        assertEquals(409, httpErr.code)
+        assertEquals("port_in_use", httpErr.errorKind)
+        assertEquals("port_in_use", httpErr.errorCode)
+        assertEquals("Port 7890 in use", httpErr.message)
     }
 
     @Test

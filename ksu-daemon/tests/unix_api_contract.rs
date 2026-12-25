@@ -782,3 +782,91 @@ async fn subscription_fetch_refresh_and_cli_subcommands_work() {
     sub_server.abort();
     server_task.abort();
 }
+
+#[tokio::test]
+async fn port_conflict_reports_409_port_in_use_without_killing_owner_or_mutating_state() {
+    let _engine_guard = ENGINE_TEST_LOCK.lock().await;
+    let (dir, sock, _engine, server_task) = spawn_test_daemon(true, false).await;
+
+    // Cold start must default startOnBoot=false and create no owned_network.json.
+    let (st, status) = send_unix(&sock, Method::GET, "/ksu/status", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(status["settings"]["startOnBoot"], false);
+    assert!(!dir.path().join("state/owned_network.json").exists());
+    let rev = status["revision"].as_u64().unwrap();
+
+    // Hold a real local port simulating standard MeowZ VPN occupying 7890.
+    let occupied = TokioTcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind occupied port");
+    let occupied_port = occupied.local_addr().unwrap().port();
+    let tproxy_port = free_local_port();
+    assert_ne!(occupied_port, tproxy_port);
+
+    let (st, _) = send_unix(
+        &sock,
+        Method::PATCH,
+        "/ksu/settings",
+        Some(json!({
+            "expectedRevision": rev,
+            "mode": "system_proxy",
+            "systemProxyAutoSet": true,
+            "mixedPort": occupied_port,
+            "tproxyPort": tproxy_port,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, added) = send_unix(
+        &sock,
+        Method::POST,
+        "/ksu/profiles/local",
+        Some(json!({
+            "name": "PortConflictTest",
+            "yamlContent": MINIMAL_TEST_YAML,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let pid = added["id"].as_i64().unwrap();
+
+    let (st, err_body) = send_unix(
+        &sock,
+        Method::POST,
+        "/ksu/runtime/start",
+        Some(json!({ "profileId": pid })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "expected 409, got {err_body}");
+    assert_eq!(err_body["error"], "port_in_use");
+    assert_eq!(err_body["code"], "port_in_use");
+    assert!(
+        err_body["message"]
+            .as_str()
+            .is_some_and(|m| m.contains(&occupied_port.to_string())),
+        "expected error message to name port {occupied_port}, got {err_body}"
+    );
+
+    let (_, after) = send_unix(&sock, Method::GET, "/ksu/status", None).await;
+    assert_eq!(after["runtime"]["state"], "stopped");
+    assert_eq!(after["runtime"]["lastErrorCode"], "port_in_use");
+    assert!(
+        !dir.path().join("state/owned_network.json").exists(),
+        "failed pre-flight port check must not record owned network state"
+    );
+
+    // Foreign listener must remain alive and accept new connections.
+    let accept_task = tokio::spawn(async move { occupied.accept().await.map(|_| ()) });
+    let client_conn = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        tokio::net::TcpStream::connect(("127.0.0.1", occupied_port)),
+    )
+    .await
+    .expect("connect timeout")
+    .expect("foreign listener should remain alive");
+    drop(client_conn);
+    accept_task.await.unwrap().expect("foreign accept failed");
+
+    server_task.abort();
+}

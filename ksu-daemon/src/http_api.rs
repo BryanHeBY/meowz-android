@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+use crate::android_net::PortConflictError;
 use crate::config_patch::{lookup_ip_geo, preview_profile_overrides, OverrideSection};
 use crate::peer_auth::{enforce_manage_policy, PeerAuthConfig};
 use crate::protocol::{
@@ -157,6 +158,25 @@ async fn status(State(ctx): State<AppContext>) -> impl IntoResponse {
     Json(ctx.engine.status())
 }
 
+fn runtime_error_response(fallback_error: &str, err: anyhow::Error) -> Response {
+    if let Some(conflict) = err.downcast_ref::<PortConflictError>() {
+        return (
+            StatusCode::CONFLICT,
+            Json(KsuErrorBody::with_code(
+                "port_in_use",
+                conflict.to_string(),
+                "port_in_use",
+            )),
+        )
+            .into_response();
+    }
+    error_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        fallback_error,
+        format!("{err:#}"),
+    )
+}
+
 async fn runtime_start(
     State(ctx): State<AppContext>,
     body: Option<Json<KsuStartRuntimeRequest>>,
@@ -164,11 +184,7 @@ async fn runtime_start(
     let profile_id = body.and_then(|Json(b)| b.profile_id);
     match ctx.engine.start(profile_id).await {
         Ok(st) => Json(st).into_response(),
-        Err(err) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "start_failed",
-            format!("{err:#}"),
-        ),
+        Err(err) => runtime_error_response("start_failed", err),
     }
 }
 
@@ -179,22 +195,14 @@ async fn runtime_stop(State(ctx): State<AppContext>) -> impl IntoResponse {
 async fn runtime_restart(State(ctx): State<AppContext>) -> Response {
     match ctx.engine.restart(None).await {
         Ok(st) => Json(st).into_response(),
-        Err(err) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "restart_failed",
-            format!("{err:#}"),
-        ),
+        Err(err) => runtime_error_response("restart_failed", err),
     }
 }
 
 async fn runtime_reload(State(ctx): State<AppContext>) -> Response {
     match ctx.engine.reload().await {
         Ok(st) => Json(st).into_response(),
-        Err(err) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "reload_failed",
-            format!("{err:#}"),
-        ),
+        Err(err) => runtime_error_response("reload_failed", err),
     }
 }
 

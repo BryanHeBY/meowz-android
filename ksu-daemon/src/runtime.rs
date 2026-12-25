@@ -39,9 +39,10 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::android_net::{
-    backend_name, build_per_app_policy, build_tproxy_firewall_plan, firewall_pref_from_str,
-    probe_capabilities, AndroidMarkProtector, AndroidOwnerLookup, KernelTunDevice, KernelTunGuard,
-    PackageUidCache, SystemProxyGuard,
+    backend_name, build_per_app_policy, build_tproxy_firewall_plan, clear_tproxy_owned,
+    clear_tun_owned, firewall_pref_from_str, mark_tproxy_owned, mark_tun_owned, mixed_bind_addr,
+    preflight_check_ports, probe_capabilities, AndroidMarkProtector, AndroidOwnerLookup,
+    KernelTunDevice, KernelTunGuard, PackageUidCache, PortConflictError, SystemProxyGuard,
 };
 use crate::config_patch::{
     check_fallback_geoip, load_prepared_fallback_geoip, prepare_runtime_yaml, DnsIssue,
@@ -405,6 +406,11 @@ impl EngineManager {
             }
             Err(err) => {
                 let message = format!("{err:#}");
+                let error_code = if err.downcast_ref::<PortConflictError>().is_some() {
+                    "port_in_use"
+                } else {
+                    "start_failed"
+                };
                 error!("failed to start engine: {message}");
                 self.store.record_fault("TUN_TRANSITION_FAILED", 1);
                 {
@@ -416,7 +422,7 @@ impl EngineManager {
                     snap.tun_addresses = None;
                     snap.system_proxy_applied = false;
                     snap.last_error = Some(message);
-                    snap.last_error_code = Some("start_failed".into());
+                    snap.last_error_code = Some(error_code.into());
                 }
                 Err(err)
             }
@@ -459,11 +465,16 @@ impl EngineManager {
             .context("parse effective runtime YAML")?;
 
         let home = self.store.home_dir().to_path_buf();
+        let data_dir = self.store.data_dir().to_path_buf();
         let prepared_geoip = if effective_flags.require_geoip {
             Some(load_prepared_fallback_geoip(&home).context("load required Country.mmdb")?)
         } else {
             None
         };
+
+        // Fail fast on port conflicts before mutating globals, firewall rules,
+        // routing tables, or Android system proxy settings.
+        preflight_check_ports(settings, effective_flags.ipv6_enabled)?;
 
         meowz_common::set_home_dir(home.clone());
         let protector = AndroidMarkProtector {
@@ -613,13 +624,18 @@ impl EngineManager {
 
         let setup_res: Result<()> = match settings.mode {
             KsuProxyMode::Tproxy => {
+                let mixed_tcp = if settings.mixed_port > 0 {
+                    Some(bind_mixed_listener(settings).await?)
+                } else {
+                    None
+                };
                 let (caps, caps_dto) = probe_capabilities(&self.daemon_cfg);
                 *self.capabilities.write() = caps_dto;
                 use_v6 = effective_flags.ipv6_enabled && caps.v6.is_some();
                 let addr_v4 =
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), settings.tproxy_port);
                 let tcp_v4 = bind_tcp_with_options(addr_v4, true, true, Some(&protect_fn))
-                    .with_context(|| format!("bind TPROXY IPv4 socket {addr_v4}"))?;
+                    .map_err(|e| map_bind_err(e, addr_v4, "TCP", "tproxy"))?;
                 let listener_v4 = TProxyListener::new(
                     tunnel.clone(),
                     addr_v4,
@@ -635,7 +651,7 @@ impl EngineManager {
                 .with_socket_protect(protect_fn.clone())
                 .prepare(addr_v4)
                 .await
-                .map_err(|e| anyhow!("prepare TPROXY IPv4 listener: {e}"))?;
+                .map_err(|e| map_prepare_err(e, addr_v4, "UDP", "tproxy"))?;
 
                 let mut v6_pair = None;
                 if use_v6 {
@@ -658,7 +674,7 @@ impl EngineManager {
                             .with_socket_protect(protect_fn.clone())
                             .prepare(addr_v6)
                             .await
-                            .map_err(|e| anyhow!("prepare TPROXY IPv6 listener: {e}"))?;
+                            .map_err(|e| map_prepare_err(e, addr_v6, "UDP", "tproxy"))?;
                             v6_pair = Some((listener_v6, tcp_v6));
                         }
                         Err(err) => {
@@ -676,37 +692,57 @@ impl EngineManager {
                     uid_filter,
                 );
                 let pref = firewall_pref_from_str(&self.daemon_cfg.firewall_backend);
-                tproxy_firewall = Some(
-                    TproxyFirewall::apply(plan, pref)
-                        .context("apply dual-backend TPROXY firewall")?,
-                );
+                mark_tproxy_owned(&data_dir, &self.daemon_cfg)
+                    .context("record owned TPROXY state")?;
+                match TproxyFirewall::apply(plan, pref) {
+                    Ok(fw) => tproxy_firewall = Some(fw),
+                    Err(err) => {
+                        clear_tproxy_owned(&data_dir);
+                        return Err(err).context("apply dual-backend TPROXY firewall");
+                    }
+                }
 
                 spawn_scoped_tproxy(&mut tasks, listener_v4, tcp_v4, stop_token.clone());
                 if let Some((l6, t6)) = v6_pair {
                     spawn_scoped_tproxy(&mut tasks, l6, t6, stop_token.clone());
                 }
-                if settings.mixed_port > 0 {
-                    spawn_scoped_mixed(&mut tasks, tunnel.clone(), settings, stop_token.clone())
-                        .await?;
+                if let Some(tcp) = mixed_tcp {
+                    spawn_scoped_mixed_listener(
+                        &mut tasks,
+                        tunnel.clone(),
+                        tcp,
+                        stop_token.clone(),
+                    );
                 }
                 Ok(())
             }
             KsuProxyMode::Tun => {
+                let mixed_tcp = if settings.mixed_port > 0 {
+                    Some(bind_mixed_listener(settings).await?)
+                } else {
+                    None
+                };
                 let tun_plan = settings
                     .tun_address_plan
                     .as_ref()
                     .and_then(|p| TunAddressPlan::parse(&p.ipv4_subnet, &p.ipv6_subnet).ok())
                     .unwrap_or_default();
                 let device = KernelTunDevice::open().context("open /dev/tun")?;
-                let guard = KernelTunGuard::setup(
+                mark_tun_owned(&data_dir, &self.daemon_cfg).context("record owned TUN state")?;
+                let guard = match KernelTunGuard::setup(
                     device.name(),
                     &tun_plan,
                     use_v6,
                     &self.daemon_cfg,
                     &effective_flags,
                     &uid_filter,
-                )
-                .context("configure Kernel TUN routing")?;
+                ) {
+                    Ok(g) => g,
+                    Err(err) => {
+                        clear_tun_owned(&data_dir);
+                        return Err(err).context("configure Kernel TUN routing");
+                    }
+                };
                 tun_guard = Some(guard);
 
                 let tun_cfg = TunListenerConfig {
@@ -746,18 +782,27 @@ impl EngineManager {
                     }
                 });
                 let _ = tokio::time::timeout(Duration::from_secs(5), ready_rx).await;
-                if settings.mixed_port > 0 {
-                    spawn_scoped_mixed(&mut tasks, tunnel.clone(), settings, stop_token.clone())
-                        .await?;
+                if let Some(tcp) = mixed_tcp {
+                    spawn_scoped_mixed_listener(
+                        &mut tasks,
+                        tunnel.clone(),
+                        tcp,
+                        stop_token.clone(),
+                    );
                 }
                 Ok(())
             }
             KsuProxyMode::SystemProxy => {
-                spawn_scoped_mixed(&mut tasks, tunnel.clone(), settings, stop_token.clone())
-                    .await?;
+                let mixed_tcp = bind_mixed_listener(settings).await?;
+                spawn_scoped_mixed_listener(
+                    &mut tasks,
+                    tunnel.clone(),
+                    mixed_tcp,
+                    stop_token.clone(),
+                );
                 if settings.system_proxy_auto_set {
                     system_proxy_guard = Some(
-                        SystemProxyGuard::enable(settings.mixed_port)
+                        SystemProxyGuard::enable(&data_dir, settings.mixed_port)
                             .context("enable Android global http_proxy")?,
                     );
                 }
@@ -768,9 +813,17 @@ impl EngineManager {
         if let Err(err) = setup_res {
             api_shutdown.cancel();
             stop_token.cancel();
+            let had_tproxy = tproxy_firewall.is_some();
+            let had_tun = tun_guard.is_some();
             drop(tproxy_firewall);
             drop(tun_guard);
             drop(system_proxy_guard);
+            if had_tproxy {
+                clear_tproxy_owned(&data_dir);
+            }
+            if had_tun {
+                clear_tun_owned(&data_dir);
+            }
             tasks.shutdown().await;
             tunnel.statistics().close_all_connections();
             tunnel.close_all_udp_sessions();
@@ -883,9 +936,11 @@ impl EngineManager {
         // 2. Remove OS traffic-diversion guards first.
         if let Some(mut fw) = handle.tproxy_firewall.take() {
             let _ = fw.teardown();
+            clear_tproxy_owned(self.store.data_dir());
         }
         if let Some(mut tun) = handle.tun_guard.take() {
             let _ = tun.teardown();
+            clear_tun_owned(self.store.data_dir());
         }
         if let Some(mut sp) = handle.system_proxy_guard.take() {
             sp.disable();
@@ -1426,21 +1481,63 @@ fn spawn_scoped_tproxy(
     });
 }
 
-async fn spawn_scoped_mixed(
+fn map_bind_err(
+    err: std::io::Error,
+    addr: SocketAddr,
+    proto: &'static str,
+    role: &'static str,
+) -> anyhow::Error {
+    if err.kind() == std::io::ErrorKind::AddrInUse {
+        PortConflictError {
+            port: addr.port(),
+            proto,
+            role,
+            bind_addr: addr,
+        }
+        .into()
+    } else {
+        anyhow!("bind {role} {proto} socket {addr}: {err}")
+    }
+}
+
+fn map_prepare_err(
+    err: Box<dyn std::error::Error + Send + Sync>,
+    addr: SocketAddr,
+    proto: &'static str,
+    role: &'static str,
+) -> anyhow::Error {
+    if err
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::AddrInUse)
+    {
+        PortConflictError {
+            port: addr.port(),
+            proto,
+            role,
+            bind_addr: addr,
+        }
+        .into()
+    } else {
+        anyhow!("prepare {role} {proto} listener {addr}: {err}")
+    }
+}
+
+async fn bind_mixed_listener(settings: &KsuSettingsDto) -> Result<tokio::net::TcpListener> {
+    let addr = mixed_bind_addr(settings);
+    tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| map_bind_err(e, addr, "TCP", "mixed"))
+}
+
+fn spawn_scoped_mixed_listener(
     tasks: &mut JoinSet<()>,
     tunnel: Tunnel,
-    settings: &KsuSettingsDto,
+    tcp: tokio::net::TcpListener,
     stop: CancellationToken,
-) -> Result<()> {
-    let bind_ip = if settings.allow_lan {
-        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-    } else {
-        IpAddr::V4(Ipv4Addr::LOCALHOST)
-    };
-    let addr = SocketAddr::new(bind_ip, settings.mixed_port);
-    let tcp = tokio::net::TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("bind mixed listener {addr}"))?;
+) {
+    let addr = tcp
+        .local_addr()
+        .unwrap_or_else(|_| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
     let listener = MixedListener::new(tunnel, addr, "ksu-mixed".into());
     tasks.spawn(async move {
         tokio::select! {
@@ -1453,5 +1550,4 @@ async fn spawn_scoped_mixed(
             }
         }
     });
-    Ok(())
 }

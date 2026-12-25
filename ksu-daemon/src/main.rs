@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
-use ksu_daemon::android_net::{cleanup_all_network_state, PackageUidCache};
+use ksu_daemon::android_net::{cleanup_owned_network_state, PackageUidCache};
 use ksu_daemon::cli::{run_cli, CliArgs};
 use ksu_daemon::http_api::build_router;
 use ksu_daemon::peer_auth::{PeerAuthConfig, PeerAuthUnixListener, PeerIdentity};
@@ -76,8 +76,8 @@ async fn run_serve(
     cfg.validate()?;
     let cfg = Arc::new(cfg);
 
-    // Recover from any unclean prior exit before starting listeners or rules.
-    cleanup_all_network_state(&cfg);
+    // Recover only resources explicitly recorded as owned by a prior run.
+    cleanup_owned_network_state(&data_dir, &cfg);
 
     let packages = Arc::new(PackageUidCache::android_default());
     let engine = EngineManager::new(Arc::clone(&store), Arc::clone(&cfg), Arc::clone(&packages));
@@ -130,7 +130,7 @@ async fn run_serve(
 
     shutdown.cancel();
     engine.stop().await;
-    cleanup_all_network_state(&cfg);
+    cleanup_owned_network_state(&data_dir, &cfg);
     let _ = std::fs::remove_file(&socket_path);
     Ok(())
 }

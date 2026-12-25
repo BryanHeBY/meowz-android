@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Verify MeowZ KernelSU module ZIP layout, permissions, shell syntax, and ELF."""
 
+import argparse
+import hashlib
 from pathlib import Path
 import re
 import shutil
@@ -19,7 +21,7 @@ def check_shell_syntax() -> None:
     subprocess.run(["bash", "-n", str(PKG_DIR / "build.sh")], check=True)
 
 
-def check_zip(zip_path: Path) -> None:
+def check_zip(zip_path: Path, expected_apk: Path | None = None) -> None:
     assert zip_path.is_file(), f"missing ZIP: {zip_path}"
     required = {
         "skip_mount",
@@ -64,6 +66,11 @@ def check_zip(zip_path: Path) -> None:
         prop = zf.read("module.prop").decode("utf-8")
         assert "id=meowz-ksu" in prop, f"bad module.prop: {prop}"
         assert "@VERSION" not in prop, "unexpanded template token in module.prop"
+        assert "metamodule" not in prop.lower(), "zero-mount module must not reference metamodule"
+        for sh_name in ("common.sh", "customize.sh", "service.sh", "action.sh", "uninstall.sh"):
+            assert "metamodule" not in zf.read(sh_name).decode("utf-8").lower(), (
+                f"{sh_name} must not depend on metamodule"
+            )
 
         sepolicy = zf.read("sepolicy.rule").decode("utf-8")
         assert "meowz_sock_file" in sepolicy
@@ -83,14 +90,31 @@ def check_zip(zip_path: Path) -> None:
                 print(f"Verified ELF DT_NEEDED={needed}")
 
         has_apk = "apk/meowz-ksu.apk" in name_set
+        if expected_apk is not None:
+            assert expected_apk.is_file(), f"missing expected APK: {expected_apk}"
+            assert has_apk, "ZIP is missing apk/meowz-ksu.apk"
+            embedded_bytes = zf.read("apk/meowz-ksu.apk")
+            expected_bytes = expected_apk.read_bytes()
+            embedded_sha = hashlib.sha256(embedded_bytes).hexdigest()
+            expected_sha = hashlib.sha256(expected_bytes).hexdigest()
+            assert embedded_bytes == expected_bytes, (
+                f"ZIP APK SHA-256 ({embedded_sha}) != standalone APK SHA-256 ({expected_sha})"
+            )
+            print(f"Verified byte-identical bundled APK SHA-256={embedded_sha}")
         print(f"Verified {zip_path} ({len(names)} entries, bundled_apk={has_apk})")
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("zip_path", nargs="?", type=Path)
+    parser.add_argument("--expected-apk", type=Path, default=None)
+    args = parser.parse_args()
     check_shell_syntax()
     print("Verified shell syntax for all packaging scripts")
-    if len(sys.argv) > 1:
-        check_zip(Path(sys.argv[1]))
+    if args.zip_path is not None:
+        check_zip(args.zip_path, expected_apk=args.expected_apk)
+    elif args.expected_apk is not None:
+        parser.error("--expected-apk requires zip_path")
     return 0
 
 

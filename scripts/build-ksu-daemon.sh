@@ -33,12 +33,15 @@ TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
 
 export ANDROID_NDK_HOME
 export LIBCLANG_PATH="$TOOLCHAIN/lib"
-export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$TOOLCHAIN/sysroot -D__ANDROID_API__=24"
+export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android24 --sysroot=$TOOLCHAIN/sysroot -D__ANDROID_API__=24"
 export CC_aarch64_linux_android="$TOOLCHAIN/bin/aarch64-linux-android24-clang"
 export CXX_aarch64_linux_android="$TOOLCHAIN/bin/aarch64-linux-android24-clang++"
 export AR_aarch64_linux_android="$TOOLCHAIN/bin/llvm-ar"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/bin/aarch64-linux-android24-clang"
 export BORING_BSSL_RUST_CPPLIB=c++_static
+if command -v ninja >/dev/null 2>&1; then
+    export CMAKE_GENERATOR="${CMAKE_GENERATOR:-Ninja}"
+fi
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="${CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/ksu-daemon/target}"
 

@@ -7,17 +7,18 @@
 //! - Android `settings global http_proxy` guard for `system_proxy` mode
 //! - Crash-recovery & uninstall cleanup across TPROXY, TUN, and system proxy
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::Metadata;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Instant;
 
+use anyhow::{bail, Result};
 use async_trait::async_trait;
 use ipnet::{Ipv4Net, Ipv6Net};
 use meowz_common::{Network, ProcessInfo};
@@ -27,6 +28,7 @@ use meowz_listener::tproxy::{
 };
 use meowz_tunnel::{ConnectionOwnerLookup, DirectBypassPredicate};
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 #[cfg(not(target_os = "android"))]
 use tracing::debug;
 #[cfg(target_os = "android")]
@@ -34,8 +36,8 @@ use tracing::info;
 use tracing::warn;
 
 use crate::config_patch::{EffectiveRuntimeFlags, TunAddressPlan};
-use crate::protocol::{KsuCapabilitiesDto, KsuPerAppDto};
-use crate::storage::DaemonConfig;
+use crate::protocol::{KsuCapabilitiesDto, KsuPerAppDto, KsuProxyMode, KsuSettingsDto};
+use crate::storage::{ensure_private_dir, read_text_nofollow, write_text_atomic, DaemonConfig};
 
 const PACKAGES_LIST_PATH: &str = "/data/system/packages.list";
 const TUN_DEV_NAME: &str = "mz0";
@@ -591,12 +593,335 @@ pub fn default_bypass_cidrs_v6() -> Vec<Ipv6Net> {
         .collect()
 }
 
-pub fn build_tproxy_firewall_plan(
+// -----------------------------------------------------------------------------
+// Pre-flight port conflict detection (never kill foreign processes)
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct PortConflictError {
+    pub port: u16,
+    pub proto: &'static str,
+    pub role: &'static str,
+    pub bind_addr: SocketAddr,
+}
+
+impl std::fmt::Display for PortConflictError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Port {} ({} {} on {}) is already in use by another process; stop standard MeowZ VPN or change port in settings",
+            self.port, self.role, self.proto, self.bind_addr
+        )
+    }
+}
+
+impl std::error::Error for PortConflictError {}
+
+pub fn mixed_bind_addr(settings: &KsuSettingsDto) -> SocketAddr {
+    let bind_ip = if settings.allow_lan {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+    } else {
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    };
+    SocketAddr::new(bind_ip, settings.mixed_port)
+}
+
+fn check_tcp_bind_available(addr: SocketAddr, role: &'static str) -> Result<()> {
+    match std::net::TcpListener::bind(addr) {
+        Ok(listener) => {
+            drop(listener);
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::AddrInUse => Err(PortConflictError {
+            port: addr.port(),
+            proto: "TCP",
+            role,
+            bind_addr: addr,
+        }
+        .into()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn check_udp_bind_available(addr: SocketAddr, role: &'static str) -> Result<()> {
+    match std::net::UdpSocket::bind(addr) {
+        Ok(sock) => {
+            drop(sock);
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::AddrInUse => Err(PortConflictError {
+            port: addr.port(),
+            proto: "UDP",
+            role,
+            bind_addr: addr,
+        }
+        .into()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Probe every listener port required by the active mode before touching
+/// process globals, firewall chains, routing tables, or Android settings.
+pub fn preflight_check_ports(settings: &KsuSettingsDto, use_v6: bool) -> Result<()> {
+    match settings.mode {
+        KsuProxyMode::SystemProxy => {
+            if settings.mixed_port == 0 {
+                bail!("mixed_port must be non-zero in system_proxy mode");
+            }
+            check_tcp_bind_available(mixed_bind_addr(settings), "mixed")?;
+        }
+        KsuProxyMode::Tproxy => {
+            if settings.tproxy_port == 0 {
+                bail!("tproxy_port must be non-zero in tproxy mode");
+            }
+            if settings.mixed_port > 0 && settings.mixed_port == settings.tproxy_port {
+                bail!(
+                    "mixed_port and tproxy_port cannot both be {}",
+                    settings.tproxy_port
+                );
+            }
+            if settings.mixed_port > 0 {
+                check_tcp_bind_available(mixed_bind_addr(settings), "mixed")?;
+            }
+            let addr_v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), settings.tproxy_port);
+            check_tcp_bind_available(addr_v4, "tproxy")?;
+            check_udp_bind_available(addr_v4, "tproxy")?;
+            if use_v6 {
+                let addr_v6 =
+                    SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), settings.tproxy_port);
+                if let Err(err) = check_tcp_bind_available(addr_v6, "tproxy") {
+                    if err.downcast_ref::<PortConflictError>().is_some() {
+                        return Err(err);
+                    }
+                    warn!("IPv6 TPROXY TCP probe skipped on {addr_v6}: {err:#}");
+                }
+                if let Err(err) = check_udp_bind_available(addr_v6, "tproxy") {
+                    if err.downcast_ref::<PortConflictError>().is_some() {
+                        return Err(err);
+                    }
+                    warn!("IPv6 TPROXY UDP probe skipped on {addr_v6}: {err:#}");
+                }
+            }
+        }
+        KsuProxyMode::Tun => {
+            if settings.mixed_port > 0 {
+                check_tcp_bind_available(mixed_bind_addr(settings), "mixed")?;
+            }
+        }
+    }
+    Ok(())
+}
+
+// -----------------------------------------------------------------------------
+// Dynamic non-uplink interface & foreign subnet discovery (RT / ZeroTier / LXC)
+// -----------------------------------------------------------------------------
+
+const OVERLAY_IFACE_PREFIXES: &[&str] = &[
+    "rt",
+    "zt",
+    "lxc",
+    "veth",
+    "docker",
+    "virbr",
+    "tailscale",
+    "wg",
+    "rmnet_ims",
+];
+
+fn is_safe_iface_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 15
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:+-".contains(&b))
+}
+
+fn is_hardware_uplink_name(name: &str) -> bool {
+    name.starts_with("wlan")
+        || name.starts_with("rmnet_data")
+        || name.starts_with("ccmni")
+        || name.starts_with("eth")
+}
+
+/// Inspect a sysfs `/sys/class/net`-style directory to detect local bridges,
+/// TUN/TAP overlays, veths, and VLANs regardless of interface naming (e.g.
+/// `ztre4rytxk`, `lxcbr0`, `rt0`).
+pub fn discover_local_bypass_ifaces(
+    sys_net_dir: &Path,
+    exclude_iface: Option<&str>,
+) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(sys_net_dir) else {
+        return Vec::new();
+    };
+    let mut discovered = BTreeSet::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == "lo" || exclude_iface == Some(name.as_str()) {
+            continue;
+        }
+        if !is_safe_iface_name(&name) || is_hardware_uplink_name(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let is_bridge = path.join("bridge").is_dir();
+        let is_tun_tap = path.join("tun_flags").exists();
+        let is_virtual_uevent = std::fs::read_to_string(path.join("uevent"))
+            .ok()
+            .is_some_and(|txt| {
+                txt.lines().any(|line| {
+                    matches!(
+                        line.trim(),
+                        "DEVTYPE=bridge" | "DEVTYPE=veth" | "DEVTYPE=vlan"
+                    )
+                })
+            });
+        let matches_prefix = OVERLAY_IFACE_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix));
+        if is_bridge || is_tun_tap || is_virtual_uevent || matches_prefix {
+            discovered.insert(name);
+        }
+    }
+    discovered.into_iter().collect()
+}
+
+pub fn effective_bypass_ifaces(
+    configured: &[String],
+    sys_net_dir: &Path,
+    exclude_iface: Option<&str>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in configured
+        .iter()
+        .cloned()
+        .chain(discover_local_bypass_ifaces(sys_net_dir, exclude_iface))
+    {
+        if raw == "lo" || exclude_iface == Some(raw.as_str()) {
+            continue;
+        }
+        if seen.insert(raw.clone()) {
+            out.push(raw);
+        }
+    }
+    out
+}
+
+fn overlaps_v4(a: Ipv4Net, b: Ipv4Net) -> bool {
+    a.contains(&b.network()) || b.contains(&a.network())
+}
+
+fn overlaps_v6(a: Ipv6Net, b: Ipv6Net) -> bool {
+    a.contains(&b.network()) || b.contains(&a.network())
+}
+
+fn merge_cidrs_v4(
+    base: Vec<Ipv4Net>,
+    extra: &[Ipv4Net],
+    fake_ip_v4: Option<Ipv4Net>,
+) -> Vec<Ipv4Net> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for cidr in base.into_iter().chain(extra.iter().copied()) {
+        let normalized = cidr.trunc();
+        if fake_ip_v4.is_some_and(|fake| overlaps_v4(normalized, fake)) {
+            continue;
+        }
+        if seen.insert(normalized) {
+            out.push(normalized);
+        }
+    }
+    out
+}
+
+fn merge_cidrs_v6(
+    base: Vec<Ipv6Net>,
+    extra: &[Ipv6Net],
+    fake_ip_v6: Option<Ipv6Net>,
+) -> Vec<Ipv6Net> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for cidr in base.into_iter().chain(extra.iter().copied()) {
+        let normalized = cidr.trunc();
+        if fake_ip_v6.is_some_and(|fake| overlaps_v6(normalized, fake)) {
+            continue;
+        }
+        if seen.insert(normalized) {
+            out.push(normalized);
+        }
+    }
+    out
+}
+
+fn iface_matches_pattern(pattern: &str, name: &str) -> bool {
+    if let Some(prefix) = pattern
+        .strip_suffix('*')
+        .or_else(|| pattern.strip_suffix('+'))
+    {
+        name.starts_with(prefix)
+    } else {
+        name == pattern
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn discover_dynamic_bypass_cidrs(
+    bypass_ifaces: &[String],
+    exclude_table: u32,
+    fake_ip_v4: Option<Ipv4Net>,
+    fake_ip_v6: Option<Ipv6Net>,
+) -> (Vec<Ipv4Net>, Vec<Ipv6Net>) {
+    let mut bypass_indices = HashSet::new();
+    if let Ok(entries) = std::fs::read_dir("/sys/class/net") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == "lo" {
+                continue;
+            }
+            if bypass_ifaces
+                .iter()
+                .any(|pat| iface_matches_pattern(pat, &name))
+            {
+                if let Ok(cname) = std::ffi::CString::new(name) {
+                    // SAFETY: `cname` is NUL-terminated.
+                    let idx = unsafe { libc::if_nametoindex(cname.as_ptr()) };
+                    if idx != 0 {
+                        bypass_indices.insert(idx);
+                    }
+                }
+            }
+        }
+    }
+
+    let Ok((mut v4, mut v6)) = tun_routing::dump_bypass_cidrs(&bypass_indices, exclude_table)
+    else {
+        return (Vec::new(), Vec::new());
+    };
+    v4.retain(|c| !fake_ip_v4.is_some_and(|fake| overlaps_v4(*c, fake)));
+    v6.retain(|c| !fake_ip_v6.is_some_and(|fake| overlaps_v6(*c, fake)));
+    (v4, v6)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub fn discover_dynamic_bypass_cidrs(
+    _bypass_ifaces: &[String],
+    _exclude_table: u32,
+    _fake_ip_v4: Option<Ipv4Net>,
+    _fake_ip_v6: Option<Ipv6Net>,
+) -> (Vec<Ipv4Net>, Vec<Ipv6Net>) {
+    (Vec::new(), Vec::new())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_tproxy_firewall_plan_with_bypass(
     cfg: &DaemonConfig,
     tproxy_port: u16,
     use_v6: bool,
     flags: &EffectiveRuntimeFlags,
     uid_filter: UidFilter,
+    bypass_ifaces: Vec<String>,
+    extra_cidrs_v4: &[Ipv4Net],
+    extra_cidrs_v6: &[Ipv6Net],
 ) -> TproxyFirewallPlan {
     let block_ports = if flags.dns_hijacking {
         vec![(L4Proto::Tcp, 853)]
@@ -614,13 +939,145 @@ pub fn build_tproxy_firewall_plan(
         block_ports,
         fake_ip_v4: flags.fake_ip_v4,
         fake_ip_v6: flags.fake_ip_v6,
-        bypass_ifaces: cfg.bypass_ifaces.clone(),
-        bypass_cidrs_v4: default_bypass_cidrs_v4(),
-        bypass_cidrs_v6: default_bypass_cidrs_v6(),
+        bypass_ifaces,
+        bypass_cidrs_v4: merge_cidrs_v4(
+            default_bypass_cidrs_v4(),
+            extra_cidrs_v4,
+            flags.fake_ip_v4,
+        ),
+        bypass_cidrs_v6: merge_cidrs_v6(
+            default_bypass_cidrs_v6(),
+            extra_cidrs_v6,
+            flags.fake_ip_v6,
+        ),
         uid_filter,
         include_root: false,
         lan_ifaces: Vec::new(),
     }
+}
+
+pub fn build_tproxy_firewall_plan(
+    cfg: &DaemonConfig,
+    tproxy_port: u16,
+    use_v6: bool,
+    flags: &EffectiveRuntimeFlags,
+    uid_filter: UidFilter,
+) -> TproxyFirewallPlan {
+    let bypass_ifaces =
+        effective_bypass_ifaces(&cfg.bypass_ifaces, Path::new("/sys/class/net"), None);
+    let (extra_v4, extra_v6) = discover_dynamic_bypass_cidrs(
+        &bypass_ifaces,
+        cfg.route_table,
+        flags.fake_ip_v4,
+        flags.fake_ip_v6,
+    );
+    build_tproxy_firewall_plan_with_bypass(
+        cfg,
+        tproxy_port,
+        use_v6,
+        flags,
+        uid_filter,
+        bypass_ifaces,
+        &extra_v4,
+        &extra_v6,
+    )
+}
+
+/// Pure renderer for Kernel TUN `mangle OUTPUT` iptables-restore rules.
+pub fn render_tun_iptables_script(
+    v6: bool,
+    cfg: &DaemonConfig,
+    flags: &EffectiveRuntimeFlags,
+    uid_filter: &UidFilter,
+    bypass_ifaces: &[String],
+    bypass_cidrs_v4: &[Ipv4Net],
+    bypass_cidrs_v6: &[Ipv6Net],
+) -> String {
+    let chain = if v6 { "MZ_TUN_OUT6" } else { "MZ_TUN_OUT4" };
+    let mut script = format!("*mangle\n:{chain} - [0:0]\n-F {chain}\n");
+    let bmark = cfg.bypass_mark;
+    let imark = cfg.intercept_mark;
+    script.push_str(&format!(
+        "-A {chain} -m mark --mark 0x{bmark:x}/0x{bmark:x} -j RETURN\n"
+    ));
+    script.push_str(&format!("-A {chain} -o {TUN_DEV_NAME} -j RETURN\n"));
+    for iface in bypass_ifaces {
+        if iface == "lo" {
+            continue;
+        }
+        let normalized = iface.replace('*', "+");
+        script.push_str(&format!("-A {chain} -o {normalized} -j RETURN\n"));
+    }
+    if let Some(fake_ip) = if v6 {
+        flags.fake_ip_v6.map(|n| n.to_string())
+    } else {
+        flags.fake_ip_v4.map(|n| n.to_string())
+    } {
+        script.push_str(&format!(
+            "-A {chain} -d {fake_ip} -j MARK --set-xmark 0x{imark:x}/0x{imark:x}\n"
+        ));
+        script.push_str(&format!("-A {chain} -d {fake_ip} -j RETURN\n"));
+    }
+    if flags.dns_hijacking {
+        if v6 {
+            script.push_str(&format!("-A {chain} -d fe80::/10 -j RETURN\n"));
+            script.push_str(&format!("-A {chain} -d ff00::/8 -j RETURN\n"));
+        } else {
+            script.push_str(&format!("-A {chain} -d 224.0.0.0/4 -j RETURN\n"));
+            script.push_str(&format!("-A {chain} -d 255.255.255.255/32 -j RETURN\n"));
+        }
+        for proto in ["udp", "tcp"] {
+            script.push_str(&format!(
+                "-A {chain} -p {proto} --dport 53 -j MARK --set-xmark 0x{imark:x}/0x{imark:x}\n"
+            ));
+            script.push_str(&format!("-A {chain} -p {proto} --dport 53 -j RETURN\n"));
+        }
+    }
+    // Clear intercept_mask on reflected loopback traffic before returning so
+    // `fwmark_reflect=1` packets never linger with our mark on `lo`.
+    script.push_str(&format!(
+        "-A {chain} -o lo -m mark --mark 0x{imark:x}/0x{imark:x} -j MARK --set-xmark 0x0/0x{imark:x}\n"
+    ));
+    script.push_str(&format!("-A {chain} -o lo -j RETURN\n"));
+    if v6 {
+        for cidr in bypass_cidrs_v6 {
+            script.push_str(&format!("-A {chain} -d {cidr} -j RETURN\n"));
+        }
+    } else {
+        for cidr in bypass_cidrs_v4 {
+            script.push_str(&format!("-A {chain} -d {cidr} -j RETURN\n"));
+        }
+    }
+    if flags.dns_hijacking {
+        script.push_str(&format!("-A {chain} -p tcp --dport 853 -j DROP\n"));
+    }
+    script.push_str(&format!("-A {chain} -m owner --uid-owner 0 -j RETURN\n"));
+    match uid_filter {
+        UidFilter::All => {
+            script.push_str(&format!(
+                "-A {chain} -j MARK --set-xmark 0x{imark:x}/0x{imark:x}\n"
+            ));
+        }
+        UidFilter::Exclude(ranges) => {
+            for &(start, end) in ranges {
+                script.push_str(&format!(
+                    "-A {chain} -m owner --uid-owner {start}:{end} -j RETURN\n"
+                ));
+            }
+            script.push_str(&format!(
+                "-A {chain} -j MARK --set-xmark 0x{imark:x}/0x{imark:x}\n"
+            ));
+        }
+        UidFilter::Allow(ranges) => {
+            for &(start, end) in ranges {
+                script.push_str(&format!(
+                    "-A {chain} -m owner --uid-owner {start}:{end} -j MARK --set-xmark 0x{imark:x}/0x{imark:x}\n"
+                ));
+            }
+        }
+    }
+    script.push_str("COMMIT\n");
+    script
 }
 
 // -----------------------------------------------------------------------------
@@ -747,13 +1204,13 @@ impl meowz_listener::tun::embedded::PacketDevice for KernelTunDevice {
 mod tun_routing {
     use super::*;
     use netlink_packet_core::{
-        NetlinkHeader, NetlinkMessage, NetlinkPayload, NLM_F_ACK, NLM_F_CREATE, NLM_F_EXCL,
-        NLM_F_REPLACE, NLM_F_REQUEST,
+        NetlinkHeader, NetlinkMessage, NetlinkPayload, NLM_F_ACK, NLM_F_CREATE, NLM_F_DUMP,
+        NLM_F_EXCL, NLM_F_REPLACE, NLM_F_REQUEST,
     };
     use netlink_packet_route::address::{AddressAttribute, AddressMessage};
     use netlink_packet_route::link::{LinkAttribute, LinkFlags, LinkMessage};
     use netlink_packet_route::route::{
-        RouteAttribute, RouteMessage, RouteProtocol, RouteScope, RouteType,
+        RouteAddress, RouteAttribute, RouteMessage, RouteProtocol, RouteScope, RouteType,
     };
     use netlink_packet_route::rule::{RuleAction, RuleAttribute, RuleMessage};
     use netlink_packet_route::{AddressFamily, RouteNetlinkMessage};
@@ -773,6 +1230,52 @@ mod tun_routing {
             socket.bind_auto()?;
             socket.connect(&NlSocketAddr::new(0, 0))?;
             Ok(Self { socket, seq: 0 })
+        }
+
+        fn dump(&mut self, payload: RouteNetlinkMessage) -> io::Result<Vec<RouteNetlinkMessage>> {
+            self.seq = self.seq.wrapping_add(1);
+            let mut header = NetlinkHeader::default();
+            header.flags = NLM_F_REQUEST | NLM_F_DUMP;
+            header.sequence_number = self.seq;
+            let mut pkt = NetlinkMessage::new(header, NetlinkPayload::from(payload));
+            pkt.finalize();
+            let mut buf = vec![0u8; pkt.header.length as usize];
+            pkt.serialize(&mut buf);
+            self.socket.send(&buf, 0)?;
+
+            let mut out = Vec::new();
+            let mut recv_buf = vec![0u8; 64 * 1024];
+            loop {
+                let len = self.socket.recv(&mut &mut recv_buf[..], 0)?;
+                let mut offset = 0;
+                while offset < len {
+                    let msg =
+                        NetlinkMessage::<RouteNetlinkMessage>::deserialize(&recv_buf[offset..len])
+                            .map_err(|e| io::Error::other(format!("netlink decode: {e}")))?;
+                    let msg_len = msg.header.length as usize;
+                    if msg_len < 16 || offset + msg_len > len {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "truncated netlink reply",
+                        ));
+                    }
+                    offset += (msg_len + 3) & !3;
+                    if msg.header.sequence_number != self.seq {
+                        continue;
+                    }
+                    match msg.payload {
+                        NetlinkPayload::Done(_) => return Ok(out),
+                        NetlinkPayload::Error(e) => {
+                            return match e.code {
+                                None => Ok(out),
+                                Some(_) => Err(e.to_io()),
+                            };
+                        }
+                        NetlinkPayload::InnerMessage(inner) => out.push(inner),
+                        _ => {}
+                    }
+                }
+            }
         }
 
         fn request(&mut self, payload: RouteNetlinkMessage, flags: u16) -> io::Result<()> {
@@ -862,6 +1365,102 @@ mod tun_routing {
         msg.attributes.push(RouteAttribute::Table(table));
         msg.attributes.push(RouteAttribute::Oif(oif));
         msg
+    }
+
+    pub(super) fn dump_bypass_cidrs(
+        bypass_indices: &HashSet<u32>,
+        exclude_table: u32,
+    ) -> io::Result<(Vec<Ipv4Net>, Vec<Ipv6Net>)> {
+        let mut nl = Netlink::open()?;
+        let mut v4 = BTreeSet::new();
+        let mut v6 = BTreeSet::new();
+
+        for family in [AddressFamily::Inet, AddressFamily::Inet6] {
+            let mut req = AddressMessage::default();
+            req.header.family = family;
+            if let Ok(msgs) = nl.dump(RouteNetlinkMessage::GetAddress(req)) {
+                for msg in msgs {
+                    let RouteNetlinkMessage::NewAddress(addr) = msg else {
+                        continue;
+                    };
+                    if !bypass_indices.contains(&addr.header.index) || addr.header.prefix_len == 0 {
+                        continue;
+                    }
+                    let ip = addr.attributes.iter().find_map(|a| match a {
+                        AddressAttribute::Local(ip) | AddressAttribute::Address(ip) => Some(*ip),
+                        _ => None,
+                    });
+                    match ip {
+                        Some(IpAddr::V4(ip4)) => {
+                            if let Ok(net) = Ipv4Net::new(ip4, addr.header.prefix_len) {
+                                v4.insert(net.trunc());
+                            }
+                        }
+                        Some(IpAddr::V6(ip6)) => {
+                            if let Ok(net) = Ipv6Net::new(ip6, addr.header.prefix_len) {
+                                v6.insert(net.trunc());
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+
+            let mut rreq = RouteMessage::default();
+            rreq.header.address_family = family;
+            if let Ok(msgs) = nl.dump(RouteNetlinkMessage::GetRoute(rreq)) {
+                for msg in msgs {
+                    let RouteNetlinkMessage::NewRoute(route) = msg else {
+                        continue;
+                    };
+                    if route.header.kind != RouteType::Unicast
+                        || route.header.destination_prefix_length == 0
+                    {
+                        continue;
+                    }
+                    let mut oif = None;
+                    let mut table = u32::from(route.header.table);
+                    let mut dst = None;
+                    for attr in &route.attributes {
+                        match attr {
+                            RouteAttribute::Oif(idx) => oif = Some(*idx),
+                            RouteAttribute::Table(t) => table = *t,
+                            RouteAttribute::Destination(addr) => dst = Some(addr),
+                            _ => {}
+                        }
+                    }
+                    // Foreign non-system routing tables (e.g. RustTier table 250)
+                    // or routes whose egress device is a discovered bypass iface.
+                    let is_foreign_table = table != 0
+                        && table != 253
+                        && table != 254
+                        && table != 255
+                        && table != exclude_table;
+                    let is_bypass_oif = oif.is_some_and(|idx| bypass_indices.contains(&idx));
+                    if !is_foreign_table && !is_bypass_oif {
+                        continue;
+                    }
+                    match dst {
+                        Some(RouteAddress::Inet(ip4)) => {
+                            if let Ok(net) =
+                                Ipv4Net::new(*ip4, route.header.destination_prefix_length)
+                            {
+                                v4.insert(net.trunc());
+                            }
+                        }
+                        Some(RouteAddress::Inet6(ip6)) => {
+                            if let Ok(net) =
+                                Ipv6Net::new(*ip6, route.header.destination_prefix_length)
+                            {
+                                v6.insert(net.trunc());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok((v4.into_iter().collect(), v6.into_iter().collect()))
     }
 
     pub struct KernelTunGuard {
@@ -987,12 +1586,43 @@ mod tun_routing {
             guard.rules_installed = true;
 
             // 5. OUTPUT mangle mark rules directing selected app traffic into mz0.
-            if let Err(err) = install_tun_iptables_rules(false, cfg, flags, uid_filter) {
+            let bypass_ifaces = effective_bypass_ifaces(
+                &cfg.bypass_ifaces,
+                Path::new("/sys/class/net"),
+                Some(iface_name),
+            );
+            let (extra_v4, extra_v6) = discover_dynamic_bypass_cidrs(
+                &bypass_ifaces,
+                cfg.route_table,
+                flags.fake_ip_v4,
+                flags.fake_ip_v6,
+            );
+            let bypass_cidrs_v4 =
+                merge_cidrs_v4(default_bypass_cidrs_v4(), &extra_v4, flags.fake_ip_v4);
+            let bypass_cidrs_v6 =
+                merge_cidrs_v6(default_bypass_cidrs_v6(), &extra_v6, flags.fake_ip_v6);
+            if let Err(err) = install_tun_iptables_rules(
+                false,
+                cfg,
+                flags,
+                uid_filter,
+                &bypass_ifaces,
+                &bypass_cidrs_v4,
+                &bypass_cidrs_v6,
+            ) {
                 let _ = guard.teardown();
                 return Err(err);
             }
             if use_v6 {
-                if let Err(err) = install_tun_iptables_rules(true, cfg, flags, uid_filter) {
+                if let Err(err) = install_tun_iptables_rules(
+                    true,
+                    cfg,
+                    flags,
+                    uid_filter,
+                    &bypass_ifaces,
+                    &bypass_cidrs_v4,
+                    &bypass_cidrs_v6,
+                ) {
                     warn!("IPv6 Kernel TUN OUTPUT mark rules unavailable: {err}");
                 }
             }
@@ -1022,11 +1652,20 @@ mod tun_routing {
                     }
                 }
                 if self.routes_installed {
-                    if let Ok(idx) = ifindex(TUN_DEV_NAME) {
-                        for v6 in [false, true] {
-                            let route = build_default_route(v6, self.route_table, idx);
-                            let _ = nl.request(RouteNetlinkMessage::DelRoute(route), NLM_F_ACK);
-                        }
+                    for v6 in [false, true] {
+                        let mut route = RouteMessage::default();
+                        route.header.address_family = if v6 {
+                            AddressFamily::Inet6
+                        } else {
+                            AddressFamily::Inet
+                        };
+                        route.header.protocol = RouteProtocol::Static;
+                        route.header.scope = RouteScope::Universe;
+                        route.header.kind = RouteType::Unicast;
+                        route
+                            .attributes
+                            .push(RouteAttribute::Table(self.route_table));
+                        let _ = nl.request(RouteNetlinkMessage::DelRoute(route), NLM_F_ACK);
                     }
                 }
             }
@@ -1074,6 +1713,9 @@ mod tun_routing {
         cfg: &DaemonConfig,
         flags: &EffectiveRuntimeFlags,
         uid_filter: &UidFilter,
+        bypass_ifaces: &[String],
+        bypass_cidrs_v4: &[Ipv4Net],
+        bypass_cidrs_v6: &[Ipv6Net],
     ) -> io::Result<()> {
         let cmd = if v6 { "ip6tables" } else { "iptables" };
         let restore_cmd = if v6 {
@@ -1082,89 +1724,19 @@ mod tun_routing {
             "iptables-restore"
         };
         let chain = if v6 { TUN_CHAIN_V6 } else { TUN_CHAIN_V4 };
-        let mut script = format!("*mangle\n:{chain} - [0:0]\n-F {chain}\n");
-        let bmark = cfg.bypass_mark;
-        let imark = cfg.intercept_mark;
-        script.push_str(&format!(
-            "-A {chain} -m mark --mark 0x{bmark:x}/0x{bmark:x} -j RETURN\n"
-        ));
-        script.push_str(&format!("-A {chain} -o {TUN_DEV_NAME} -j RETURN\n"));
-        for iface in &cfg.bypass_ifaces {
-            if iface == "lo" {
-                continue;
-            }
-            let normalized = iface.replace('*', "+");
-            script.push_str(&format!("-A {chain} -o {normalized} -j RETURN\n"));
-        }
-        if let Some(fake_ip) = if v6 {
-            flags.fake_ip_v6.map(|n| n.to_string())
-        } else {
-            flags.fake_ip_v4.map(|n| n.to_string())
-        } {
-            script.push_str(&format!(
-                "-A {chain} -d {fake_ip} -j MARK --set-xmark 0x{imark:x}/0x{imark:x}\n"
-            ));
-            script.push_str(&format!("-A {chain} -d {fake_ip} -j RETURN\n"));
-        }
-        if flags.dns_hijacking {
-            if v6 {
-                script.push_str(&format!("-A {chain} -d fe80::/10 -j RETURN\n"));
-                script.push_str(&format!("-A {chain} -d ff00::/8 -j RETURN\n"));
-            } else {
-                script.push_str(&format!("-A {chain} -d 224.0.0.0/4 -j RETURN\n"));
-                script.push_str(&format!("-A {chain} -d 255.255.255.255/32 -j RETURN\n"));
-            }
-            for proto in ["udp", "tcp"] {
-                script.push_str(&format!(
-                    "-A {chain} -p {proto} --dport 53 -j MARK --set-xmark 0x{imark:x}/0x{imark:x}\n"
-                ));
-                script.push_str(&format!("-A {chain} -p {proto} --dport 53 -j RETURN\n"));
-            }
-        }
-        script.push_str(&format!("-A {chain} -o lo -j RETURN\n"));
-        if v6 {
-            for cidr in default_bypass_cidrs_v6() {
-                script.push_str(&format!("-A {chain} -d {cidr} -j RETURN\n"));
-            }
-        } else {
-            for cidr in default_bypass_cidrs_v4() {
-                script.push_str(&format!("-A {chain} -d {cidr} -j RETURN\n"));
-            }
-        }
-        if flags.dns_hijacking {
-            script.push_str(&format!("-A {chain} -p tcp --dport 853 -j DROP\n"));
-        }
-        script.push_str(&format!("-A {chain} -m owner --uid-owner 0 -j RETURN\n"));
-        match uid_filter {
-            UidFilter::All => {
-                script.push_str(&format!(
-                    "-A {chain} -j MARK --set-xmark 0x{imark:x}/0x{imark:x}\n"
-                ));
-            }
-            UidFilter::Exclude(ranges) => {
-                for &(start, end) in ranges {
-                    script.push_str(&format!(
-                        "-A {chain} -m owner --uid-owner {start}:{end} -j RETURN\n"
-                    ));
-                }
-                script.push_str(&format!(
-                    "-A {chain} -j MARK --set-xmark 0x{imark:x}/0x{imark:x}\n"
-                ));
-            }
-            UidFilter::Allow(ranges) => {
-                for &(start, end) in ranges {
-                    script.push_str(&format!(
-                        "-A {chain} -m owner --uid-owner {start}:{end} -j MARK --set-xmark 0x{imark:x}/0x{imark:x}\n"
-                    ));
-                }
-            }
-        }
-        script.push_str("COMMIT\n");
+        let script = render_tun_iptables_script(
+            v6,
+            cfg,
+            flags,
+            uid_filter,
+            bypass_ifaces,
+            bypass_cidrs_v4,
+            bypass_cidrs_v6,
+        );
         run_iptables_restore(restore_cmd, &script)?;
-        let _ = run_cmd_android_fallback(cmd, &["-t", "mangle", "-C", "OUTPUT", "-j", chain])
-            .or_else(|_| {
-                run_cmd_android_fallback(cmd, &["-t", "mangle", "-A", "OUTPUT", "-j", chain])
-            });
+        if run_cmd_android_fallback(cmd, &["-t", "mangle", "-C", "OUTPUT", "-j", chain]).is_err() {
+            run_cmd_android_fallback(cmd, &["-t", "mangle", "-A", "OUTPUT", "-j", chain])?;
+        }
         Ok(())
     }
 
@@ -1252,28 +1824,226 @@ impl KernelTunGuard {
 pub fn cleanup_stale_tun_rules(_table: u32, _prio: u32, _intercept_mark: u32) {}
 
 // -----------------------------------------------------------------------------
-// System proxy guard (Android `settings put global http_proxy`)
+// Ownership-tracked network state & system proxy guard
 // -----------------------------------------------------------------------------
 
+const OWNED_STATE_REL: &str = "state/owned_network.json";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnedRuleSpec {
+    pub route_table: u32,
+    pub route_rule_priority: u32,
+    pub intercept_mark: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnedSystemProxyState {
+    pub applied_value: String,
+    pub previous_http_proxy: Option<String>,
+    pub previous_host: Option<String>,
+    pub previous_port: Option<String>,
+    pub previous_exclusion: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnedNetworkState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tproxy: Option<OwnedRuleSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tun: Option<OwnedRuleSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_proxy: Option<OwnedSystemProxyState>,
+}
+
+impl OwnedNetworkState {
+    fn is_empty(&self) -> bool {
+        self.tproxy.is_none() && self.tun.is_none() && self.system_proxy.is_none()
+    }
+}
+
+pub fn owned_state_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(OWNED_STATE_REL)
+}
+
+fn load_owned_state(path: &Path) -> Option<OwnedNetworkState> {
+    if !path.exists() {
+        return None;
+    }
+    let raw = read_text_nofollow(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn save_owned_state(path: &Path, state: &OwnedNetworkState) -> io::Result<()> {
+    if state.is_empty() {
+        if path.exists() {
+            let _ = std::fs::remove_file(path);
+        }
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        ensure_private_dir(parent).map_err(|e| io::Error::other(format!("{e:#}")))?;
+    }
+    let encoded = serde_json::to_string_pretty(state)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    write_text_atomic(path, &encoded).map_err(|e| io::Error::other(format!("{e:#}")))
+}
+
+pub fn mark_tproxy_owned(data_dir: &Path, cfg: &DaemonConfig) -> io::Result<()> {
+    let path = owned_state_path(data_dir);
+    let mut state = load_owned_state(&path).unwrap_or_default();
+    state.tproxy = Some(OwnedRuleSpec {
+        route_table: cfg.route_table,
+        route_rule_priority: cfg.route_rule_priority,
+        intercept_mark: cfg.intercept_mark,
+    });
+    save_owned_state(&path, &state)
+}
+
+pub fn clear_tproxy_owned(data_dir: &Path) {
+    let path = owned_state_path(data_dir);
+    if let Some(mut state) = load_owned_state(&path) {
+        state.tproxy = None;
+        let _ = save_owned_state(&path, &state);
+    }
+}
+
+pub fn mark_tun_owned(data_dir: &Path, cfg: &DaemonConfig) -> io::Result<()> {
+    let path = owned_state_path(data_dir);
+    let mut state = load_owned_state(&path).unwrap_or_default();
+    state.tun = Some(OwnedRuleSpec {
+        route_table: cfg.route_table,
+        route_rule_priority: cfg.route_rule_priority,
+        intercept_mark: cfg.intercept_mark,
+    });
+    save_owned_state(&path, &state)
+}
+
+pub fn clear_tun_owned(data_dir: &Path) {
+    let path = owned_state_path(data_dir);
+    if let Some(mut state) = load_owned_state(&path) {
+        state.tun = None;
+        let _ = save_owned_state(&path, &state);
+    }
+}
+
+pub trait SystemProxyBackend: Send + Sync {
+    fn get_global(&self, key: &str) -> io::Result<Option<String>>;
+    fn put_global(&self, key: &str, value: &str) -> io::Result<()>;
+    fn delete_global(&self, key: &str) -> io::Result<()>;
+}
+
+pub struct AndroidSettingsBackend;
+
+impl SystemProxyBackend for AndroidSettingsBackend {
+    fn get_global(&self, key: &str) -> io::Result<Option<String>> {
+        #[cfg(target_os = "android")]
+        {
+            let out = run_cmd_android_fallback_output("settings", &["get", "global", key])?;
+            let val = out.trim().to_owned();
+            if val.is_empty() || val == "null" {
+                Ok(None)
+            } else {
+                Ok(Some(val))
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = key;
+            Ok(None)
+        }
+    }
+
+    fn put_global(&self, key: &str, value: &str) -> io::Result<()> {
+        #[cfg(target_os = "android")]
+        {
+            run_cmd_android_fallback("settings", &["put", "global", key, value])
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (key, value);
+            Ok(())
+        }
+    }
+
+    fn delete_global(&self, key: &str) -> io::Result<()> {
+        #[cfg(target_os = "android")]
+        {
+            let _ = run_cmd_android_fallback("settings", &["delete", "global", key]);
+            Ok(())
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = key;
+            Ok(())
+        }
+    }
+}
+
 pub struct SystemProxyGuard {
+    state_path: PathBuf,
+    backend: Arc<dyn SystemProxyBackend>,
     active: bool,
 }
 
 impl SystemProxyGuard {
-    pub fn enable(mixed_port: u16) -> io::Result<Self> {
+    pub fn enable(data_dir: &Path, mixed_port: u16) -> io::Result<Self> {
+        let state_path = owned_state_path(data_dir);
+        let backend: Arc<dyn SystemProxyBackend> = Arc::new(AndroidSettingsBackend);
         #[cfg(target_os = "android")]
         {
-            let value = format!("127.0.0.1:{mixed_port}");
-            run_cmd_android_fallback("settings", &["put", "global", "http_proxy", &value])?;
-            info!("Android global http_proxy set to {value}");
-            Ok(Self { active: true })
+            let guard = Self::enable_with_backend(state_path, mixed_port, backend)?;
+            info!("Android global http_proxy set to 127.0.0.1:{mixed_port}");
+            Ok(guard)
         }
         #[cfg(not(target_os = "android"))]
         {
             let _ = mixed_port;
             debug!("SystemProxyGuard::enable is a no-op outside Android");
-            Ok(Self { active: false })
+            Ok(Self {
+                state_path,
+                backend,
+                active: false,
+            })
         }
+    }
+
+    pub fn enable_with_backend(
+        state_path: PathBuf,
+        mixed_port: u16,
+        backend: Arc<dyn SystemProxyBackend>,
+    ) -> io::Result<Self> {
+        let applied_value = format!("127.0.0.1:{mixed_port}");
+        let previous_http_proxy = backend.get_global("http_proxy").ok().flatten();
+        let previous_host = backend.get_global("global_http_proxy_host").ok().flatten();
+        let previous_port = backend.get_global("global_http_proxy_port").ok().flatten();
+        let previous_exclusion = backend
+            .get_global("global_http_proxy_exclusion_list")
+            .ok()
+            .flatten();
+
+        let mut state = load_owned_state(&state_path).unwrap_or_default();
+        state.system_proxy = Some(OwnedSystemProxyState {
+            applied_value: applied_value.clone(),
+            previous_http_proxy,
+            previous_host,
+            previous_port,
+            previous_exclusion,
+        });
+        save_owned_state(&state_path, &state)?;
+
+        if let Err(err) = backend.put_global("http_proxy", &applied_value) {
+            state.system_proxy = None;
+            let _ = save_owned_state(&state_path, &state);
+            return Err(err);
+        }
+        Ok(Self {
+            state_path,
+            backend,
+            active: true,
+        })
     }
 
     pub fn is_active(&self) -> bool {
@@ -1285,7 +2055,7 @@ impl SystemProxyGuard {
             return;
         }
         self.active = false;
-        clear_android_system_proxy();
+        restore_owned_system_proxy(&self.state_path, self.backend.as_ref());
     }
 }
 
@@ -1295,11 +2065,90 @@ impl Drop for SystemProxyGuard {
     }
 }
 
-pub fn clear_android_system_proxy() {
-    #[cfg(target_os = "android")]
-    {
-        let _ = run_cmd_android_fallback("settings", &["put", "global", "http_proxy", ":0"]);
-        let _ = run_cmd_android_fallback("settings", &["delete", "global", "http_proxy"]);
+/// Restore or remove `http_proxy` ONLY if `owned_network.json` records it as
+/// owned by this daemon and the current Android setting still matches what we
+/// wrote. External proxy settings are never clobbered.
+pub fn restore_owned_system_proxy(state_path: &Path, backend: &dyn SystemProxyBackend) {
+    let Some(mut state) = load_owned_state(state_path) else {
+        return;
+    };
+    let Some(owned) = state.system_proxy.take() else {
+        return;
+    };
+
+    let current = backend.get_global("http_proxy").ok().flatten();
+    if current.as_deref() != Some(owned.applied_value.as_str()) {
+        warn!(
+            "leaving global http_proxy untouched (expected owned '{}', found {:?})",
+            owned.applied_value, current
+        );
+        let _ = save_owned_state(state_path, &state);
+        return;
+    }
+
+    let had_prev = owned
+        .previous_http_proxy
+        .as_deref()
+        .is_some_and(|v| !v.is_empty() && v != ":0");
+    if had_prev {
+        if let Some(prev) = owned.previous_http_proxy.as_deref() {
+            let _ = backend.put_global("http_proxy", prev);
+        }
+        for (key, prev) in [
+            ("global_http_proxy_host", owned.previous_host.as_deref()),
+            ("global_http_proxy_port", owned.previous_port.as_deref()),
+            (
+                "global_http_proxy_exclusion_list",
+                owned.previous_exclusion.as_deref(),
+            ),
+        ] {
+            match prev {
+                Some(v) => {
+                    let _ = backend.put_global(key, v);
+                }
+                None => {
+                    let _ = backend.delete_global(key);
+                }
+            }
+        }
+    } else {
+        let _ = backend.put_global("http_proxy", ":0");
+        let _ = backend.delete_global("http_proxy");
+        for (key, prev) in [
+            ("global_http_proxy_host", owned.previous_host.as_deref()),
+            ("global_http_proxy_port", owned.previous_port.as_deref()),
+            (
+                "global_http_proxy_exclusion_list",
+                owned.previous_exclusion.as_deref(),
+            ),
+        ] {
+            if prev.is_none() {
+                let _ = backend.delete_global(key);
+            }
+        }
+    }
+
+    let _ = save_owned_state(state_path, &state);
+}
+
+#[cfg(target_os = "android")]
+fn run_cmd_android_fallback_output(cmd: &str, args: &[&str]) -> io::Result<String> {
+    let run = |bin: &str| {
+        let out = Command::new(bin).args(args).output()?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(io::Error::other(format!(
+                "{bin} {:?} exited {:?}: {}",
+                args,
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )))
+        }
+    };
+    match run(cmd) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => run(&format!("/system/bin/{cmd}")),
+        other => other,
     }
 }
 
@@ -1325,8 +2174,39 @@ fn run_cmd_android_fallback(cmd: &str, args: &[&str]) -> io::Result<()> {
     }
 }
 
-/// Remove any leftover TPROXY, Kernel TUN, or system proxy state from crashes or uninstall.
-pub fn cleanup_all_network_state(cfg: &DaemonConfig) {
+/// Recover ONLY resources explicitly recorded in `<data_dir>/state/owned_network.json`.
+/// On a clean cold start or when no proxy was enabled, this is a strict no-op.
+pub fn cleanup_owned_network_state(data_dir: &Path, _cfg: &DaemonConfig) {
+    let path = owned_state_path(data_dir);
+    let Some(state) = load_owned_state(&path) else {
+        return;
+    };
+    if let Some(spec) = state.tproxy.as_ref() {
+        if let Err(err) = TproxyFirewall::cleanup_stale(
+            spec.route_table,
+            spec.route_rule_priority,
+            (spec.intercept_mark, spec.intercept_mark),
+        ) {
+            warn!("owned TPROXY cleanup returned warning: {err}");
+        }
+    }
+    if let Some(spec) = state.tun.as_ref() {
+        cleanup_stale_tun_rules(
+            spec.route_table,
+            spec.route_rule_priority,
+            spec.intercept_mark,
+        );
+    }
+    if state.system_proxy.is_some() {
+        restore_owned_system_proxy(&path, &AndroidSettingsBackend);
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+/// Uninstall / explicit root cleanup: restore owned system proxy ONLY if owned,
+/// and sweep strictly MeowZ-namespaced TPROXY/TUN chains and table.
+pub fn cleanup_for_uninstall(data_dir: &Path, cfg: &DaemonConfig) {
+    cleanup_owned_network_state(data_dir, cfg);
     if let Err(err) = TproxyFirewall::cleanup_stale(
         cfg.route_table,
         cfg.route_rule_priority,
@@ -1335,7 +2215,6 @@ pub fn cleanup_all_network_state(cfg: &DaemonConfig) {
         warn!("stale TPROXY cleanup returned warning: {err}");
     }
     cleanup_stale_tun_rules(cfg.route_table, cfg.route_rule_priority, cfg.intercept_mark);
-    clear_android_system_proxy();
 }
 
 #[cfg(test)]
@@ -1403,5 +2282,213 @@ mod tests {
         assert!(pred(&meta));
         meta.uid = Some(10123);
         assert!(!pred(&meta));
+    }
+
+    #[test]
+    fn discover_local_bypass_ifaces_detects_bridges_tuns_and_excludes_uplinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let net = dir.path();
+        for name in [
+            "lo",
+            "mz0",
+            "wlan0",
+            "rmnet_data0",
+            "eth0",
+            "ztre4rytxk",
+            "lxcbr0",
+            "customovl0",
+            "custombr9",
+        ] {
+            std::fs::create_dir_all(net.join(name)).unwrap();
+        }
+        std::fs::write(net.join("ztre4rytxk/tun_flags"), "0x1001\n").unwrap();
+        std::fs::write(net.join("customovl0/tun_flags"), "0x1001\n").unwrap();
+        std::fs::create_dir_all(net.join("lxcbr0/bridge")).unwrap();
+        std::fs::create_dir_all(net.join("custombr9/bridge")).unwrap();
+
+        let discovered = discover_local_bypass_ifaces(net, Some("mz0"));
+        assert_eq!(
+            discovered,
+            vec!["custombr9", "customovl0", "lxcbr0", "ztre4rytxk"]
+        );
+
+        let merged =
+            effective_bypass_ifaces(&DaemonConfig::default().bypass_ifaces, net, Some("mz0"));
+        assert!(merged.iter().any(|i| i == "ztre4rytxk"));
+        assert!(merged.iter().any(|i| i == "lxcbr0"));
+        assert!(!merged.iter().any(|i| i == "lo"));
+        assert!(!merged.iter().any(|i| i == "mz0"));
+        assert!(!merged.iter().any(|i| i == "wlan0"));
+        assert!(!merged.iter().any(|i| i == "rmnet_data0"));
+        assert!(!merged.iter().any(|i| i == "eth0"));
+    }
+
+    #[test]
+    fn tproxy_and_tun_rules_bypass_ztre4rytxk_lxcbr0_and_rt_subnets() {
+        let cfg = DaemonConfig::default();
+        let flags = EffectiveRuntimeFlags {
+            dns_hijacking: true,
+            block_udp_443: false,
+            ipv6_enabled: false,
+            fake_ip_v4: Some("28.0.0.0/8".parse().unwrap()),
+            fake_ip_v6: None,
+            require_geoip: false,
+            dns_proxy_checks: meowz_config::DnsProxyChecks::None,
+        };
+        let bypass_ifaces = vec!["rt*".into(), "ztre4rytxk".into(), "lxcbr0".into()];
+        let extra_v4: Vec<Ipv4Net> = vec![
+            "198.18.42.0/24".parse().unwrap(),
+            "28.1.0.0/16".parse().unwrap(), // overlaps fake_ip_v4 -> must be dropped
+        ];
+        let plan = build_tproxy_firewall_plan_with_bypass(
+            &cfg,
+            7893,
+            false,
+            &flags,
+            UidFilter::All,
+            bypass_ifaces.clone(),
+            &extra_v4,
+            &[],
+        );
+        assert_eq!(plan.route_table, 251);
+        assert_eq!(plan.route_rule_priority, 9600);
+        assert!(plan.bypass_ifaces.contains(&"ztre4rytxk".to_owned()));
+        assert!(plan.bypass_ifaces.contains(&"lxcbr0".to_owned()));
+        assert!(plan
+            .bypass_cidrs_v4
+            .contains(&"198.18.42.0/24".parse().unwrap()));
+        assert!(!plan
+            .bypass_cidrs_v4
+            .contains(&"28.1.0.0/16".parse().unwrap()));
+
+        let tun_script = render_tun_iptables_script(
+            false,
+            &cfg,
+            &flags,
+            &UidFilter::All,
+            &bypass_ifaces,
+            &plan.bypass_cidrs_v4,
+            &plan.bypass_cidrs_v6,
+        );
+        assert!(tun_script.contains("-o ztre4rytxk -j RETURN"));
+        assert!(tun_script.contains("-o lxcbr0 -j RETURN"));
+        assert!(tun_script.contains("-d 198.18.42.0/24 -j RETURN"));
+        assert!(tun_script
+            .contains("-o lo -m mark --mark 0x200000/0x200000 -j MARK --set-xmark 0x0/0x200000"));
+        assert!(!tun_script.contains("-d 28.1.0.0/16 -j RETURN"));
+    }
+
+    struct MockSettings {
+        values: Mutex<HashMap<String, String>>,
+        writes: Mutex<usize>,
+    }
+
+    impl MockSettings {
+        fn new(initial: &[(&str, &str)]) -> Arc<Self> {
+            let mut map = HashMap::new();
+            for &(k, v) in initial {
+                map.insert(k.to_owned(), v.to_owned());
+            }
+            Arc::new(Self {
+                values: Mutex::new(map),
+                writes: Mutex::new(0),
+            })
+        }
+
+        fn get(&self, key: &str) -> Option<String> {
+            self.values.lock().get(key).cloned()
+        }
+
+        fn write_count(&self) -> usize {
+            *self.writes.lock()
+        }
+    }
+
+    impl SystemProxyBackend for MockSettings {
+        fn get_global(&self, key: &str) -> io::Result<Option<String>> {
+            Ok(self.values.lock().get(key).cloned())
+        }
+
+        fn put_global(&self, key: &str, value: &str) -> io::Result<()> {
+            *self.writes.lock() += 1;
+            self.values.lock().insert(key.to_owned(), value.to_owned());
+            Ok(())
+        }
+
+        fn delete_global(&self, key: &str) -> io::Result<()> {
+            *self.writes.lock() += 1;
+            self.values.lock().remove(key);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn owned_system_proxy_never_clobbers_external_config_and_restores_previous() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = owned_state_path(dir.path());
+
+        // 1. Cold start with external proxy and no owned state: strict no-op.
+        let mock = MockSettings::new(&[("http_proxy", "192.168.1.10:8888")]);
+        restore_owned_system_proxy(&state_path, mock.as_ref());
+        assert_eq!(mock.get("http_proxy").as_deref(), Some("192.168.1.10:8888"));
+        assert_eq!(mock.write_count(), 0);
+
+        // 2. Enable + disable restores the previous external proxy.
+        let mut guard =
+            SystemProxyGuard::enable_with_backend(state_path.clone(), 7890, mock.clone()).unwrap();
+        assert_eq!(mock.get("http_proxy").as_deref(), Some("127.0.0.1:7890"));
+        assert!(state_path.exists());
+        guard.disable();
+        assert_eq!(mock.get("http_proxy").as_deref(), Some("192.168.1.10:8888"));
+        assert!(!state_path.exists());
+
+        // 3. Enable + disable clears when previously empty.
+        let empty = MockSettings::new(&[]);
+        let mut guard2 =
+            SystemProxyGuard::enable_with_backend(state_path.clone(), 7890, empty.clone()).unwrap();
+        assert_eq!(empty.get("http_proxy").as_deref(), Some("127.0.0.1:7890"));
+        guard2.disable();
+        assert_eq!(empty.get("http_proxy"), None);
+        assert!(!state_path.exists());
+
+        // 4. External overwrite after enable is preserved on disable.
+        let overwritten = MockSettings::new(&[("http_proxy", "10.0.0.2:3128")]);
+        let mut guard3 =
+            SystemProxyGuard::enable_with_backend(state_path.clone(), 7890, overwritten.clone())
+                .unwrap();
+        overwritten
+            .put_global("http_proxy", "10.9.9.9:8080")
+            .unwrap();
+        guard3.disable();
+        assert_eq!(
+            overwritten.get("http_proxy").as_deref(),
+            Some("10.9.9.9:8080")
+        );
+        assert!(!state_path.exists());
+
+        // 5. Crash recovery restores owned state and removes owned_network.json.
+        let crash = MockSettings::new(&[("http_proxy", "172.16.0.5:8080")]);
+        let guard4 =
+            SystemProxyGuard::enable_with_backend(state_path.clone(), 7890, crash.clone()).unwrap();
+        std::mem::forget(guard4);
+        assert!(state_path.exists());
+        restore_owned_system_proxy(&state_path, crash.as_ref());
+        assert_eq!(crash.get("http_proxy").as_deref(), Some("172.16.0.5:8080"));
+        assert!(!state_path.exists());
+    }
+
+    #[test]
+    fn default_settings_disable_start_on_boot_and_include_overlay_ifaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::storage::Store::open(dir.path()).unwrap();
+        let settings = store.load_settings().unwrap().settings;
+        assert!(!settings.start_on_boot);
+        let cfg = DaemonConfig::default();
+        for pat in ["rt*", "zt*", "tun*", "wg*", "lxc*", "veth*", "br*"] {
+            assert!(
+                cfg.bypass_ifaces.iter().any(|i| i == pat),
+                "missing default bypass pattern {pat}"
+            );
+        }
     }
 }

@@ -12,7 +12,7 @@ use hyper_util::rt::TokioIo;
 use serde_json::json;
 use tokio::net::UnixStream;
 
-use crate::android_net::cleanup_all_network_state;
+use crate::android_net::cleanup_for_uninstall;
 use crate::protocol::{KsuProbeRequest, KsuProxyMode, KsuSettingsPatch, KsuStatusResponse};
 use crate::storage::{DaemonConfig, Store};
 
@@ -61,7 +61,7 @@ pub async fn run_cli(args: CliArgs) -> Result<()> {
         CliCommand::Cleanup { data_dir } => {
             let cfg_path = data_dir.join("config/daemon.toml");
             let cfg = DaemonConfig::load(&cfg_path).unwrap_or_default();
-            cleanup_all_network_state(&cfg);
+            cleanup_for_uninstall(&data_dir, &cfg);
             println!("cleaned up managed TPROXY, TUN, and system proxy state");
             Ok(())
         }
