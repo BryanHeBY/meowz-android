@@ -114,7 +114,7 @@ fi
 python3 "$REPO_ROOT/tools/verify-android-edition.py" ksu "$STANDALONE_APK" --aapt "$BT_DIR/aapt" "${VERIFY_ARGS[@]}"
 
 echo "=== [2/4] Cross-compiling meowz-daemon (aarch64-linux-android, $PROFILE) ==="
-ANDROID_NDK_HOME="$ANDROID_NDK_HOME" PROFILE="$PROFILE" bash "$REPO_ROOT/scripts/build-ksu-daemon.sh"
+ANDROID_NDK_HOME="$ANDROID_NDK_HOME" PROFILE="$PROFILE" CARGO_LOCKED="${CARGO_LOCKED:-1}" bash "$REPO_ROOT/scripts/build-ksu-daemon.sh"
 DAEMON_BIN="$REPO_ROOT/ksu-daemon/target/aarch64-linux-android/$PROFILE/meowz-daemon"
 [[ -f "$DAEMON_BIN" ]] || { echo "Daemon binary missing: $DAEMON_BIN" >&2; exit 1; }
 

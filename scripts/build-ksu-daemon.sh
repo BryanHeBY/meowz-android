@@ -9,6 +9,9 @@ CARGO_FLAGS=(--manifest-path "$MANIFEST" --target aarch64-linux-android)
 if [[ "${CARGO_OFFLINE:-0}" == "1" ]]; then
     CARGO_FLAGS+=(--offline)
 fi
+if [[ "${CARGO_LOCKED:-0}" == "1" ]]; then
+    CARGO_FLAGS+=(--locked)
+fi
 if [[ "$PROFILE" == "release" ]]; then
     CARGO_FLAGS+=(--release)
 fi

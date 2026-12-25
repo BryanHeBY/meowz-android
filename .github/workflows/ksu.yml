@@ -69,18 +69,21 @@ jobs:
       - name: Rustfmt check
         run: cargo fmt --manifest-path meowz-android/ksu-daemon/Cargo.toml --all --check
 
+      - name: Verify Cargo.lock is up to date
+        run: cargo metadata --locked --format-version 1 --manifest-path meowz-android/ksu-daemon/Cargo.toml >/dev/null
+
       - name: Verify tun-rs is excluded
         run: |
-          if cargo tree --manifest-path meowz-android/ksu-daemon/Cargo.toml -p tun-rs >/dev/null 2>&1; then
+          if cargo tree --locked --manifest-path meowz-android/ksu-daemon/Cargo.toml -p tun-rs >/dev/null 2>&1; then
             echo "::error::ksu-daemon must not depend on tun-rs"
             exit 1
           fi
 
       - name: Clippy
-        run: cargo clippy --manifest-path meowz-android/ksu-daemon/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path meowz-android/ksu-daemon/Cargo.toml --all-targets -- -D warnings
 
       - name: Unit & integration tests
-        run: cargo test --manifest-path meowz-android/ksu-daemon/Cargo.toml
+        run: cargo test --locked --manifest-path meowz-android/ksu-daemon/Cargo.toml
 
       - name: Verify packaging shell scripts and APK validator tests
         run: |
@@ -170,7 +173,7 @@ jobs:
           "$bt/apksigner" verify "$RUNNER_TEMP/meowz-ksu-test.apk"
 
       - name: Cross-compile meowz-daemon (aarch64-linux-android)
-        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358" bash meowz-android/scripts/build-ksu-daemon.sh
+        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358" CARGO_LOCKED=1 bash meowz-android/scripts/build-ksu-daemon.sh
 
       - name: Package KernelSU module ZIP
         run: |
