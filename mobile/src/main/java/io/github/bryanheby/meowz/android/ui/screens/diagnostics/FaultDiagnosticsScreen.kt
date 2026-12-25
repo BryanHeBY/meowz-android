@@ -26,8 +26,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import io.github.bryanheby.meowz.android.AppGraph
 import io.github.bryanheby.meowz.android.R
-import io.github.bryanheby.meowz.android.diagnostics.FaultDiagnostics
 import io.github.bryanheby.meowz.android.diagnostics.FaultEvent
 import io.github.bryanheby.meowz.android.diagnostics.FaultKind
 import io.github.bryanheby.meowz.android.diagnostics.faultReport
@@ -54,10 +54,10 @@ fun FaultDiagnosticsScreen(padding: PaddingValues) {
         failed = false
         try {
             if (erase) {
-                FaultDiagnostics.clear()
+                AppGraph.faultDiagnostics.clear()
                 events = emptyList()
             }
-            events = FaultDiagnostics.read()
+            events = AppGraph.faultDiagnostics.read()
         } catch (e: CancellationException) {
             throw e
         } catch (e: RuntimeException) {

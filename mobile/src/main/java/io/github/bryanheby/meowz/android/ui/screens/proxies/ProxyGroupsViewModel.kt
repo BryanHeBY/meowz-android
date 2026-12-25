@@ -13,14 +13,12 @@ import io.github.bryanheby.meowz.android.api.MeowzAndroidApiException
 import io.github.bryanheby.meowz.android.api.ProxiesResult
 import io.github.bryanheby.meowz.android.api.RouteMode
 import io.github.bryanheby.meowz.android.api.controllerStatus
-import io.github.bryanheby.meowz.android.bg.BaseService
-import io.github.bryanheby.meowz.android.diagnostics.FaultDiagnostics
+import io.github.bryanheby.meowz.android.contract.ProfileRecord
 import io.github.bryanheby.meowz.android.diagnostics.FaultKind
-import io.github.bryanheby.meowz.android.diagnostics.FaultProcess
-import io.github.bryanheby.meowz.android.database.ClashProfile
 import io.github.bryanheby.meowz.android.ui.screens.providers.adaptiveGroupNamesFromYaml
 import io.github.bryanheby.meowz.android.ui.screens.providers.proxyDialersFromYaml
 import io.github.bryanheby.meowz.android.vpn.ControllerSession
+import io.github.bryanheby.meowz.android.vpn.ServiceState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -68,7 +66,7 @@ data class ProxyGroupUi(
 
 @Immutable
 data class ProxyGroupsUiState(
-    val state: BaseService.State = BaseService.State.Idle,
+    val state: ServiceState = ServiceState.Idle,
     val hasProfile: Boolean = false,
     val groups: List<ProxyGroupUi> = emptyList(),
     val expandedGroup: String? = null,
@@ -90,12 +88,13 @@ private data class GroupTests(
 
 class ProxyGroupsViewModel(
     private val controller: ControllerAccess,
-    selectedProfile: Flow<ClashProfile?>,
+    selectedProfile: Flow<ProfileRecord?>,
     private val apiForSession: (ControllerSession) -> MeowzAndroidApi,
     private val onRouteChanged: () -> Unit,
     private val onNodeSelected: (String) -> Unit,
     private val saveSelection: suspend (Long, String, () -> Boolean) -> Unit,
     private val loadProfileYaml: suspend (Long) -> String? = { null },
+    private val recordFault: (FaultKind, Int) -> Unit = { _, _ -> },
 ) : ViewModel() {
     private val reload = MutableStateFlow(0L)
     private val expanded = MutableStateFlow<String?>(null)
@@ -117,7 +116,9 @@ class ProxyGroupsViewModel(
     private val _selectionFailed = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val selectionFailed = _selectionFailed.asSharedFlow()
 
-    private val snapshot = controller.observe(reload, GroupsRead::pendingProviders, ::recordLoadFailure) { session ->
+    private val snapshot = controller.observe(reload, GroupsRead::pendingProviders, { error ->
+        recordLoadFailure(error, recordFault)
+    }) { session ->
         val api = apiForSession(session)
         val mode = api.configs().routeMode
         val proxies = api.proxies()
@@ -424,13 +425,13 @@ private fun ProxiesResult.rows(
     )
 }
 
-private fun recordLoadFailure(error: MeowzAndroidApiException) {
+private fun recordLoadFailure(error: MeowzAndroidApiException, recordFault: (FaultKind, Int) -> Unit) {
     Timber.w(error, "loading proxy groups failed")
     val code = when (error) {
         is MeowzAndroidApiException.Http -> error.code
         is MeowzAndroidApiException.Decode -> 2
         is MeowzAndroidApiException.Unreachable -> 1
     }
-    runCatching { FaultDiagnostics.record(FaultProcess.UI, FaultKind.PROXY_GROUP_REFRESH, code) }
+    runCatching { recordFault(FaultKind.PROXY_GROUP_REFRESH, code) }
         .onFailure { Timber.w(it, "recording proxy group refresh failure failed") }
 }

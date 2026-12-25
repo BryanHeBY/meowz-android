@@ -14,7 +14,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import io.github.bryanheby.meowz.android.bg.MeowzAndroidInstance
 import io.github.bryanheby.meowz.android.preference.ThemeMode
 import io.github.bryanheby.meowz.android.ui.MeowzAndroidApp
 import io.github.bryanheby.meowz.android.ui.screens.subscribe.InstallConfigLink
@@ -25,7 +24,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import timber.log.Timber
 
 /**
  * The app's only UI Activity (the Quick Settings tile's TileConnectActivity
@@ -69,18 +67,9 @@ class MainActivity : ComponentActivity() {
         // the system bars: opaque bars, content no longer drawn behind them.
         scope.launch { AppGraph.themeMode.mode.collect(::applyPick) }
 
-        AppGraph.vpn.bind(this)
+        AppGraph.runtime.bind(this)
 
-        // Seed the GeoIP databases and register the engine home directory up
-        // front, so config validation works before the first VPN start.
-        // Idempotent; off the main thread to avoid first-run jank.
-        scope.launch(Dispatchers.IO) {
-            try {
-                MeowzAndroidInstance.prepareEngineHome(applicationContext)
-            } catch (e: Exception) {
-                Timber.w(e, "prepareEngineHome failed")
-            }
-        }
+        AppGraph.backend.onMainActivityCreate(this)
 
         // MainActivity is exported, so any app could send this extra. Only the
         // e2e harness needs it, and it installs the debug APK: ignore it in
@@ -148,7 +137,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        AppGraph.vpn.unbind(this)
+        AppGraph.runtime.unbind(this)
         scope.cancel()
         super.onDestroy()
     }

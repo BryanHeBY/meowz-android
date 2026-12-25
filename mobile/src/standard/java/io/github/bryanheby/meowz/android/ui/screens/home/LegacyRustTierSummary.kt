@@ -11,12 +11,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.bryanheby.meowz.android.AppGraph
 import io.github.bryanheby.meowz.android.R
+import io.github.bryanheby.meowz.android.ui.FlavorUiHooks
 import io.github.bryanheby.meowz.android.ui.components.GlassCard
 import org.rusttier.android.ui.R as RustTierUiR
 import org.rusttier.android.ui.RustTierCopyStyle
@@ -25,7 +26,8 @@ import org.rusttier.android.ui.statusLabel
 /** Home summary card reading directly from the unified RustTierHost state. */
 @Composable
 internal fun LegacyRustTierSummary(onOpen: () -> Unit) {
-    val connection = AppGraph.rustTierHost.connection.collectAsStateWithLifecycle().value
+    val host = FlavorUiHooks.rustTierHost(LocalContext.current)
+    val connection = host.connection.collectAsStateWithLifecycle().value
     val current = connection.profiles.values.firstOrNull { it.interfaceReady }
         ?: connection.profiles.values.firstOrNull()
         ?: connection

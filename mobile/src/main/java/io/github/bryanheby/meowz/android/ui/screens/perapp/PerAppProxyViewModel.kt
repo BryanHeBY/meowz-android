@@ -5,16 +5,16 @@ import android.os.Build
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.bryanheby.meowz.android.BuildConfig
 import io.github.bryanheby.meowz.android.aidl.HostedVpnModeState
 import io.github.bryanheby.meowz.android.analytics.Analytics
 import io.github.bryanheby.meowz.android.bg.HostedAppCaptureIssue
-import io.github.bryanheby.meowz.android.core.BuildConfig
+import io.github.bryanheby.meowz.android.contract.MeowzPerAppStore
 import io.github.bryanheby.meowz.android.repo.InstalledApp
 import io.github.bryanheby.meowz.android.repo.InstalledAppsRepository
 import io.github.bryanheby.meowz.android.repo.PerAppConfig
 import io.github.bryanheby.meowz.android.repo.PerAppListCodec
 import io.github.bryanheby.meowz.android.repo.PerAppMode
-import io.github.bryanheby.meowz.android.repo.PerAppRepository
 import io.github.bryanheby.meowz.android.repo.appPolicyFingerprint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -85,11 +85,11 @@ data class PerAppUiState(
 }
 
 class PerAppProxyViewModel(
-    private val perApp: PerAppRepository,
+    private val perApp: MeowzPerAppStore,
     private val installedApps: InstalledAppsRepository,
     private val analytics: Analytics,
     hostedMode: StateFlow<HostedVpnModeState?>,
-    private val inspectApplicationRules: (String, Set<String>) -> Map<String, HostedAppCaptureIssue>,
+    private val inspectApplicationRules: suspend (String, Set<String>) -> Map<String, HostedAppCaptureIssue>,
 ) : ViewModel() {
 
     private val config = MutableStateFlow(PerAppConfig())

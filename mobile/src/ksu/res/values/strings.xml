@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name_ksu">MeowZ KSU</string>
+    <string name="tile_label">MeowZ KSU</string>
+    <string name="ksu_select_profile">Select a profile before starting the daemon.</string>
+    <string name="ksu_tile_daemon_offline">Daemon offline</string>
+    <string name="ksu_tile_connected_tproxy">Connected · TPROXY</string>
+    <string name="ksu_tile_connected_tun">Connected · TUN</string>
+    <string name="ksu_tile_connected_system_proxy">Connected · System Proxy</string>
+    <string name="ksu_daemon_section">KernelSU Daemon</string>
+    <string name="ksu_status_unknown">Checking daemon…</string>
+    <string name="ksu_status_connecting">Connecting to daemon…</string>
+    <string name="ksu_status_connected">Connected</string>
+    <string name="ksu_status_socket_missing">Socket not found: %1$s</string>
+    <string name="ksu_status_permission_denied">Permission denied: %1$s</string>
+    <string name="ksu_status_peer_auth_failed">Peer verification failed: %1$s</string>
+    <string name="ksu_status_unavailable">Daemon unavailable: %1$s</string>
+    <string name="ksu_retry">Retry</string>
+    <string name="ksu_daemon_pid_version">PID %1$d · Daemon %2$s</string>
+    <string name="ksu_daemon_offline_hint">Ensure the MeowZ KernelSU module is enabled and running.</string>
+    <string name="ksu_manage_disabled_hint">App management is disabled in daemon config (read-only mode).</string>
+    <string name="ksu_mode_title">Proxy mode</string>
+    <string name="ksu_mode_tproxy">TPROXY</string>
+    <string name="ksu_mode_tproxy_desc">Transparent TCP/UDP via netfilter (default, no VPN icon)</string>
+    <string name="ksu_mode_tun">Kernel TUN</string>
+    <string name="ksu_mode_tun_desc">Root-owned TUN interface without Android VpnService</string>
+    <string name="ksu_mode_system_proxy">System Proxy</string>
+    <string name="ksu_mode_system_proxy_desc">Mixed HTTP/SOCKS listener with optional global HTTP proxy</string>
+    <string name="ksu_mode_pending_switch">Desired: %1$s · Active: %2$s</string>
+    <string name="ksu_firewall_backends">Firewall: IPv4 %1$s · IPv6 %2$s</string>
+    <string name="ksu_firewall_none">unavailable</string>
+    <string name="ksu_ports_summary">Mixed %1$d · TPROXY %2$d</string>
+    <string name="ksu_system_proxy_auto_set">Auto-set Android system proxy</string>
+    <string name="ksu_system_proxy_auto_set_desc">Updates global HTTP proxy setting automatically in System Proxy mode</string>
+    <string name="ksu_socket_path_title">Daemon socket path</string>
+    <string name="ksu_socket_path_reset">Reset default</string>
+    <string name="ksu_socket_path_save">Save</string>
+    <string name="ksu_socket_path_cancel">Cancel</string>
+    <string name="ksu_test_connection">Test connection</string>
+    <string name="ksu_test_connection_ok">Daemon reachable</string>
+    <string name="ksu_capabilities_title">Capabilities &amp; diagnostics</string>
+    <string name="ksu_capabilities_desc">Inspect TPROXY, firewall backends, and kernel TUN support</string>
+    <string name="ksu_cap_tproxy_v4">TPROXY IPv4: %1$s</string>
+    <string name="ksu_cap_tproxy_v6">TPROXY IPv6: %1$s</string>
+    <string name="ksu_cap_tun">Kernel TUN: %1$s</string>
+    <string name="ksu_cap_supported">Supported</string>
+    <string name="ksu_cap_unsupported">Unsupported</string>
+    <string name="ksu_cap_diagnostics">Diagnostics</string>
+    <string name="ksu_cap_no_diagnostics">No diagnostic messages.</string>
+    <string name="ksu_close">Close</string>
+    <string name="ksu_error_read_only">Changes are disabled by the daemon (allow_app_manage = false).</string>
+</resources>

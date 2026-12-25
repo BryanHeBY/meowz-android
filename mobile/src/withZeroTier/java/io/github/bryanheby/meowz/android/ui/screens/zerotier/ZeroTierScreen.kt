@@ -85,12 +85,13 @@ private fun isChinese(): Boolean =
 @Composable
 internal fun ZeroTierSummary(onOpen: () -> Unit) {
     val zh = isChinese()
-    val vpn by AppGraph.vpn.state.collectAsStateWithLifecycle()
+    val vpnState = (AppGraph.backend as io.github.bryanheby.meowz.android.StandardMeowzBackend).vpn
+    val vpn by vpnState.state.collectAsStateWithLifecycle()
     val store = remember { OverlaySettingsRepository() }
     var actual by remember { mutableStateOf<OverlayStatus?>(null) }
     LaunchedEffect(vpn) {
         actual = null
-        if (vpn == BaseService.State.Connected) {
+        if (vpn == io.github.bryanheby.meowz.android.vpn.ServiceState.Connected) {
             while (true) {
                 actual = store.runtime()
                 delay(1_000)
@@ -149,7 +150,8 @@ internal fun ZeroTierRoute(bottomBar: @Composable () -> Unit) {
     val context = LocalContext.current
     val store = remember { OverlaySettingsRepository() }
     val scope = rememberCoroutineScope()
-    val vpn by AppGraph.vpn.state.collectAsStateWithLifecycle()
+    val vpnState = (AppGraph.backend as io.github.bryanheby.meowz.android.StandardMeowzBackend).vpn
+    val vpn by vpnState.state.collectAsStateWithLifecycle()
     var config by remember { mutableStateOf(OverlaySettings()) }
     var actual by remember { mutableStateOf<OverlayStatus?>(null) }
     var network by rememberSaveable { mutableStateOf("") }
@@ -184,7 +186,7 @@ internal fun ZeroTierRoute(bottomBar: @Composable () -> Unit) {
     }
     LaunchedEffect(vpn) {
         actual = null
-        if (vpn == BaseService.State.Connected) {
+        if (vpn == io.github.bryanheby.meowz.android.vpn.ServiceState.Connected) {
             while (true) {
                 actual = store.runtime()
                 delay(1_000)
@@ -216,10 +218,11 @@ internal fun ZeroTierRoute(bottomBar: @Composable () -> Unit) {
                 onSaved()
                 info = if (apply) "" else tr("Saved", "已保存")
                 if (apply) {
-                    if (AppGraph.vpn.state.value != BaseService.State.Stopped &&
-                        AppGraph.vpn.state.value != BaseService.State.Idle
+                    val vpnState = (AppGraph.backend as io.github.bryanheby.meowz.android.StandardMeowzBackend).vpn
+                    if (vpnState.state.value != io.github.bryanheby.meowz.android.vpn.ServiceState.Stopped &&
+                        vpnState.state.value != io.github.bryanheby.meowz.android.vpn.ServiceState.Idle
                     ) {
-                        info = when (AppGraph.vpn.applyZeroTier()) {
+                        info = when (vpnState.applyZeroTier()) {
                             ForwardingControl.APPLIED, ForwardingControl.STOPPED -> ""
                             ForwardingControl.REBUILT -> tr(
                                 "VPN forwarding rebuilt; the meowz engine stayed running. Some connections may reconnect.",
@@ -390,7 +393,7 @@ internal fun ZeroTierRoute(bottomBar: @Composable () -> Unit) {
     }
     val currentNode = actual?.takeIf { config.enabled && it.network == config.network }
     val savedNetworks = config.networkList()
-    val vpnActive = vpn != BaseService.State.Stopped && vpn != BaseService.State.Idle
+    val vpnActive = vpn != io.github.bryanheby.meowz.android.vpn.ServiceState.Stopped && vpn != io.github.bryanheby.meowz.android.vpn.ServiceState.Idle
     fun setNetworkEnabled(id: String, enabled: Boolean) {
         val candidate = if (enabled) config.activateNetwork(id) else config.copy(enabled = false)
         if (candidate != null) persist(candidate, enabled || vpn.canStop)

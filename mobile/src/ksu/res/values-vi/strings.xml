@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name_ksu">MeowZ KSU</string>
+    <string name="tile_label">MeowZ KSU</string>
+    <string name="ksu_select_profile">Hãy chọn một cấu hình trước khi khởi động daemon.</string>
+    <string name="ksu_tile_daemon_offline">Daemon ngoại tuyến</string>
+    <string name="ksu_tile_connected_tproxy">Đã kết nối · TPROXY</string>
+    <string name="ksu_tile_connected_tun">Đã kết nối · TUN</string>
+    <string name="ksu_tile_connected_system_proxy">Đã kết nối · Proxy hệ thống</string>
+    <string name="ksu_daemon_section">KernelSU Daemon</string>
+    <string name="ksu_status_unknown">Đang kiểm tra daemon…</string>
+    <string name="ksu_status_connecting">Đang kết nối tới daemon…</string>
+    <string name="ksu_status_connected">Đã kết nối</string>
+    <string name="ksu_status_socket_missing">Không tìm thấy socket: %1$s</string>
+    <string name="ksu_status_permission_denied">Bị từ chối quyền: %1$s</string>
+    <string name="ksu_status_peer_auth_failed">Xác thực ngang hàng thất bại: %1$s</string>
+    <string name="ksu_status_unavailable">Daemon không khả dụng: %1$s</string>
+    <string name="ksu_retry">Thử lại</string>
+    <string name="ksu_daemon_pid_version">PID %1$d · Daemon %2$s</string>
+    <string name="ksu_daemon_offline_hint">Hãy đảm bảo mô-đun MeowZ KernelSU đã bật và đang chạy.</string>
+    <string name="ksu_manage_disabled_hint">Quản lý từ ứng dụng đã bị tắt trong cấu hình daemon (chỉ đọc).</string>
+    <string name="ksu_mode_title">Chế độ proxy</string>
+    <string name="ksu_mode_tproxy">TPROXY</string>
+    <string name="ksu_mode_tproxy_desc">TCP/UDP trong suốt qua netfilter (mặc định, không có biểu tượng VPN)</string>
+    <string name="ksu_mode_tun">Kernel TUN</string>
+    <string name="ksu_mode_tun_desc">Giao diện TUN quyền root không dùng Android VpnService</string>
+    <string name="ksu_mode_system_proxy">Proxy hệ thống</string>
+    <string name="ksu_mode_system_proxy_desc">Bộ lắng nghe HTTP/SOCKS hỗn hợp kèm tùy chọn tự đặt proxy HTTP toàn cục</string>
+    <string name="ksu_mode_pending_switch">Mục tiêu: %1$s · Đang chạy: %2$s</string>
+    <string name="ksu_firewall_backends">Tường lửa: IPv4 %1$s · IPv6 %2$s</string>
+    <string name="ksu_firewall_none">không khả dụng</string>
+    <string name="ksu_ports_summary">Mixed %1$d · TPROXY %2$d</string>
+    <string name="ksu_system_proxy_auto_set">Tự đặt proxy hệ thống Android</string>
+    <string name="ksu_system_proxy_auto_set_desc">Tự động cập nhật proxy HTTP toàn cục trong chế độ Proxy hệ thống</string>
+    <string name="ksu_socket_path_title">Đường dẫn socket daemon</string>
+    <string name="ksu_socket_path_reset">Đặt lại mặc định</string>
+    <string name="ksu_socket_path_save">Lưu</string>
+    <string name="ksu_socket_path_cancel">Hủy</string>
+    <string name="ksu_test_connection">Kiểm tra kết nối</string>
+    <string name="ksu_test_connection_ok">Daemon sẵn sàng</string>
+    <string name="ksu_capabilities_title">Khả năng &amp; chẩn đoán</string>
+    <string name="ksu_capabilities_desc">Kiểm tra hỗ trợ TPROXY, tường lửa và TUN nhân</string>
+    <string name="ksu_cap_tproxy_v4">TPROXY IPv4: %1$s</string>
+    <string name="ksu_cap_tproxy_v6">TPROXY IPv6: %1$s</string>
+    <string name="ksu_cap_tun">Kernel TUN: %1$s</string>
+    <string name="ksu_cap_supported">Hỗ trợ</string>
+    <string name="ksu_cap_unsupported">Không hỗ trợ</string>
+    <string name="ksu_cap_diagnostics">Chẩn đoán</string>
+    <string name="ksu_cap_no_diagnostics">Không có thông báo chẩn đoán.</string>
+    <string name="ksu_close">Đóng</string>
+    <string name="ksu_error_read_only">Thay đổi đã bị daemon vô hiệu hóa (allow_app_manage = false).</string>
+</resources>

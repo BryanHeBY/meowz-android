@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name_ksu">MeowZ KSU</string>
+    <string name="tile_label">MeowZ KSU</string>
+    <string name="ksu_select_profile">请先选择配置，再启动守护进程。</string>
+    <string name="ksu_tile_daemon_offline">守护进程离线</string>
+    <string name="ksu_tile_connected_tproxy">已连接 · TPROXY</string>
+    <string name="ksu_tile_connected_tun">已连接 · TUN</string>
+    <string name="ksu_tile_connected_system_proxy">已连接 · 系统代理</string>
+    <string name="ksu_daemon_section">KernelSU 守护进程</string>
+    <string name="ksu_status_unknown">正在检查守护进程…</string>
+    <string name="ksu_status_connecting">正在连接守护进程…</string>
+    <string name="ksu_status_connected">已连接</string>
+    <string name="ksu_status_socket_missing">未找到套接字：%1$s</string>
+    <string name="ksu_status_permission_denied">无权限访问：%1$s</string>
+    <string name="ksu_status_peer_auth_failed">对端身份校验失败：%1$s</string>
+    <string name="ksu_status_unavailable">守护进程不可用：%1$s</string>
+    <string name="ksu_retry">重试</string>
+    <string name="ksu_daemon_pid_version">PID %1$d · 守护进程 %2$s</string>
+    <string name="ksu_daemon_offline_hint">请确认 MeowZ KernelSU 模块已启用并正在运行。</string>
+    <string name="ksu_manage_disabled_hint">守护进程配置已禁用应用管理（只读模式）。</string>
+    <string name="ksu_mode_title">代理模式</string>
+    <string name="ksu_mode_tproxy">TPROXY</string>
+    <string name="ksu_mode_tproxy_desc">通过 netfilter 透明代理 TCP/UDP（默认，无 VPN 图标）</string>
+    <string name="ksu_mode_tun">内核 TUN</string>
+    <string name="ksu_mode_tun_desc">由 root 持有的 TUN 网卡，不经过 Android VpnService</string>
+    <string name="ksu_mode_system_proxy">系统代理</string>
+    <string name="ksu_mode_system_proxy_desc">Mixed HTTP/SOCKS 监听，可选自动设置全局 HTTP 代理</string>
+    <string name="ksu_mode_pending_switch">目标：%1$s · 当前：%2$s</string>
+    <string name="ksu_firewall_backends">防火墙：IPv4 %1$s · IPv6 %2$s</string>
+    <string name="ksu_firewall_none">不可用</string>
+    <string name="ksu_ports_summary">Mixed %1$d · TPROXY %2$d</string>
+    <string name="ksu_system_proxy_auto_set">自动设置 Android 系统代理</string>
+    <string name="ksu_system_proxy_auto_set_desc">系统代理模式下自动更新全局 HTTP 代理设置</string>
+    <string name="ksu_socket_path_title">守护进程套接字路径</string>
+    <string name="ksu_socket_path_reset">恢复默认</string>
+    <string name="ksu_socket_path_save">保存</string>
+    <string name="ksu_socket_path_cancel">取消</string>
+    <string name="ksu_test_connection">测试连接</string>
+    <string name="ksu_test_connection_ok">守护进程可达</string>
+    <string name="ksu_capabilities_title">能力与诊断</string>
+    <string name="ksu_capabilities_desc">查看 TPROXY、防火墙后端与内核 TUN 支持情况</string>
+    <string name="ksu_cap_tproxy_v4">TPROXY IPv4：%1$s</string>
+    <string name="ksu_cap_tproxy_v6">TPROXY IPv6：%1$s</string>
+    <string name="ksu_cap_tun">内核 TUN：%1$s</string>
+    <string name="ksu_cap_supported">支持</string>
+    <string name="ksu_cap_unsupported">不支持</string>
+    <string name="ksu_cap_diagnostics">诊断信息</string>
+    <string name="ksu_cap_no_diagnostics">暂无诊断信息。</string>
+    <string name="ksu_close">关闭</string>
+    <string name="ksu_error_read_only">守护进程已禁止修改（allow_app_manage = false）。</string>
+</resources>

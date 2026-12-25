@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name_ksu">MeowZ KSU</string>
+    <string name="tile_label">MeowZ KSU</string>
+    <string name="ksu_select_profile">Выберите профиль перед запуском демона.</string>
+    <string name="ksu_tile_daemon_offline">Демон не в сети</string>
+    <string name="ksu_tile_connected_tproxy">Подключено · TPROXY</string>
+    <string name="ksu_tile_connected_tun">Подключено · TUN</string>
+    <string name="ksu_tile_connected_system_proxy">Подключено · Системный прокси</string>
+    <string name="ksu_daemon_section">Демон KernelSU</string>
+    <string name="ksu_status_unknown">Проверка демона…</string>
+    <string name="ksu_status_connecting">Подключение к демону…</string>
+    <string name="ksu_status_connected">Подключено</string>
+    <string name="ksu_status_socket_missing">Сокет не найден: %1$s</string>
+    <string name="ksu_status_permission_denied">Доступ запрещён: %1$s</string>
+    <string name="ksu_status_peer_auth_failed">Ошибка проверки пира: %1$s</string>
+    <string name="ksu_status_unavailable">Демон недоступен: %1$s</string>
+    <string name="ksu_retry">Повторить</string>
+    <string name="ksu_daemon_pid_version">PID %1$d · Демон %2$s</string>
+    <string name="ksu_daemon_offline_hint">Убедитесь, что модуль MeowZ KernelSU включён и запущен.</string>
+    <string name="ksu_manage_disabled_hint">Управление из приложения отключено в конфигурации демона (только чтение).</string>
+    <string name="ksu_mode_title">Режим прокси</string>
+    <string name="ksu_mode_tproxy">TPROXY</string>
+    <string name="ksu_mode_tproxy_desc">Прозрачный TCP/UDP через netfilter (по умолчанию, без значка VPN)</string>
+    <string name="ksu_mode_tun">Ядро TUN</string>
+    <string name="ksu_mode_tun_desc">TUN-интерфейс от имени root без Android VpnService</string>
+    <string name="ksu_mode_system_proxy">Системный прокси</string>
+    <string name="ksu_mode_system_proxy_desc">Смешанный HTTP/SOCKS-слушатель с опциональным глобальным HTTP-прокси</string>
+    <string name="ksu_mode_pending_switch">Целевой: %1$s · Активный: %2$s</string>
+    <string name="ksu_firewall_backends">Межсетевой экран: IPv4 %1$s · IPv6 %2$s</string>
+    <string name="ksu_firewall_none">недоступен</string>
+    <string name="ksu_ports_summary">Mixed %1$d · TPROXY %2$d</string>
+    <string name="ksu_system_proxy_auto_set">Автоматически задавать системный прокси Android</string>
+    <string name="ksu_system_proxy_auto_set_desc">Автоматически обновляет глобальный HTTP-прокси в режиме системного прокси</string>
+    <string name="ksu_socket_path_title">Путь к сокету демона</string>
+    <string name="ksu_socket_path_reset">Сбросить</string>
+    <string name="ksu_socket_path_save">Сохранить</string>
+    <string name="ksu_socket_path_cancel">Отмена</string>
+    <string name="ksu_test_connection">Проверить соединение</string>
+    <string name="ksu_test_connection_ok">Демон доступен</string>
+    <string name="ksu_capabilities_title">Возможности и диагностика</string>
+    <string name="ksu_capabilities_desc">Проверка поддержки TPROXY, межсетевого экрана и TUN ядра</string>
+    <string name="ksu_cap_tproxy_v4">TPROXY IPv4: %1$s</string>
+    <string name="ksu_cap_tproxy_v6">TPROXY IPv6: %1$s</string>
+    <string name="ksu_cap_tun">Ядро TUN: %1$s</string>
+    <string name="ksu_cap_supported">Поддерживается</string>
+    <string name="ksu_cap_unsupported">Не поддерживается</string>
+    <string name="ksu_cap_diagnostics">Диагностика</string>
+    <string name="ksu_cap_no_diagnostics">Диагностических сообщений нет.</string>
+    <string name="ksu_close">Закрыть</string>
+    <string name="ksu_error_read_only">Изменения отключены демоном (allow_app_manage = false).</string>
+</resources>

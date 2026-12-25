@@ -100,7 +100,7 @@ internal fun ObserveMeowzRustTier(host: MeowzRustTierHost) {
     LaunchedEffect(lifecycle, host) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             host.vpn.state.collectLatest { status ->
-                if (status != BaseService.State.Connected) {
+                if (status != io.github.bryanheby.meowz.android.vpn.ServiceState.Connected) {
                     host.onDisconnected()
                     return@collectLatest
                 }
@@ -639,7 +639,7 @@ class MeowzRustTierHost(
     override suspend fun removeProfile(id: String, isActive: Boolean): Boolean = withContext(Dispatchers.IO) {
         val network = id.toULongOrNull(16)?.takeIf { it != 0UL } ?: return@withContext false
         val recovering = vpn.hostedMode.value?.recoveringRustTierNetwork == id
-        val serviceActive = vpn.state.value in setOf(BaseService.State.Connected, BaseService.State.Connecting)
+        val serviceActive = vpn.state.value in setOf(io.github.bryanheby.meowz.android.vpn.ServiceState.Connected, io.github.bryanheby.meowz.android.vpn.ServiceState.Connecting)
         val removed = if (serviceActive || isActive || recovering) {
             val owner = latestReceipt.get()?.owner
             val command = JSONObject().put("op", "RemoveHostedNetwork").put("network", id).toString()

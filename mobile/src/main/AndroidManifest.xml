@@ -21,7 +21,6 @@
         android:label="${appLabel}"
         android:supportsRtl="true"
         android:theme="@style/Theme.Material3.DayNight.NoActionBar">
-        <!-- Analytics collection is disabled by the application configuration. -->
         <meta-data
             android:name="firebase_analytics_collection_enabled"
             android:value="${analyticsEnabled}" />
@@ -30,10 +29,6 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
-            <!-- singleTask: a link tapped in a browser or chat app must reach
-                 the one running instance (onNewIntent), not stack a second
-                 copy of the app into the caller's task. -->
-            <!-- Long-pressing the Quick Settings tile opens the app. -->
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
             </intent-filter>
@@ -41,10 +36,6 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- One-tap subscription import: clash://install-config?url=…, and
-                 the clashmeta:// spelling some panels emit. Scoped to the
-                 install-config host so other clash:// links stay with whichever
-                 client handles them. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -55,11 +46,9 @@
             </intent-filter>
         </activity>
 
-        <!-- Subscription QR scanner; started for a result by the Subscribe tab. -->
         <activity
             android:name="io.github.bryanheby.meowz.android.ui.screens.subscribe.SubscriptionScanActivity"
             android:exported="false" />
-        <!-- Shares the subscription QR image; see res/xml/file_paths.xml. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"
@@ -69,61 +58,6 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
-
-        <!-- Quick Settings VPN toggle. It runs in :vpn, beside the service it
-             toggles, to read the service state in-process; see VpnTileService.
-             Only the system can bind it (BIND_QUICK_SETTINGS_TILE). Keep the
-             original component name so existing Quick Settings tiles survive. -->
-        <service
-            android:name="io.github.madeye.meow.tile.VpnTileService"
-            android:exported="true"
-            android:icon="@drawable/ic_qs_tile"
-            android:label="@string/tile_label"
-            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
-            android:process=":vpn">
-            <intent-filter>
-                <action android:name="android.service.quicksettings.action.QS_TILE" />
-            </intent-filter>
-            <meta-data
-                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
-                android:value="true" />
-        </service>
-        <!-- Finishes a tile or boot start that needs an Activity (VPN
-             consent, or a refused background start). Not exported: only the
-             app's own PendingIntents (the tile's, the boot notification's)
-             may launch it. Own task, out of recents, so it leaves nothing
-             behind. -->
-        <activity
-            android:name="io.github.bryanheby.meowz.android.tile.TileConnectActivity"
-            android:excludeFromRecents="true"
-            android:exported="false"
-            android:taskAffinity=""
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-
-        <!-- Settings' "Start on boot". Disabled here: the switch enables it
-             (StartOnBoot), so with the switch off a boot never wakes the app.
-             In :vpn, beside the service it starts, as the tile is. Not
-             exported: the system delivers BOOT_COMPLETED to it anyway, and no
-             other app can reach it. RECEIVE_BOOT_COMPLETED is in :core's
-             manifest. Its original component name retains the user's opt-in. -->
-        <receiver
-            android:name="io.github.madeye.meow.boot.BootReceiver"
-            android:enabled="false"
-            android:exported="false"
-            android:process=":vpn">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-            </intent-filter>
-        </receiver>
-        <receiver
-            android:name="io.github.bryanheby.meowz.android.boot.RustTierBootReceiver"
-            android:enabled="false"
-            android:exported="false"
-            android:process=":vpn">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-            </intent-filter>
-        </receiver>
     </application>
 
 </manifest>

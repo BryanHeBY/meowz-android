@@ -6,7 +6,7 @@ import io.github.bryanheby.meowz.android.api.ControllerStatus
 import io.github.bryanheby.meowz.android.vpn.VpnLifecycle
 import io.github.bryanheby.meowz.android.runningVpn
 import io.github.bryanheby.meowz.android.api.RuleProviderInfo
-import io.github.bryanheby.meowz.android.bg.BaseService.State
+import io.github.bryanheby.meowz.android.vpn.ServiceState as State
 import java.io.IOException
 import java.time.Instant
 import kotlinx.coroutines.CompletableDeferred

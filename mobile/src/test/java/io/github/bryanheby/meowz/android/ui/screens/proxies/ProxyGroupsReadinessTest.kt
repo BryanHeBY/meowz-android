@@ -4,8 +4,8 @@ import androidx.lifecycle.viewModelScope
 import io.github.bryanheby.meowz.android.api.ControllerAccess
 import io.github.bryanheby.meowz.android.api.ControllerStatus
 import io.github.bryanheby.meowz.android.api.MeowzAndroidApi
-import io.github.bryanheby.meowz.android.bg.BaseService.State
-import io.github.bryanheby.meowz.android.database.ClashProfile
+import io.github.bryanheby.meowz.android.vpn.ServiceState as State
+import io.github.bryanheby.meowz.android.contract.ProfileRecord
 import io.github.bryanheby.meowz.android.runningVpn
 import io.github.bryanheby.meowz.android.vpn.VpnLifecycle
 import java.io.IOException
@@ -40,7 +40,7 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProxyGroupsReadinessTest {
     private val lifecycle = MutableStateFlow(VpnLifecycle(state = State.Connecting, profileId = 9))
-    private val selected = MutableStateFlow<ClashProfile?>(ClashProfile(id = 99, name = "Selected"))
+    private val selected = MutableStateFlow<ProfileRecord?>(ProfileRecord(id = 99, name = "Selected"))
     private val writes = AtomicInteger()
     private val configs = AtomicInteger()
     private val selectedEvents = CopyOnWriteArrayList<String>()

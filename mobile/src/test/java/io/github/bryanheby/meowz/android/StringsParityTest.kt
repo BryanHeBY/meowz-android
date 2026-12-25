@@ -248,6 +248,7 @@ class StringsParityTest {
             File("src/main/res"),
             File("../core/src/main/res"),
             File("src/withZeroTier/res"),
+            File("src/ksu/res"),
         )
 
         // Language subtags written right-to-left; "iw" is Android's legacy Hebrew code.

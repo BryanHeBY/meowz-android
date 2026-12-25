@@ -19,7 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import io.github.bryanheby.meowz.android.R
 import io.github.bryanheby.meowz.android.preference.DnsHostsOverride
-import io.github.bryanheby.meowz.android.preference.DnsHostsRuntime
+import io.github.bryanheby.meowz.android.preference.DnsHostsParser
 import io.github.bryanheby.meowz.android.ui.components.GlassCard
 import io.github.bryanheby.meowz.android.ui.components.SectionHeader
 import io.github.bryanheby.meowz.android.ui.screens.overrideconfig.Choice
@@ -39,7 +39,7 @@ internal fun DnsHostsEditor(
     var text by rememberSaveable {
         mutableStateOf(draft.hosts.orEmpty().entries.joinToString("\n") { "${it.key} ${it.value}" })
     }
-    val invalid = draft.hosts != null && DnsHostsRuntime.parseRows(text) == null
+    val invalid = draft.hosts != null && DnsHostsParser.parseRows(text) == null
     Text(stringResource(R.string.override_next_connection), style = MaterialTheme.typography.bodySmall)
     SectionHeader(stringResource(R.string.advanced_dns_hosts_use))
     GlassCard {
@@ -69,7 +69,7 @@ internal fun DnsHostsEditor(
                 onValueChange = { value ->
                     if (value.length <= 32768) {
                         text = value
-                        DnsHostsRuntime.parseRows(value)?.let { onEdit(draft.copy(hosts = it)) }
+                        DnsHostsParser.parseRows(value)?.let { onEdit(draft.copy(hosts = it)) }
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),

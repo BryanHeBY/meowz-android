@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name_ksu">MeowZ KSU</string>
+    <string name="tile_label">MeowZ KSU</string>
+    <string name="ksu_select_profile">اختر ملف تعريف قبل تشغيل الخدمة الخلفية.</string>
+    <string name="ksu_tile_daemon_offline">الخدمة الخلفية غير متصلة</string>
+    <string name="ksu_tile_connected_tproxy">متصل · TPROXY</string>
+    <string name="ksu_tile_connected_tun">متصل · TUN</string>
+    <string name="ksu_tile_connected_system_proxy">متصل · وكيل النظام</string>
+    <string name="ksu_daemon_section">خدمة KernelSU الخلفية</string>
+    <string name="ksu_status_unknown">جارٍ التحقق من الخدمة الخلفية…</string>
+    <string name="ksu_status_connecting">جارٍ الاتصال بالخدمة الخلفية…</string>
+    <string name="ksu_status_connected">متصل</string>
+    <string name="ksu_status_socket_missing">المقبس غير موجود: \u2068%1$s\u2069</string>
+    <string name="ksu_status_permission_denied">تم رفض الإذن: \u2068%1$s\u2069</string>
+    <string name="ksu_status_peer_auth_failed">فشل التحقق من النظير: \u2068%1$s\u2069</string>
+    <string name="ksu_status_unavailable">الخدمة الخلفية غير متاحة: \u2068%1$s\u2069</string>
+    <string name="ksu_retry">إعادة المحاولة</string>
+    <string name="ksu_daemon_pid_version">\u200FPID %1$d · الخدمة \u2068%2$s\u2069</string>
+    <string name="ksu_daemon_offline_hint">تأكد من تفعيل وحدة MeowZ KernelSU وتشغيلها.</string>
+    <string name="ksu_manage_disabled_hint">تم تعطيل الإدارة من التطبيق في إعدادات الخدمة (للقراءة فقط).</string>
+    <string name="ksu_mode_title">وضع الوكيل</string>
+    <string name="ksu_mode_tproxy">TPROXY</string>
+    <string name="ksu_mode_tproxy_desc">توجيه TCP/UDP شفاف عبر netfilter (افتراضي، بدون أيقونة VPN)</string>
+    <string name="ksu_mode_tun">\u200FTUN النواة</string>
+    <string name="ksu_mode_tun_desc">واجهة TUN بصلاحية root بدون VpnService في أندرويد</string>
+    <string name="ksu_mode_system_proxy">وكيل النظام</string>
+    <string name="ksu_mode_system_proxy_desc">مستمع HTTP/SOCKS مختلط مع خيار ضبط وكيل HTTP العام تلقائياً</string>
+    <string name="ksu_mode_pending_switch">المطلوب: \u2068%1$s\u2069 · النشط: \u2068%2$s\u2069</string>
+    <string name="ksu_firewall_backends">جدار الحماية: IPv4 \u2068%1$s\u2069 · IPv6 \u2068%2$s\u2069</string>
+    <string name="ksu_firewall_none">غير متاح</string>
+    <string name="ksu_ports_summary">Mixed %1$d · TPROXY %2$d</string>
+    <string name="ksu_system_proxy_auto_set">ضبط وكيل نظام أندرويد تلقائياً</string>
+    <string name="ksu_system_proxy_auto_set_desc">يحدّث إعداد وكيل HTTP العام تلقائياً في وضع وكيل النظام</string>
+    <string name="ksu_socket_path_title">مسار مقبس الخدمة الخلفية</string>
+    <string name="ksu_socket_path_reset">استعادة الافتراضي</string>
+    <string name="ksu_socket_path_save">حفظ</string>
+    <string name="ksu_socket_path_cancel">إلغاء</string>
+    <string name="ksu_test_connection">اختبار الاتصال</string>
+    <string name="ksu_test_connection_ok">الخدمة الخلفية متاحة</string>
+    <string name="ksu_capabilities_title">القدرات والتشخيص</string>
+    <string name="ksu_capabilities_desc">فحص دعم TPROXY وخلفيات جدار الحماية وTUN النواة</string>
+    <string name="ksu_cap_tproxy_v4">\u200FTPROXY IPv4: \u2068%1$s\u2069</string>
+    <string name="ksu_cap_tproxy_v6">\u200FTPROXY IPv6: \u2068%1$s\u2069</string>
+    <string name="ksu_cap_tun">\u200FTUN النواة: \u2068%1$s\u2069</string>
+    <string name="ksu_cap_supported">مدعوم</string>
+    <string name="ksu_cap_unsupported">غير مدعوم</string>
+    <string name="ksu_cap_diagnostics">التشخيص</string>
+    <string name="ksu_cap_no_diagnostics">لا توجد رسائل تشخيص.</string>
+    <string name="ksu_close">إغلاق</string>
+    <string name="ksu_error_read_only">تم تعطيل التغييرات من قبل الخدمة (allow_app_manage = false).</string>
+</resources>

@@ -12,10 +12,10 @@ import io.github.bryanheby.meowz.android.api.controllerStatus
 import io.github.bryanheby.meowz.android.api.MeowzAndroidApi
 import io.github.bryanheby.meowz.android.api.MeowzAndroidApiException
 import io.github.bryanheby.meowz.android.api.RouteMode
-import io.github.bryanheby.meowz.android.bg.BaseService
-import io.github.bryanheby.meowz.android.preference.RouteModeStore
-import io.github.bryanheby.meowz.android.repo.ProfileRepository
-import io.github.bryanheby.meowz.android.vpn.VpnStateRepository
+import io.github.bryanheby.meowz.android.contract.MeowzProfileStore
+import io.github.bryanheby.meowz.android.contract.MeowzRouteModeStore
+import io.github.bryanheby.meowz.android.contract.MeowzRuntimeController
+import io.github.bryanheby.meowz.android.vpn.ServiceState
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import io.github.bryanheby.meowz.android.vpn.ControllerSession
@@ -38,7 +38,7 @@ import timber.log.Timber
 
 @Immutable
 data class HomeUiState(
-    val state: BaseService.State = BaseService.State.Idle,
+    val state: ServiceState = ServiceState.Idle,
     val profileName: String = "",
     val hasProfile: Boolean = false,
     /** False until Room's first answer, so launch doesn't flash the no-profile prompt. */
@@ -50,7 +50,7 @@ data class HomeUiState(
     val forwardingChangePending: Boolean = false,
     val proxyRecovering: Boolean = false,
 ) {
-    val isConnected: Boolean get() = state == BaseService.State.Connected
+    val isConnected: Boolean get() = state == ServiceState.Connected
 
     val showProxyForwarding: Boolean get() = BuildConfig.ZEROTIER && isConnected && hasProfile
     val canToggleProxyForwarding: Boolean
@@ -58,7 +58,7 @@ data class HomeUiState(
 
     /** The switch is inert mid-transition, matching the old Flutter behaviour. */
     val isBusy: Boolean
-        get() = state == BaseService.State.Connecting || state == BaseService.State.Stopping
+        get() = state == ServiceState.Connecting || state == ServiceState.Stopping
 }
 
 /** Loading is separate from a loaded, intentionally unset override. */
@@ -66,12 +66,12 @@ data class HomeUiState(
 internal data class NextRouteMode(val override: RouteMode?)
 
 class HomeViewModel(
-    private val vpn: VpnStateRepository,
+    private val vpn: MeowzRuntimeController,
     private val controller: ControllerAccess,
-    private val profiles: ProfileRepository,
+    private val profiles: MeowzProfileStore,
     private val apiForSession: (ControllerSession) -> MeowzAndroidApi,
     private val analytics: Analytics,
-    private val routeModes: RouteModeStore,
+    private val routeModes: MeowzRouteModeStore,
     private val routeChanges: RouteChanges,
 ) : ViewModel() {
 
@@ -134,9 +134,9 @@ class HomeViewModel(
 
     fun onConnectRequested() = analytics.vpnConnect()
 
-    fun onDisconnect(context: android.content.Context) {
+    suspend fun onDisconnect(context: android.content.Context): String? {
         analytics.vpnDisconnect()
-        vpn.requestStop(context)
+        return vpn.disconnect(context)
     }
 
     suspend fun setProxyForwarding(enabled: Boolean): Int {
@@ -159,7 +159,7 @@ class HomeViewModel(
      */
     fun onSelectRouteMode(mode: RouteMode) {
         val lifecycle = controller.lifecycle.value
-        if (lifecycle.session == null && lifecycle.state != BaseService.State.Stopped) return
+        if (lifecycle.session == null && lifecycle.state != ServiceState.Stopped) return
         if (lifecycle.session != null && uiState.value.routeModeStatus != ControllerStatus.Ready) return
         viewModelScope.launch {
             modeSwitch.withLock {

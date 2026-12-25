@@ -71,7 +71,6 @@ import io.github.bryanheby.meowz.android.R
 import io.github.bryanheby.meowz.android.api.AdaptiveSpeedFailure
 import io.github.bryanheby.meowz.android.api.ControllerStatus
 import io.github.bryanheby.meowz.android.api.MeowzAndroidApi
-import io.github.bryanheby.meowz.android.bg.BaseService
 import io.github.bryanheby.meowz.android.ui.components.DelayBadge
 import io.github.bryanheby.meowz.android.ui.components.GlassCard
 import io.github.bryanheby.meowz.android.ui.theme.meowzAndroid
@@ -222,7 +221,7 @@ fun ProxyGroupsTipsDialog(onDismiss: () -> Unit) {
 @Composable
 private fun Placeholder(state: ProxyGroupsUiState) {
     val message = when {
-        state.state == BaseService.State.Connecting -> R.string.proxy_groups_connecting
+        state.state == io.github.bryanheby.meowz.android.vpn.ServiceState.Connecting -> R.string.proxy_groups_connecting
         state.status == ControllerStatus.Loading -> R.string.controller_loading
         state.status == ControllerStatus.Ready -> R.string.proxy_no_groups
         !state.hasProfile -> R.string.proxy_no_subscription_hint

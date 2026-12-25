@@ -2,18 +2,15 @@ package io.github.bryanheby.meowz.android.ui.screens.overrideconfig
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import io.github.bryanheby.meowz.android.Core
-import io.github.bryanheby.meowz.android.bg.MeowzAndroidInstance
+import io.github.bryanheby.meowz.android.contract.MeowzOverrideStore
+import io.github.bryanheby.meowz.android.contract.MeowzProfileStore
 import io.github.bryanheby.meowz.android.preference.DnsFallbackOverride
 import io.github.bryanheby.meowz.android.preference.DnsPreference
 import io.github.bryanheby.meowz.android.preference.DnsMode
 import io.github.bryanheby.meowz.android.preference.DnsSettings
 import io.github.bryanheby.meowz.android.preference.DnsIssue
 import io.github.bryanheby.meowz.android.preference.ConfigurationOverride
-import io.github.bryanheby.meowz.android.preference.ConfigurationOverrideStore
-import io.github.bryanheby.meowz.android.preference.CoreBehaviorRuntime
 import io.github.bryanheby.meowz.android.preference.ProfileOverrideValues
-import io.github.bryanheby.meowz.android.repo.ProfileRepository
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -86,10 +83,11 @@ internal sealed interface OverrideEvent {
 
 internal class ConfigurationOverrideViewModel(
     val profileId: Long?,
-    private val store: ConfigurationOverrideStore,
+    private val store: MeowzOverrideStore,
     private val dns: DnsPreference,
-    profiles: ProfileRepository,
-    private val checkFallbackGeoIp: () -> Boolean = { MeowzAndroidInstance.checkFallbackCountryData(Core.app) },
+    profiles: MeowzProfileStore,
+    private val checkFallbackGeoIp: suspend () -> Boolean = { true },
+    private val previewProfileOverrides: suspend (String) -> ProfileOverrideValues? = { null },
 ) : ViewModel() {
     private val form = MutableStateFlow<OverrideForm?>(null)
     private val _events = Channel<OverrideEvent>(Channel.BUFFERED)
@@ -107,7 +105,7 @@ internal class ConfigurationOverrideViewModel(
                     it.id,
                     it.name,
                     it.subscription,
-                    CoreBehaviorRuntime.preview(it.yaml),
+                    previewProfileOverrides(it.yaml),
                     if (profileId == null) readProfileOverride(it.id) else ConfigurationOverride(),
                 )
             }
@@ -191,7 +189,7 @@ internal class ConfigurationOverrideViewModel(
         }
     }
 
-    private fun readProfileOverride(id: Long): ConfigurationOverride? = try {
+    private suspend fun readProfileOverride(id: Long): ConfigurationOverride? = try {
         store.load(id)
     } catch (e: IOException) {
         Timber.w(e, "Reading selected profile overrides failed")

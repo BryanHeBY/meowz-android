@@ -4,8 +4,8 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.bryanheby.meowz.android.analytics.Analytics
-import io.github.bryanheby.meowz.android.repo.ConfigValidator
-import io.github.bryanheby.meowz.android.repo.ProfileRepository
+import io.github.bryanheby.meowz.android.contract.MeowzConfigValidator
+import io.github.bryanheby.meowz.android.contract.MeowzProfileStore
 import io.github.bryanheby.meowz.android.subscription.AutoUpdateSchedule
 import io.github.bryanheby.meowz.android.subscription.SubscriptionUserInfo
 import java.io.IOException
@@ -70,8 +70,8 @@ sealed interface SubscribeEvent {
 }
 
 class SubscribeViewModel(
-    private val profiles: ProfileRepository,
-    private val validator: ConfigValidator,
+    private val profiles: MeowzProfileStore,
+    private val validator: MeowzConfigValidator,
     private val analytics: Analytics,
     private val ruleSets: RuleSetUpdater,
 ) : ViewModel() {

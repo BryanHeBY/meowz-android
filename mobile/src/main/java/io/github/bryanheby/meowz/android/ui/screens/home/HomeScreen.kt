@@ -48,18 +48,19 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.bryanheby.meowz.android.BuildConfig
 import io.github.bryanheby.meowz.android.R
 import io.github.bryanheby.meowz.android.api.ControllerStatus
 import io.github.bryanheby.meowz.android.api.RouteMode
+import io.github.bryanheby.meowz.android.ui.FlavorUiHooks
 import io.github.bryanheby.meowz.android.ui.components.ControllerMessage
-import io.github.bryanheby.meowz.android.bg.BaseService
 import io.github.bryanheby.meowz.android.traffic.TrafficGroup
 import io.github.bryanheby.meowz.android.traffic.TrafficRow
 import io.github.bryanheby.meowz.android.ui.components.GlassCard
 import io.github.bryanheby.meowz.android.ui.components.NavRow
 import io.github.bryanheby.meowz.android.ui.screens.trafficdetails.TrafficDetailsUiState
-import io.github.bryanheby.meowz.android.ui.nav.ZeroTierUi
 import io.github.bryanheby.meowz.android.ui.theme.meowzAndroid
+import io.github.bryanheby.meowz.android.vpn.ServiceState
 
 /**
  * The Home tab: the VPN switch with the mode it routes in, what it is doing,
@@ -130,10 +131,8 @@ fun HomeScreen(
                 )
             }
         }
-        if (onOpenRustTier != null) {
-            item { LegacyRustTierSummary(onOpen = onOpenRustTier) }
-        } else {
-            ZeroTierUi.addHomeSummary(this, onZeroTier)
+        with(FlavorUiHooks) {
+            addHomeFlavorBanner(onOpenZeroTier = onZeroTier, onOpenRustTier = onOpenRustTier)
         }
 
         // The switch stays disabled until a profile is selected, and the list
@@ -198,30 +197,30 @@ private fun StatusCard(
     onRetryRouteMode: () -> Unit,
 ) {
     val colors = MaterialTheme.meowzAndroid
-    val proxyStateKnown = state.state != BaseService.State.Idle
-    val proxyAppearsOn = if (io.github.bryanheby.meowz.android.core.BuildConfig.RUSTTIER_PRIVATE_TRIAL)
-        state.isConnected && state.proxyForwarding else state.isConnected || state.state == BaseService.State.Stopping
+    val proxyStateKnown = state.state != ServiceState.Idle
+    val proxyAppearsOn = if (BuildConfig.RUSTTIER_PRIVATE_TRIAL)
+        state.isConnected && state.proxyForwarding else state.isConnected || state.state == ServiceState.Stopping
     val recovering = state.isConnected && state.proxyRecovering
     val label = stringResource(
         when (state.state) {
-            BaseService.State.Connected -> when {
+            ServiceState.Connected -> when {
                 recovering -> R.string.home_connecting
                 proxyAppearsOn -> R.string.home_connected
                 else -> R.string.home_disconnected
             }
-            BaseService.State.Connecting -> R.string.home_connecting
-            BaseService.State.Stopping -> R.string.home_disconnecting
-            BaseService.State.Stopped -> R.string.home_disconnected
-            BaseService.State.Idle -> R.string.home_status_unavailable
+            ServiceState.Connecting -> R.string.home_connecting
+            ServiceState.Stopping -> R.string.home_disconnecting
+            ServiceState.Stopped -> R.string.home_disconnected
+            ServiceState.Idle -> R.string.home_status_unavailable
         },
     )
     val tint = when (state.state) {
-        BaseService.State.Connected -> when {
+        ServiceState.Connected -> when {
             recovering -> colors.warning
             proxyAppearsOn -> colors.connected
             else -> colors.mutedText
         }
-        BaseService.State.Connecting, BaseService.State.Stopping -> colors.warning
+        ServiceState.Connecting, ServiceState.Stopping -> colors.warning
         else -> colors.mutedText
     }
 
@@ -286,7 +285,7 @@ private fun StatusCard(
                 Spacer(Modifier.size(width = 52.dp, height = 48.dp))
             }
         }
-        ZeroTierUi.ForwardingControls(state, onToggleProxyForwarding)
+        FlavorUiHooks.HomeForwardingControls(state, onToggleProxyForwarding)
         HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 14.dp))
         RouteModePicker(
             mode = state.routeMode,

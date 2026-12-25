@@ -20,7 +20,7 @@ import androidx.compose.ui.res.stringResource
 import io.github.bryanheby.meowz.android.R
 import io.github.bryanheby.meowz.android.preference.FakeIpFilterMode
 import io.github.bryanheby.meowz.android.preference.FakeIpFilterOverride
-import io.github.bryanheby.meowz.android.preference.FakeIpFilterRuntime
+import io.github.bryanheby.meowz.android.preference.FakeIpFilterParser
 import io.github.bryanheby.meowz.android.ui.components.GlassCard
 import io.github.bryanheby.meowz.android.ui.components.SectionHeader
 import io.github.bryanheby.meowz.android.ui.screens.overrideconfig.Choice
@@ -38,7 +38,7 @@ internal fun FakeIpFilterEditor(
     val enabled = !form.saving
     val inherit = if (global) R.string.override_follow_profile else R.string.override_inherit_global
     var text by remember { mutableStateOf(draft.patterns.orEmpty().joinToString("\n")) }
-    val invalid = draft.patterns != null && FakeIpFilterRuntime.parsePatterns(text) == null
+    val invalid = draft.patterns != null && FakeIpFilterParser.parsePatterns(text) == null
     Text(stringResource(R.string.override_next_connection), style = MaterialTheme.typography.bodySmall)
     SectionHeader(stringResource(R.string.advanced_fake_ip_filter_mode))
     GlassCard {
@@ -72,7 +72,7 @@ internal fun FakeIpFilterEditor(
                 onValueChange = { value ->
                     if (value.length <= 32768) {
                         text = value
-                        FakeIpFilterRuntime.parsePatterns(value)?.let { onEdit(draft.copy(patterns = it)) }
+                        FakeIpFilterParser.parsePatterns(value)?.let { onEdit(draft.copy(patterns = it)) }
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),

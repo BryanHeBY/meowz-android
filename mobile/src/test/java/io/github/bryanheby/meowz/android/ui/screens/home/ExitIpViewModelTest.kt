@@ -1,6 +1,6 @@
 package io.github.bryanheby.meowz.android.ui.screens.home
 
-import io.github.bryanheby.meowz.android.bg.BaseService.State
+import io.github.bryanheby.meowz.android.vpn.ServiceState as State
 import io.github.bryanheby.meowz.android.net.ExitIp
 import io.github.bryanheby.meowz.android.net.NatBehavior
 import io.github.bryanheby.meowz.android.net.NatType

@@ -57,7 +57,7 @@ class StartOnBootTest {
     @Test
     fun `the receiver ships disabled, unexported, in vpn and for boot only`() {
         // PackageManager persists the enabled state against this component name.
-        val receiver = elements(File("src/main/AndroidManifest.xml"), "receiver")
+        val receiver = elements(File("src/standard/AndroidManifest.xml"), "receiver")
             .single { it.androidAttr("name") == "io.github.madeye.meow.boot.BootReceiver" }
 
         assertEquals("false", receiver.androidAttr("enabled"))
@@ -71,7 +71,7 @@ class StartOnBootTest {
 
     @Test
     fun `the RustTier receiver also defaults to off and uses the VPN process`() {
-        val receiver = elements(File("src/main/AndroidManifest.xml"), "receiver")
+        val receiver = elements(File("src/standard/AndroidManifest.xml"), "receiver")
             .single { it.androidAttr("name") == "io.github.bryanheby.meowz.android.boot.RustTierBootReceiver" }
         assertEquals("false", receiver.androidAttr("enabled"))
         assertEquals("false", receiver.androidAttr("exported"))

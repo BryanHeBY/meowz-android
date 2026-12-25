@@ -31,11 +31,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import io.github.bryanheby.meowz.android.AppGraph
 import io.github.bryanheby.meowz.android.R
 import io.github.bryanheby.meowz.android.aidl.VpnTunAddresses
-import io.github.bryanheby.meowz.android.core.MeowzAndroidCore
 import io.github.bryanheby.meowz.android.preference.TunAddressPlan
-import io.github.bryanheby.meowz.android.preference.TunAddressStore
 import io.github.bryanheby.meowz.android.preference.activePhysicalTunCidrs
 import io.github.bryanheby.meowz.android.ui.components.NavRow
 import io.github.bryanheby.meowz.android.ui.util.copyToClipboard
@@ -50,10 +49,10 @@ internal fun TunAddressSettings(applied: VpnTunAddresses?) {
     val scope = rememberCoroutineScope()
     val title = stringResource(R.string.settings_tun_subnet)
     val preference by produceState<TunAddressPlan?>(null) {
-        value = withContext(Dispatchers.IO) { TunAddressStore.default.load() }
+        value = AppGraph.tunAddress.load()
     }
     val supported by produceState<Boolean?>(null) {
-        value = withContext(Dispatchers.IO) { MeowzAndroidCore.tunAddressPlanSupported }
+        value = AppGraph.tunAddress.isSupported()
     }
 
     var editing by rememberSaveable { mutableStateOf(false) }
@@ -209,7 +208,7 @@ private suspend fun persistTunAddresses(context: Context, plan: TunAddressPlan):
     withContext(Dispatchers.IO) {
         // Restoring compatibility defaults is always possible.
         val conflict = if (plan == TunAddressPlan.DEFAULT) null else plan.firstConflict(context.activePhysicalTunCidrs())
-        if (conflict == null) TunAddressStore.default.save(plan)
+        if (conflict == null) AppGraph.tunAddress.save(plan)
         conflict
     }
 

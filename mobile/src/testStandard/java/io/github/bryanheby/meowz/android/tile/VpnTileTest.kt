@@ -2,7 +2,7 @@ package io.github.bryanheby.meowz.android.tile
 
 import android.service.quicksettings.Tile
 import io.github.bryanheby.meowz.android.R
-import io.github.bryanheby.meowz.android.bg.BaseService.State
+import io.github.bryanheby.meowz.android.vpn.ServiceState as State
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

@@ -6,10 +6,10 @@ import android.net.NetworkCapabilities
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import io.github.bryanheby.meowz.android.bg.BaseService
 import io.github.bryanheby.meowz.android.net.ExitIp
 import io.github.bryanheby.meowz.android.net.NatType
 import io.github.bryanheby.meowz.android.ui.screens.proxies.ProbeFailure
+import io.github.bryanheby.meowz.android.vpn.ServiceState
 import java.io.IOException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -69,7 +69,7 @@ class ExitIpViewModel(
     private val lookup: suspend () -> ExitIp,
     /** Through the engine's routing, like an app's UDP; see `ProxyProber.routedNatType`. */
     private val natType: suspend () -> NatType,
-    vpnState: StateFlow<BaseService.State>,
+    vpnState: StateFlow<ServiceState>,
     private val enabled: StateFlow<Boolean?>,
     /** Whether this app's own sockets currently go through the VPN. */
     private val routedViaVpn: () -> Boolean,
@@ -167,10 +167,10 @@ class ExitIpViewModel(
         check = null
     }
 
-    private fun routeOf(state: BaseService.State): Route? = when (state) {
-        BaseService.State.Connected -> Route.Tunnel
-        BaseService.State.Idle, BaseService.State.Stopped -> Route.Direct
-        BaseService.State.Connecting, BaseService.State.Stopping -> null
+    private fun routeOf(state: ServiceState): Route? = when (state) {
+        ServiceState.Connected -> Route.Tunnel
+        ServiceState.Idle, ServiceState.Stopped -> Route.Direct
+        ServiceState.Connecting, ServiceState.Stopping -> null
     }
 }
 

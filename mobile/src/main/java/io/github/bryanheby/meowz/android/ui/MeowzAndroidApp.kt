@@ -1,18 +1,11 @@
 package io.github.bryanheby.meowz.android.ui
 
-import android.provider.Settings
-import io.github.bryanheby.meowz.android.bg.ServiceNotification
-import org.rusttier.android.ui.RustTierAppScreen
-
 import android.app.Activity
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
@@ -68,20 +61,15 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import io.github.bryanheby.meowz.android.AppGraph
+import io.github.bryanheby.meowz.android.BuildConfig
 import io.github.bryanheby.meowz.android.R
 import io.github.bryanheby.meowz.android.api.ControllerStatus
-import io.github.bryanheby.meowz.android.bg.BaseService
 import io.github.bryanheby.meowz.android.traffic.TrafficGroup
 import io.github.bryanheby.meowz.android.ui.components.MeowzAndroidScaffold
 import io.github.bryanheby.meowz.android.ui.nav.Dest
-import io.github.bryanheby.meowz.android.ui.nav.ObserveMeowzRustTier
-import io.github.bryanheby.meowz.android.core.BuildConfig as CoreBuildConfig
-import io.github.bryanheby.meowz.android.ui.nav.RustTierUiDestination
 import io.github.bryanheby.meowz.android.ui.nav.TABS
 import io.github.bryanheby.meowz.android.ui.nav.trafficDrillDown
-import io.github.bryanheby.meowz.android.ui.theme.MeowzAndroidDarkColors
-import io.github.bryanheby.meowz.android.ui.theme.LocalMeowzAndroidColors
-import io.github.bryanheby.meowz.android.ui.theme.MeowzRustTierTheme
+import io.github.bryanheby.meowz.android.vpn.ServiceState
 import io.github.bryanheby.meowz.android.ui.screens.connections.ConnectionDetailScreen
 import io.github.bryanheby.meowz.android.ui.screens.connections.ConnectionDetailViewModel
 import io.github.bryanheby.meowz.android.ui.screens.connections.ConnectionsActions
@@ -140,12 +128,10 @@ import io.github.bryanheby.meowz.android.ui.screens.yaml.YamlEditorActions
 import io.github.bryanheby.meowz.android.ui.screens.yaml.YamlEditorScreen
 import io.github.bryanheby.meowz.android.ui.screens.yaml.YamlEditorViewModel
 import io.github.bryanheby.meowz.android.ui.screens.yaml.rememberSoraEditorHandle
-import io.github.bryanheby.meowz.android.ui.nav.ZeroTierUi
 import io.github.bryanheby.meowz.android.ui.theme.meowzAndroid
 import io.github.bryanheby.meowz.android.ui.util.openUrl
 import io.github.bryanheby.meowz.android.ui.util.readText
 import io.github.bryanheby.meowz.android.ui.util.rememberClipboardText
-import io.github.bryanheby.meowz.android.ui.util.rememberNotificationPermissionRequest
 import io.github.bryanheby.meowz.android.ui.util.writeText
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -202,9 +188,9 @@ private fun ProfileReloadNotice(snackbarHost: SnackbarHostState) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle, reconnecting, rejected) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            val reloader = AppGraph.configReloader
+            val reloader = AppGraph.reloadEvents
             launch {
-                AppGraph.vpn.dnsIssues.collect { snackbarHost.showSnackbar(it.message) }
+                AppGraph.runtime.dnsIssues.collect { snackbarHost.showSnackbar(it.message) }
             }
             merge(
                 reloader.reloads.map { reconnecting },
@@ -214,7 +200,7 @@ private fun ProfileReloadNotice(snackbarHost: SnackbarHostState) {
             ).collect { message ->
                 // Both only matter while the VPN is up: the broadcast is a
                 // no-op otherwise, and a rejected update kept nothing from it.
-                if (AppGraph.vpn.state.value == BaseService.State.Connected) {
+                if (AppGraph.runtime.state.value == ServiceState.Connected) {
                     snackbarHost.showSnackbar(message)
                 }
             }
@@ -237,10 +223,7 @@ private fun MeowzAndroidNavHost(
     val scope = rememberCoroutineScope()
 
 
-    ObserveMeowzRustTier(AppGraph.rustTierHost)
-    LaunchedEffect(Unit) {
-        AppGraph.rustTierHost.uiMessages.collect { snackbarHost.showSnackbar(it) }
-    }
+    FlavorUiHooks.ObserveFlavorHost(snackbarHost)
 
     NavHost(navController = navController, startDestination = Dest.Home) {
         composable<Dest.Home> {
@@ -251,58 +234,17 @@ private fun MeowzAndroidNavHost(
                     navController.navigate(Dest.Subscriptions) { launchSingleTop = true }
                 },
                 onProxyServers = { navController.navigate(Dest.ProxyServers) },
-                onZeroTier = { ZeroTierUi.tab?.let { navController.navigateToTab(it.dest) } },
-                onOpenRustTier = if (CoreBuildConfig.RUSTTIER_PRIVATE_TRIAL) {
-                    { navController.navigateToTab(RustTierUiDestination) }
-                } else null,
+                onZeroTier = { FlavorUiHooks.zeroTierTabDest?.let { navController.navigateToTab(it) } },
+                onOpenRustTier = FlavorUiHooks.rustTierTabDest?.let { dest ->
+                    { navController.navigateToTab(dest) }
+                },
                 onRules = { navController.navigate(Dest.Rules()) },
                 onOpenTraffic = { route -> navController.navigate(route) },
                 bottomBar = { BottomBar(navController, onTab) },
             )
         }
-        composable<RustTierUiDestination> {
-            if (CoreBuildConfig.RUSTTIER_PRIVATE_TRIAL) {
-                val darkTheme = LocalMeowzAndroidColors.current == MeowzAndroidDarkColors
-                val lifecycle = LocalLifecycleOwner.current.lifecycle
-                var peerPage by rememberSaveable { mutableStateOf(false) }
-                LaunchedEffect(Unit) { AppGraph.rustTierHost.onTabOpened() }
-                androidx.compose.runtime.DisposableEffect(lifecycle, peerPage) {
-                    fun sync() = AppGraph.rustTierHost.onForegroundChanged(
-                        visible = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
-                        observePeers = peerPage && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
-                    )
-                    val observer = androidx.lifecycle.LifecycleEventObserver { _, _ -> sync() }
-                    lifecycle.addObserver(observer)
-                    sync()
-                    onDispose {
-                        lifecycle.removeObserver(observer)
-                        AppGraph.rustTierHost.onForegroundChanged(visible = false, observePeers = false)
-                    }
-                }
-                Scaffold(
-                    modifier = Modifier.fillMaxSize().imePadding(),
-                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                    bottomBar = { BottomBar(navController, onTab) },
-                    snackbarHost = { SnackbarHost(snackbarHost) },
-                ) { hostPadding ->
-                    Box(
-                        Modifier.fillMaxSize()
-                            .padding(hostPadding)
-                            .consumeWindowInsets(hostPadding),
-                    ) {
-                        MeowzRustTierTheme(darkTheme = darkTheme) {
-                            RustTierAppScreen(
-                                host = AppGraph.rustTierHost,
-                                showBrandHeader = true,
-                                applyStatusBarsPadding = true,
-                                handleTopLevelTabBack = false,
-                                onPeerPageChanged = { peerPage = it },
-                                preferencesPrefix = "rtui_",
-                            )
-                        }
-                    }
-                }
-            }
+        with(FlavorUiHooks) {
+            registerFlavorRoutes(snackbarHost) { BottomBar(navController, onTab) }
         }
         composable<Dest.ProxyGroups> {
             ProxyGroupsRoute(
@@ -325,7 +267,6 @@ private fun MeowzAndroidNavHost(
                 bottomBar = { BottomBar(navController, onTab) },
             )
         }
-        ZeroTierUi.register(this) { BottomBar(navController, onTab) }
         composable<Dest.Settings> {
             SettingsRoute(
                 snackbarHost = snackbarHost,
@@ -525,61 +466,34 @@ private fun HomeRoute(
     val exitNatState by exitIp.natState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
-    val askForNotifications = rememberNotificationPermissionRequest()
     val scope = rememberCoroutineScope()
-    val startRefused = stringResource(R.string.home_start_refused)
-    val noProxyProfile = stringResource(io.github.bryanheby.meowz.android.core.R.string.vpn_start_select_profile)
-    val permissionDeclined = stringResource(R.string.home_vpn_permission_declined)
-    val stopRefused = stringResource(R.string.home_vpn_stop_refused)
-    val serviceIssue by AppGraph.vpn.serviceIssue.collectAsStateWithLifecycle()
+    val noProxyProfile = remember(context) { FlavorUiHooks.noProxyProfileMessage(context) }
+    val serviceIssue by AppGraph.runtime.serviceIssue.collectAsStateWithLifecycle()
     var localVpnIssue by rememberSaveable { mutableStateOf<String?>(null) }
     ControllerActionNotice(viewModel.routeModeFailed, R.string.home_route_mode_failed, snackbarHost)
-    val forwardingFailed = ZeroTierUi.forwardingError?.let { stringResource(it) }
-
-    fun startVpn() {
-        if (!startVpnService(context)) {
-            localVpnIssue = startRefused
-            return
-        }
-        // After the start, never before: the VPN must not wait on this answer.
-        askForNotifications()
-    }
-
-    val vpnPermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) startVpn()
-        else localVpnIssue = permissionDeclined
-    }
+    val forwardingFailed = FlavorUiHooks.forwardingErrorRes?.let { stringResource(it) }
+    val flavorConnect = FlavorUiHooks.rememberConnectAction { localVpnIssue = it }
 
     fun connect() {
         viewModel.onConnectRequested()
-        localVpnIssue = null
-        try {
-            val intent = android.net.VpnService.prepare(context)
-            if (intent == null) startVpn() else vpnPermission.launch(intent)
-        } catch (_: SecurityException) {
-            localVpnIssue = permissionDeclined
-        } catch (_: android.content.ActivityNotFoundException) {
-            localVpnIssue = permissionDeclined
-        }
+        flavorConnect()
     }
 
-    // The :vpn process can be killed while backgrounded, leaving stale state.
+    // The backend process can restart while backgrounded, leaving stale state.
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.onResume() }
 
-    // Preserves the harness contract: launch with auto_connect and the VPN
-    // starts once the service reports it has settled.
+    // Preserves the harness contract: launch with auto_connect and the tunnel
+    // starts once the backend reports it has settled.
     var autoConnectHandled by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(autoConnect, state.state) {
-        if (autoConnect && !autoConnectHandled && state.state == BaseService.State.Stopped) {
+        if (autoConnect && !autoConnectHandled && state.state == ServiceState.Stopped) {
             autoConnectHandled = true
             connect()
         }
     }
 
     MeowzAndroidScaffold(
-        title = stringResource(if (io.github.bryanheby.meowz.android.BuildConfig.ZEROTIER || CoreBuildConfig.RUSTTIER_PRIVATE_TRIAL) R.string.app_name else R.string.app_name_lite),
+        title = stringResource(FlavorUiHooks.appTitleRes()),
         bottomBar = bottomBar,
         actions = {
             IconButton(
@@ -598,21 +512,17 @@ private fun HomeRoute(
             contentPadding = padding,
             vpnIssue = localVpnIssue ?: serviceIssue,
             onToggle = { checked ->
-                if (CoreBuildConfig.RUSTTIER_PRIVATE_TRIAL) {
-                    localVpnIssue = null
-                    if (checked) {
-                        if (state.hasProfile) connect() else localVpnIssue = noProxyProfile
-                    } else if (!io.github.bryanheby.meowz.android.bg.VpnService.stopProxy(context)) {
-                        localVpnIssue = stopRefused
+                localVpnIssue = null
+                if (checked) {
+                    if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && !state.hasProfile) {
+                        localVpnIssue = noProxyProfile
+                    } else {
+                        connect()
                     }
-                } else if (checked) {
-                    connect()
                 } else {
-                    localVpnIssue = null
-                    try {
-                        viewModel.onDisconnect(context)
-                    } catch (_: SecurityException) {
-                        localVpnIssue = stopRefused
+                    scope.launch {
+                        val issue = viewModel.onDisconnect(context)
+                        if (issue != null) localVpnIssue = issue
                     }
                 }
             },
@@ -649,18 +559,6 @@ private fun HomeRoute(
 
 /** How often Home's top traffic card reads the ledger again while shown. */
 private const val TOP_TRAFFIC_POLL_MS = 30_000L
-
-/** False when the system refused the start; the switch stays off by itself. */
-private fun startVpnService(context: android.content.Context): Boolean =
-    // startForegroundService under the hood: the service answers its watchdog
-    // with startForeground() on every onStartCommand path.
-    try {
-        io.github.bryanheby.meowz.android.bg.VpnService.start(context)
-    } catch (e: IllegalStateException) {
-        // Switch state follows the service's own stateChanged callback.
-        Timber.w(e, "startVpnService refused")
-        false
-    }
 
 /**
  * The Subscriptions page, with everything its rows need around it: the file
@@ -969,11 +867,11 @@ private fun UtilityRoute(
     onFaultDiagnostics: () -> Unit,
     bottomBar: @Composable () -> Unit,
 ) {
-    val vpnState by AppGraph.vpn.state.collectAsStateWithLifecycle()
+    val vpnState by AppGraph.runtime.state.collectAsStateWithLifecycle()
 
     MeowzAndroidScaffold(title = stringResource(R.string.utility_title), bottomBar = bottomBar) { padding ->
         UtilityScreen(
-            engineOnline = vpnState == BaseService.State.Connected,
+            engineOnline = vpnState == ServiceState.Connected,
             contentPadding = padding,
             onConnections = onConnections,
             onDns = onDns,
@@ -1054,7 +952,7 @@ private fun SettingsRoute(
 ) {
     val viewModel: SettingsViewModel = viewModel(factory = AppGraph.viewModelFactory)
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val vpnLifecycle by AppGraph.vpn.lifecycle.collectAsStateWithLifecycle()
+    val vpnLifecycle by AppGraph.runtime.lifecycle.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -1079,6 +977,7 @@ private fun SettingsRoute(
     MeowzAndroidScaffold(title = stringResource(R.string.settings_title), bottomBar = bottomBar) { padding ->
         SettingsScreen(
             state = state,
+            snackbarHost = snackbarHost,
             contentPadding = padding,
             tunAddresses = vpnLifecycle.tunAddresses,
             onPerAppProxy = onPerAppProxy,
@@ -1087,16 +986,7 @@ private fun SettingsRoute(
             onStartOnBootChange = viewModel::onStartOnBootChange,
             onVpnNotificationDetailsChange = viewModel::onVpnNotificationDetailsChange,
             onSystemVpnNotificationSettings = {
-                val intent = if (android.os.Build.VERSION.SDK_INT >= 26) {
-                    ServiceNotification.ensureChannel(context)
-                    android.content.Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
-                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                        .putExtra(Settings.EXTRA_CHANNEL_ID, ServiceNotification.CHANNEL_ID)
-                } else {
-                    android.content.Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                        .setData(android.net.Uri.fromParts("package", context.packageName, null))
-                }
-                if (runCatching { context.startActivity(intent) }.isFailure) {
+                if (!FlavorUiHooks.openSystemVpnNotificationSettings(context)) {
                     scope.launch { snackbarHost.showSnackbar(noApp) }
                 }
             },

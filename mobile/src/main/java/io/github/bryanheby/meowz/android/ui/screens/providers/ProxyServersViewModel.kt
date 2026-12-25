@@ -13,7 +13,7 @@ import io.github.bryanheby.meowz.android.api.Proxy
 import io.github.bryanheby.meowz.android.api.ProxiesResult
 import io.github.bryanheby.meowz.android.api.ProxyProvider
 import io.github.bryanheby.meowz.android.api.ProxyProviderNode
-import io.github.bryanheby.meowz.android.repo.ProfileRepository
+import io.github.bryanheby.meowz.android.contract.MeowzProfileStore
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -82,7 +82,7 @@ private data class ServersRead(
 class ProxyServersViewModel(
     private val controller: ControllerAccess,
     private val apiForSession: (ControllerSession) -> MeowzAndroidApi,
-    private val profiles: ProfileRepository,
+    private val profiles: MeowzProfileStore,
 ) : ViewModel() {
     private val reload = MutableStateFlow(0L)
     private val probeJob = SupervisorJob(viewModelScope.coroutineContext.job)

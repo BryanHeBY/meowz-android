@@ -43,41 +43,66 @@ fun prop(key: String): String? =
 android {
     namespace = "io.github.bryanheby.meowz.android"
 
-    // Compose lives only in the app module; :core stays UI-free so it does not
-    // pay the Compose compiler cost.
     buildFeatures {
         compose = true
     }
 
-    sourceSets.named("main") {
+    flavorDimensions += "backend"
+    productFlavors {
+        create("standard") {
+            dimension = "backend"
+            buildConfigField("boolean", "KSU_DAEMON", "false")
+            buildConfigField("boolean", "ZEROTIER", withZeroTier.toString())
+            buildConfigField("boolean", "RUSTTIER_PRIVATE_TRIAL", privateRustTierTrial.toString())
+            if (privateRustTierTrial) {
+                val trialCode = providers.gradleProperty("MEOWZ_TRIAL_VERSION_CODE").orNull?.toIntOrNull()
+                require(trialCode != null && trialCode > maxOf(requireNotNull(versionCode), 1000029) &&
+                    trialCode <= 2_100_000_000) { "Set -PMEOWZ_TRIAL_VERSION_CODE to a new code above the stock build" }
+                versionCode = trialCode
+                versionName = "1.0.0"
+            } else if (!withZeroTier) {
+                applicationIdSuffix = ".lite"
+                versionNameSuffix = "-lite"
+            }
+            manifestPlaceholders["appLabel"] =
+                if (withZeroTier || privateRustTierTrial) "@string/app_name" else "@string/app_name_lite"
+            manifestPlaceholders["allowBackup"] = (!privateRustTierTrial).toString()
+            manifestPlaceholders["subscriptionClashScheme"] = "clash"
+            manifestPlaceholders["subscriptionClashMetaScheme"] = "clashmeta"
+            manifestPlaceholders["analyticsEnabled"] = "false"
+            targetAndroidAbi?.let { ndk.abiFilters += it }
+        }
+        create("ksu") {
+            dimension = "backend"
+            applicationIdSuffix = ".ksu"
+            versionNameSuffix = "-ksu"
+            buildConfigField("boolean", "KSU_DAEMON", "true")
+            buildConfigField("boolean", "ZEROTIER", "false")
+            buildConfigField("boolean", "RUSTTIER_PRIVATE_TRIAL", "false")
+            manifestPlaceholders["appLabel"] = "@string/app_name_ksu"
+            manifestPlaceholders["allowBackup"] = "false"
+            manifestPlaceholders["subscriptionClashScheme"] = "clash"
+            manifestPlaceholders["subscriptionClashMetaScheme"] = "clashmeta"
+            manifestPlaceholders["analyticsEnabled"] = "false"
+        }
+    }
+
+    sourceSets.named("standard") {
         java.srcDir(if (withZeroTier) "src/withZeroTier/java" else "src/withoutZeroTier/java")
         if (withZeroTier) res.srcDir("src/withZeroTier/res")
     }
     if (withZeroTier) {
-        sourceSets.named("test") { java.srcDir("src/testWithZeroTier/java") }
+        sourceSets.named("testStandard") { java.srcDir("src/testWithZeroTier/java") }
     }
 
     defaultConfig {
-        buildConfigField("boolean", "ZEROTIER", withZeroTier.toString())
         buildConfigField("String", "INSTALL_CONFIG_SCHEME_SUFFIX", "\"\"")
         applicationId = "io.github.bryanheby.meowz"
-        if (privateRustTierTrial) {
-            val trialCode = providers.gradleProperty("MEOWZ_TRIAL_VERSION_CODE").orNull?.toIntOrNull()
-            require(trialCode != null && trialCode > maxOf(requireNotNull(versionCode), 1000029) &&
-                trialCode <= 2_100_000_000) { "Set -PMEOWZ_TRIAL_VERSION_CODE to a new code above the stock build" }
-            versionCode = trialCode
-            versionName = "1.0.0"
-        } else if (!withZeroTier) {
-            applicationIdSuffix = ".lite"
-            versionNameSuffix = "-lite"
-        }
-        manifestPlaceholders["appLabel"] =
-            if (withZeroTier || privateRustTierTrial) "@string/app_name" else "@string/app_name_lite"
-        manifestPlaceholders["allowBackup"] = (!privateRustTierTrial).toString()
+        manifestPlaceholders["appLabel"] = "@string/app_name"
+        manifestPlaceholders["allowBackup"] = "true"
         manifestPlaceholders["subscriptionClashScheme"] = "clash"
         manifestPlaceholders["subscriptionClashMetaScheme"] = "clashmeta"
         manifestPlaceholders["analyticsEnabled"] = "false"
-        targetAndroidAbi?.let { ndk.abiFilters += it }
     }
 
     if (coexistTest) {
@@ -101,13 +126,8 @@ android {
     packaging.jniLibs.keepDebugSymbols +=
         setOf("**/libmeowz_ffi.so", "**/libmeowz_android_ffi.so", "**/libRustTierOneJNI.so")
 
-    // Only the locales the app translates. Without this, AndroidX drags in ~70
-    // locales' worth of strings the app can never select. A values-xx directory
-    // missing here is stripped from the APK; StringsParityTest catches that.
     androidResources {
         localeFilters += listOf("en", "zh-rCN", "ru", "fa", "vi", "ar", "tr", "my")
-        // Lists the same locales under Settings > Apps > meowz-android > Language on
-        // Android 13+, so the app language can differ from the system's.
         generateLocaleConfig = true
     }
 
@@ -135,12 +155,29 @@ android {
 }
 
 androidComponents.beforeVariants { variant ->
-    if (coexistTest && variant.buildType != "debug") variant.enable = false
+    val isKsu = variant.flavorName == "ksu"
+    if (isKsu && (variant.buildType == "playRelease" || coexistTest || privateRustTierTrial)) {
+        variant.enable = false
+    }
+    if (coexistTest && variant.buildType != "debug") {
+        variant.enable = false
+    }
 }
 
 dependencies {
-    implementation(project(":rusttier-ui"))
-    implementation(project(":rusttier-sdk-ui"))
+    constraints {
+        implementation("androidx.concurrent:concurrent-futures-ktx:1.2.0") {
+            because("Match standard flavor's concurrent-futures-ktx version when :core is omitted")
+        }
+    }
+    implementation(project(":core-contract"))
+    "standardImplementation"(project(":core"))
+    "standardImplementation"(project(":rusttier-ui"))
+    "standardImplementation"(project(":rusttier-sdk-ui"))
+    "standardImplementation"(platform(libs.firebase.bom))
+    "standardImplementation"(libs.firebase.analytics)
+    "standardImplementation"(libs.firebase.crashlytics)
+    "ksuImplementation"(project(":ksu-client"))
 
     coreLibraryDesugaring(libs.desugar)
 
@@ -153,15 +190,13 @@ dependencies {
     implementation(libs.compose.ui.graphics)
     implementation(libs.compose.ui.tooling.preview)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.material)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     debugImplementation(libs.compose.ui.tooling)
     debugImplementation(libs.compose.ui.test.manifest)
-
-    implementation(platform(libs.firebase.bom))
-    implementation(libs.firebase.analytics)
-    implementation(libs.firebase.crashlytics)
 
     implementation(libs.sora.editor)
     implementation(libs.sora.editor.textmate)

@@ -4,8 +4,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.bryanheby.meowz.android.analytics.Analytics
-import io.github.bryanheby.meowz.android.repo.ConfigValidator
-import io.github.bryanheby.meowz.android.repo.ProfileRepository
+import io.github.bryanheby.meowz.android.contract.MeowzConfigValidator
+import io.github.bryanheby.meowz.android.contract.MeowzProfileStore
 import io.github.bryanheby.meowz.android.ui.nav.Dest
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.BufferOverflow
@@ -25,8 +25,8 @@ import androidx.navigation.toRoute
 @OptIn(FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class YamlEditorViewModel(
     savedStateHandle: SavedStateHandle,
-    private val profiles: ProfileRepository,
-    private val validator: ConfigValidator,
+    private val profiles: MeowzProfileStore,
+    private val validator: MeowzConfigValidator,
     private val analytics: Analytics,
 ) : ViewModel() {
 

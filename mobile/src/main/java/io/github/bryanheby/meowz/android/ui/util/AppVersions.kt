@@ -2,9 +2,7 @@ package io.github.bryanheby.meowz.android.ui.util
 
 import android.content.Context
 import android.content.pm.PackageInfo
-import android.content.pm.PackageManager
 import android.os.Build
-import io.github.bryanheby.meowz.android.core.MeowzAndroidCore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -14,7 +12,10 @@ import kotlinx.coroutines.withContext
  * A plain class rather than something the ViewModel holds a Context for —
  * ViewModels outlive configuration changes, so a Context field there is a leak.
  */
-class AppVersions(private val context: Context) {
+class AppVersions(
+    private val context: Context,
+    private val readEngineVersion: suspend () -> String,
+) {
 
     suspend fun read(): Pair<String, String> = withContext(Dispatchers.IO) {
         val app = try {
@@ -25,9 +26,7 @@ class AppVersions(private val context: Context) {
             // uncaught-coroutine crash in SettingsViewModel's launch.
             ""
         }
-        // Comes from the linked Rust library, so it is readable whether or not
-        // the tunnel is running.
-        val engine = runCatching { MeowzAndroidCore.nativeVersion() }.getOrDefault("")
+        val engine = runCatching { readEngineVersion() }.getOrDefault("")
         app to engine
     }
 

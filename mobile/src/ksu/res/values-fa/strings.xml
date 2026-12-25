@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name_ksu">MeowZ KSU</string>
+    <string name="tile_label">MeowZ KSU</string>
+    <string name="ksu_select_profile">پیش از راه‌اندازی دیمن یک پروفایل انتخاب کنید.</string>
+    <string name="ksu_tile_daemon_offline">دیمن آفلاین است</string>
+    <string name="ksu_tile_connected_tproxy">متصل · TPROXY</string>
+    <string name="ksu_tile_connected_tun">متصل · TUN</string>
+    <string name="ksu_tile_connected_system_proxy">متصل · پراکسی سیستم</string>
+    <string name="ksu_daemon_section">\u200Fدیمن KernelSU</string>
+    <string name="ksu_status_unknown">در حال بررسی دیمن…</string>
+    <string name="ksu_status_connecting">در حال اتصال به دیمن…</string>
+    <string name="ksu_status_connected">متصل</string>
+    <string name="ksu_status_socket_missing">سوکت یافت نشد: \u2068%1$s\u2069</string>
+    <string name="ksu_status_permission_denied">دسترسی رد شد: \u2068%1$s\u2069</string>
+    <string name="ksu_status_peer_auth_failed">تأیید هویت همتا ناموفق بود: \u2068%1$s\u2069</string>
+    <string name="ksu_status_unavailable">دیمن در دسترس نیست: \u2068%1$s\u2069</string>
+    <string name="ksu_retry">تلاش مجدد</string>
+    <string name="ksu_daemon_pid_version">\u200FPID %1$d · دیمن \u2068%2$s\u2069</string>
+    <string name="ksu_daemon_offline_hint">مطمئن شوید ماژول MeowZ KernelSU فعال و در حال اجرا است.</string>
+    <string name="ksu_manage_disabled_hint">مدیریت از طریق برنامه در پیکربندی دیمن غیرفعال است (فقط خواندنی).</string>
+    <string name="ksu_mode_title">حالت پراکسی</string>
+    <string name="ksu_mode_tproxy">TPROXY</string>
+    <string name="ksu_mode_tproxy_desc">عبور شفاف TCP/UDP با netfilter (پیش‌فرض، بدون آیکون VPN)</string>
+    <string name="ksu_mode_tun">\u200FTUN هسته</string>
+    <string name="ksu_mode_tun_desc">رابط TUN با دسترسی root بدون VpnService اندروید</string>
+    <string name="ksu_mode_system_proxy">پراکسی سیستم</string>
+    <string name="ksu_mode_system_proxy_desc">شنونده ترکیبی HTTP/SOCKS با امکان تنظیم خودکار پراکسی سراسری</string>
+    <string name="ksu_mode_pending_switch">مقصد: \u2068%1$s\u2069 · فعال: \u2068%2$s\u2069</string>
+    <string name="ksu_firewall_backends">فایروال: IPv4 \u2068%1$s\u2069 · IPv6 \u2068%2$s\u2069</string>
+    <string name="ksu_firewall_none">ناموجود</string>
+    <string name="ksu_ports_summary">Mixed %1$d · TPROXY %2$d</string>
+    <string name="ksu_system_proxy_auto_set">تنظیم خودکار پراکسی سیستم اندروید</string>
+    <string name="ksu_system_proxy_auto_set_desc">تنظیمات پراکسی HTTP سراسری را در حالت پراکسی سیستم به‌صورت خودکار به‌روزرسانی می‌کند</string>
+    <string name="ksu_socket_path_title">مسیر سوکت دیمن</string>
+    <string name="ksu_socket_path_reset">بازنشانی پیش‌فرض</string>
+    <string name="ksu_socket_path_save">ذخیره</string>
+    <string name="ksu_socket_path_cancel">لغو</string>
+    <string name="ksu_test_connection">آزمایش اتصال</string>
+    <string name="ksu_test_connection_ok">دیمن در دسترس است</string>
+    <string name="ksu_capabilities_title">قابلیت‌ها و عیب‌یابی</string>
+    <string name="ksu_capabilities_desc">بررسی پشتیبانی TPROXY، فایروال و TUN هسته</string>
+    <string name="ksu_cap_tproxy_v4">\u200FTPROXY IPv4: \u2068%1$s\u2069</string>
+    <string name="ksu_cap_tproxy_v6">\u200FTPROXY IPv6: \u2068%1$s\u2069</string>
+    <string name="ksu_cap_tun">\u200FTUN هسته: \u2068%1$s\u2069</string>
+    <string name="ksu_cap_supported">پشتیبانی می‌شود</string>
+    <string name="ksu_cap_unsupported">پشتیبانی نمی‌شود</string>
+    <string name="ksu_cap_diagnostics">عیب‌یابی</string>
+    <string name="ksu_cap_no_diagnostics">پیام عیب‌یابی وجود ندارد.</string>
+    <string name="ksu_close">بستن</string>
+    <string name="ksu_error_read_only">تغییرات توسط دیمن غیرفعال شده است (allow_app_manage = false).</string>
+</resources>

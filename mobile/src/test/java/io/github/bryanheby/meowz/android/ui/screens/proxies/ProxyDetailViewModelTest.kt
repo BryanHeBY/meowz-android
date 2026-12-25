@@ -7,7 +7,6 @@ import io.github.bryanheby.meowz.android.runningVpn
 import io.github.bryanheby.meowz.android.api.MeowzAndroidApi
 import io.github.bryanheby.meowz.android.api.MeowzAndroidApiException
 import io.github.bryanheby.meowz.android.api.ProxyInfo
-import io.github.bryanheby.meowz.android.bg.BaseService
 import io.github.bryanheby.meowz.android.net.NatBehavior
 import io.github.bryanheby.meowz.android.net.NatType
 import io.github.bryanheby.meowz.android.net.ProxyProbeTransport
@@ -120,7 +119,7 @@ class ProxyDetailViewModelTest {
 
     @Test
     fun `describes the proxy once connected`() = runBlocking {
-        vpnState.value = VpnLifecycle(state = BaseService.State.Stopped)
+        vpnState.value = VpnLifecycle(state = io.github.bryanheby.meowz.android.vpn.ServiceState.Stopped)
         val vm = viewModel()
         assertNull(vm.uiState.value.type)
         assertTrue(described.isEmpty())
@@ -235,7 +234,7 @@ class ProxyDetailViewModelTest {
 
     @Test
     fun `tests wait for the VPN`() = runBlocking {
-        vpnState.value = VpnLifecycle(state = BaseService.State.Stopped)
+        vpnState.value = VpnLifecycle(state = io.github.bryanheby.meowz.android.vpn.ServiceState.Stopped)
         val vm = viewModel()
         vm.test(ProxyProbe.UdpLatency)
         vm.test(ProxyProbe.TcpLatency)
@@ -253,7 +252,7 @@ class ProxyDetailViewModelTest {
         vm.test(ProxyProbe.UdpLatency)
         withTimeout(5_000) { while (transport.calls.isEmpty()) delay(10) }
 
-        vpnState.value = VpnLifecycle(state = BaseService.State.Stopping)
+        vpnState.value = VpnLifecycle(state = io.github.bryanheby.meowz.android.vpn.ServiceState.Stopping)
 
         assertEquals(ProbeState.Idle, vm.await(ProxyProbe.UdpLatency) { it == ProbeState.Idle })
         withTimeout(5_000) { while (transport.cancelled.isEmpty()) delay(10) }

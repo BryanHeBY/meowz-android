@@ -42,7 +42,6 @@ import io.github.bryanheby.meowz.android.api.Connection
 import io.github.bryanheby.meowz.android.api.ControllerAccess
 import io.github.bryanheby.meowz.android.api.ControllerStatus
 import io.github.bryanheby.meowz.android.api.controllerStatus
-import io.github.bryanheby.meowz.android.bg.BaseService
 import io.github.bryanheby.meowz.android.ui.components.ControllerMessage
 import io.github.bryanheby.meowz.android.api.MeowzAndroidApi
 import io.github.bryanheby.meowz.android.api.MeowzAndroidApiException
@@ -169,7 +168,9 @@ internal fun connectionsPolling(
 ): Flow<ControllerStatus> = controller.lifecycle.flatMapLatest { vpn ->
     val session = vpn.session
     if (session == null) {
-        if (vpn.state == BaseService.State.Stopping || vpn.state == BaseService.State.Stopped) {
+        if (vpn.state == io.github.bryanheby.meowz.android.vpn.ServiceState.Stopping ||
+            vpn.state == io.github.bryanheby.meowz.android.vpn.ServiceState.Stopped
+        ) {
             store.onEngineRun(null)
         }
         flowOf(vpn.controllerStatus)

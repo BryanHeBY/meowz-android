@@ -72,7 +72,7 @@ open class VpnTileService : TileService() {
         super.onDestroy()
     }
 
-    private fun render(state: BaseService.State) {
+    private fun render(state: io.github.bryanheby.meowz.android.vpn.ServiceState) {
         val tile = qsTile ?: return
         val look = tileLook(state)
         tile.state = look.tileState

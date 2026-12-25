@@ -3,9 +3,9 @@ package io.github.bryanheby.meowz.android.ui.screens.traffic
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import io.github.bryanheby.meowz.android.repo.TrafficHistoryRepository
+import io.github.bryanheby.meowz.android.contract.MeowzRuntimeController
+import io.github.bryanheby.meowz.android.contract.MeowzTrafficHistoryStore
 import io.github.bryanheby.meowz.android.repo.TrafficTotals
-import io.github.bryanheby.meowz.android.vpn.VpnStateRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,8 +21,8 @@ data class TrafficUiState(
 )
 
 class TrafficViewModel(
-    private val vpn: VpnStateRepository,
-    private val history: TrafficHistoryRepository,
+    private val vpn: MeowzRuntimeController,
+    private val history: MeowzTrafficHistoryStore,
 ) : ViewModel() {
 
     private val today = MutableStateFlow(TrafficTotals.Zero)

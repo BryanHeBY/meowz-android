@@ -25,7 +25,6 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Tune
@@ -34,6 +33,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import io.github.bryanheby.meowz.android.R
 import io.github.bryanheby.meowz.android.aidl.VpnTunAddresses
 import io.github.bryanheby.meowz.android.preference.ThemeMode
+import io.github.bryanheby.meowz.android.ui.FlavorUiHooks
 import io.github.bryanheby.meowz.android.ui.components.GlassCard
 import io.github.bryanheby.meowz.android.ui.components.NavRow
 import io.github.bryanheby.meowz.android.ui.components.SectionHeader
@@ -61,6 +62,7 @@ import io.github.bryanheby.meowz.android.ui.theme.meowzAndroid
 @Composable
 fun SettingsScreen(
     state: SettingsUiState,
+    snackbarHost: SnackbarHostState,
     contentPadding: PaddingValues,
     onPerAppProxy: () -> Unit,
     onShowExitIpChange: (Boolean) -> Unit,
@@ -87,6 +89,7 @@ fun SettingsScreen(
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        FlavorUiHooks.SettingsFlavorTopSection(snackbarHost)
         SectionHeader(stringResource(R.string.settings_general))
         GlassCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
             InfoRow(
@@ -136,8 +139,10 @@ fun SettingsScreen(
                 onClick = onConfigurationOverride,
                 modifier = Modifier.testTag(CONFIGURATION_OVERRIDE_TAG),
             )
-            HorizontalDivider(color = MaterialTheme.meowzAndroid.border)
-            TunAddressSettings(tunAddresses)
+            if (FlavorUiHooks.shouldShowTunAddressSettings()) {
+                HorizontalDivider(color = MaterialTheme.meowzAndroid.border)
+                TunAddressSettings(tunAddresses)
+            }
             HorizontalDivider(color = MaterialTheme.meowzAndroid.border)
             // The subtitle names the services: every check sends them the
             // user's address.
@@ -151,24 +156,11 @@ fun SettingsScreen(
             )
         }
 
-        Spacer(Modifier.height(8.dp))
-        SectionHeader(stringResource(R.string.settings_notifications))
-        GlassCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
-            SwitchRow(
-                icon = Icons.Filled.Notifications,
-                title = stringResource(R.string.settings_vpn_notification_details),
-                subtitle = stringResource(R.string.settings_vpn_notification_details_desc),
-                checked = state.vpnNotificationDetails,
-                onCheckedChange = onVpnNotificationDetailsChange,
-                modifier = Modifier.testTag("settings_vpn_notification_details"),
-            )
-            HorizontalDivider(color = MaterialTheme.meowzAndroid.border)
-            NavRow(
-                icon = Icons.Filled.Notifications,
-                title = stringResource(R.string.settings_vpn_notification_system),
-                onClick = onSystemVpnNotificationSettings,
-            )
-        }
+        FlavorUiHooks.SettingsVpnNotificationSection(
+            checked = state.vpnNotificationDetails,
+            onCheckedChange = onVpnNotificationDetailsChange,
+            onSystemSettings = onSystemVpnNotificationSettings,
+        )
 
         Spacer(Modifier.height(8.dp))
         SectionHeader(stringResource(R.string.settings_about))
