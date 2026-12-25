@@ -5,10 +5,14 @@ set -euo pipefail
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 MANIFEST="$REPO_ROOT/ksu-daemon/Cargo.toml"
 PROFILE="${PROFILE:-release}"
-CARGO_FLAGS=(--manifest-path "$MANIFEST" --target aarch64-linux-android --offline)
+CARGO_FLAGS=(--manifest-path "$MANIFEST" --target aarch64-linux-android)
+if [[ "${CARGO_OFFLINE:-0}" == "1" ]]; then
+    CARGO_FLAGS+=(--offline)
+fi
 if [[ "$PROFILE" == "release" ]]; then
     CARGO_FLAGS+=(--release)
 fi
+CARGO_FLAGS+=("$@")
 
 if [[ -z "${ANDROID_NDK_HOME:-}" ]]; then
     if [[ -f "$REPO_ROOT/local.properties" ]]; then

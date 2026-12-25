@@ -59,7 +59,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Android Lint
-        run: ./gradlew :mobile:lintDebug :core:lintDebug -PTARGET_ABI=x86_64 -PCARGO_PROFILE=debug
+        run: ./gradlew :core-contract:lintDebug :ksu-client:lintDebug :core:lintDebug :mobile:lintStandardDebug :mobile:lintKsuDebug -PTARGET_ABI=x86_64 -PCARGO_PROFILE=debug
 
       - name: Upload lint report
         if: always()
@@ -67,8 +67,11 @@ jobs:
         with:
           name: lint-report
           path: |
-            mobile/build/reports/lint-results-debug.html
+            core-contract/build/reports/lint-results-debug.html
+            ksu-client/build/reports/lint-results-debug.html
             core/build/reports/lint-results-debug.html
+            mobile/build/reports/lint-results-standardDebug.html
+            mobile/build/reports/lint-results-ksuDebug.html
           if-no-files-found: ignore
 
   rust-lint:

@@ -59,19 +59,19 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Build debug APK (x86_64)
-        run: ./gradlew :mobile:assembleDebug -PTARGET_ABI=x86_64 -PCARGO_PROFILE=debug
+        run: ./gradlew :mobile:assembleStandardDebug -PTARGET_ABI=x86_64 -PCARGO_PROFILE=debug
 
       - name: Verify packaged MeowZ release
         run: |
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          python3 tools/verify-android-edition.py full mobile/build/outputs/apk/debug/mobile-debug.apk \
+          python3 tools/verify-android-edition.py full mobile/build/outputs/apk/standard/debug/mobile-standard-debug.apk \
             --aapt "$bt/aapt" --abis x86_64
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: meowz-android-full-x86_64-e2e-apk
-          path: mobile/build/outputs/apk/debug/mobile-debug.apk
+          path: mobile/build/outputs/apk/standard/debug/mobile-standard-debug.apk
           retention-days: 1
 
   test:
@@ -86,7 +86,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: meowz-android-full-x86_64-e2e-apk
-          path: mobile/build/outputs/apk/debug
+          path: mobile/build/outputs/apk/standard/debug
 
       - name: Install ssserver
         run: |
@@ -149,7 +149,7 @@ jobs:
       - name: Run E2E tests
         env:
           SKIP_EMULATOR_BOOT: "true"
-          APK: mobile/build/outputs/apk/debug/mobile-debug.apk
+          APK: mobile/build/outputs/apk/standard/debug/mobile-standard-debug.apk
         run: ADB=$ANDROID_HOME/platform-tools/adb EMULATOR=$ANDROID_HOME/emulator/emulator SSSERVER=$HOME/.local/bin/ssserver ./test-e2e.sh
 
       - name: Stop emulator

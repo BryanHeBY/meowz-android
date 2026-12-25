@@ -23,20 +23,29 @@ impl Wake {
     fn create(network_generation: u64, dns_generation: u64, mtu: u16) -> Result<Self> {
         let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
         if fd < 0 {
-            return Err(std::io::Error::last_os_error()).context("Create proxy packet wake descriptor");
+            return Err(std::io::Error::last_os_error())
+                .context("Create proxy packet wake descriptor");
         }
         Ok(Self {
-            fd: unsafe { OwnedFd::from_raw_fd(fd) }, network_generation, dns_generation, mtu,
+            fd: unsafe { OwnedFd::from_raw_fd(fd) },
+            network_generation,
+            dns_generation,
+            mtu,
             packet_buffer: Mutex::new(vec![0; usize::from(mtu)]),
         })
     }
 }
 
 fn configured_mtu(config: &serde_json::Value) -> Result<u16> {
-    let Some(value) = config.get("hosted_packet_mtu") else { return Ok(DEFAULT_PACKET_MTU); };
+    let Some(value) = config.get("hosted_packet_mtu") else {
+        return Ok(DEFAULT_PACKET_MTU);
+    };
     // Match the published Core attachment contract (u16 MTU, minimum 1280).
-    value.as_u64().and_then(|value| u16::try_from(value).ok())
-        .filter(|&mtu| mtu >= 1280).context("Invalid hosted packet attachment MTU")
+    value
+        .as_u64()
+        .and_then(|value| u16::try_from(value).ok())
+        .filter(|&mtu| mtu >= 1280)
+        .context("Invalid hosted packet attachment MTU")
 }
 
 unsafe extern "C" fn packets_ready(context: *mut c_void, events: u32) {
@@ -47,8 +56,11 @@ unsafe extern "C" fn packets_ready(context: *mut c_void, events: u32) {
     if let Some(wake) = &context.hosted_packet_wake {
         let signal = 1u64.to_ne_bytes();
         loop {
-            let result = unsafe { libc::write(wake.fd.as_raw_fd(), signal.as_ptr().cast(), signal.len()) };
-            if result >= 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            let result =
+                unsafe { libc::write(wake.fd.as_raw_fd(), signal.as_ptr().cast(), signal.len()) };
+            if result >= 0
+                || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+            {
                 break;
             }
         }
@@ -61,9 +73,11 @@ fn attachment<'a>(run: &'a Run, ticket: &str, id: jlong) -> Option<&'a Attachmen
     }
     run.attachment.as_ref().filter(|candidate| {
         let context = &candidate.context;
-        context.id == id && context.notify.load(Ordering::Acquire) &&
-            context.hosted_packet_wake.as_ref().is_some_and(|wake| {
-                wake.network_generation == run.network_generation && wake.dns_generation == run.dns_generation
+        context.id == id
+            && context.notify.load(Ordering::Acquire)
+            && context.hosted_packet_wake.as_ref().is_some_and(|wake| {
+                wake.network_generation == run.network_generation
+                    && wake.dns_generation == run.dns_generation
             })
     })
 }
@@ -195,13 +209,22 @@ mod tests {
     fn hosted_mtu_uses_legacy_default_and_preserves_valid_sizes() {
         assert_eq!(configured_mtu(&json!({})).unwrap(), 1500);
         for mtu in [1280, 1400, 1500, 4096, 65535] {
-            assert_eq!(configured_mtu(&json!({"hosted_packet_mtu": mtu})).unwrap(), mtu);
+            assert_eq!(
+                configured_mtu(&json!({"hosted_packet_mtu": mtu})).unwrap(),
+                mtu
+            );
         }
     }
 
     #[test]
     fn invalid_hosted_mtu_cannot_overflow_the_attachment_buffer() {
-        for value in [json!(1279), json!(-1), json!(65536), json!("1500"), json!(null)] {
+        for value in [
+            json!(1279),
+            json!(-1),
+            json!(65536),
+            json!("1500"),
+            json!(null),
+        ] {
             assert!(configured_mtu(&json!({"hosted_packet_mtu": value})).is_err());
         }
     }

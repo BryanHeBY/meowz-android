@@ -16,7 +16,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 EMULATOR="${EMULATOR:-/Volumes/Data/workspace/android/emulator/emulator}"
 ADB="${ADB:-/Volumes/Data/workspace/android/platform-tools/adb}"
 AVD="${AVD:-meowz_android_api35}"
-APK="${APK:-$SCRIPT_DIR/mobile/build/outputs/apk/debug/mobile-debug.apk}"
+APK="${APK:-$SCRIPT_DIR/mobile/build/outputs/apk/standard/debug/mobile-standard-debug.apk}"
 PKG="${PKG:-io.github.bryanheby.meowz}"
 MAIN_ACTIVITY="${MAIN_ACTIVITY:-$PKG/io.github.bryanheby.meowz.android.MainActivity}"
 
@@ -66,7 +66,7 @@ screenshot() {
 
 # Step 1: prerequisites
 info "Step 1: prerequisites"
-[[ -f "$APK" ]] || fail "APK not found at $APK (build with: ./gradlew :mobile:assembleDebug -PTARGET_ABI=arm64 -PCARGO_PROFILE=release)"
+[[ -f "$APK" ]] || fail "APK not found at $APK (build with: ./gradlew :mobile:assembleStandardDebug -PTARGET_ABI=arm64 -PCARGO_PROFILE=release)"
 [[ -f "$PROXY_PY" ]] || fail "proxy script missing at $PROXY_PY"
 command -v python3 >/dev/null || fail "python3 missing"
 command -v sqlite3 >/dev/null || fail "sqlite3 missing"

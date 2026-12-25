@@ -31,9 +31,59 @@ def require(condition, explanation):
         raise SystemExit(explanation)
 
 
+def verify_ksu(args):
+    package = "io.github.bryanheby.meowz.ksu"
+    label = "MeowZ KSU"
+    prefix = b"Lio/github/bryanheby/meowz/android/"
+    with ZipFile(args.apk) as apk:
+        forbidden_libs = sorted(
+            name for name in apk.namelist()
+            if re.fullmatch(r"lib/[^/]+/(?:libmeowz[^/]*|libRustTier[^/]*)\.so", name)
+        )
+        require(not forbidden_libs, f"KSU APK must not bundle native engine libraries: {forbidden_libs}")
+        geox_entries = sorted(name for name in apk.namelist() if name.startswith("assets/geox/"))
+        require(not geox_entries, f"KSU APK must not bundle GeoX assets: {geox_entries}")
+        classes = {
+            name
+            for file in apk.namelist()
+            if file.startswith("classes") and file.endswith(".dex")
+            for name in dex_classes(apk.read(file))
+            if name.startswith(prefix)
+        }
+        for name in (b"MainActivity;", b"tile/KsuTileService;"):
+            require(prefix + name in classes, f"Missing KSU DEX class: {name.decode()}")
+        for name in (b"core/ZeroTierNative;", b"ui/nav/ZeroTierDestination;"):
+            require(prefix + name not in classes, f"Unexpected standard-only DEX class in KSU APK: {name.decode()}")
+    manifest = subprocess.check_output(
+        [args.aapt, "dump", "xmltree", args.apk, "AndroidManifest.xml"], text=True)
+    badging = subprocess.check_output([args.aapt, "dump", "badging", args.apk], text=True)
+    require(f"package: name='{package}'" in badging, "Incorrect KSU package ID")
+    require(f"application-label:'{label}'" in badging, "Incorrect KSU application label")
+    require(re.search(r"versionName='[^']*-ksu'", badging), "Missing KSU version suffix")
+    authorities = re.findall(r'android:authorities[^\n]*?="([^"]+)"', manifest)
+    require(f"{package}.files" in authorities, "Incorrect KSU FileProvider authority")
+    require(all(authority.startswith(f"{package}.") for value in authorities for authority in value.split(";")),
+            f"Unscoped KSU provider authority: {authorities}")
+    require(manifest.count('Raw: "android.permission.BIND_VPN_SERVICE"') == 0,
+            "KSU APK must not declare BIND_VPN_SERVICE")
+    require("io.github.bryanheby.meowz.android.tile.KsuTileService" in manifest,
+            "Missing KsuTileService in KSU manifest")
+    require(re.search(r"android:allowBackup[^\n]*0x0\b", manifest), "KSU APK must disable backup")
+    require("launchable-activity: name='io.github.bryanheby.meowz.android.MainActivity'" in badging,
+            "Missing KSU launcher activity")
+    for value in ('"clash"', '"clashmeta"', '"install-config"'):
+        require(value in manifest, f"Missing shared subscription deep link: {value}")
+    resources = subprocess.check_output([args.aapt, "dump", "resources", args.apk], text=True)
+    for shared in ("perapp_show_system", "perapp_hide_system", "perapp_invert_visible"):
+        require(f":string/{shared}:" in resources,
+                f"Missing shared per-app menu string: {shared}")
+    require(":string/tab_zerotier:" not in resources, "KSU APK must not include tab_zerotier resource")
+    print(f"{args.edition}: DEX, manifest, resources, application ID, launcher, deep link and zero-native verified")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("edition", choices=["full"])
+    parser.add_argument("edition", choices=["full", "ksu"])
     parser.add_argument("apk", type=Path)
     parser.add_argument("--aapt", required=True)
     parser.add_argument("--readelf", default="readelf")
@@ -47,6 +97,11 @@ def main():
     parser.add_argument("--bundle", type=Path, default=Path("core/build/meowz/android-bundle"))
     parser.add_argument("--abis", nargs="+", default=["arm64-v8a"])
     args = parser.parse_args()
+    if args.edition == "ksu":
+        require(not args.coexist_test and not args.parallel_trial,
+                "Test identity flags are only supported for the full edition")
+        verify_ksu(args)
+        return
     if args.parallel_trial:
         package_suffix, label, version_suffix, scheme_suffix = ".speedreasons", "MeowZ Speed Reasons", "-speed-reasons", "-reasons"
     elif args.coexist_test:

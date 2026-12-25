@@ -3,7 +3,7 @@ set -euo pipefail
 
 edition=$1
 output=$2
-apk=mobile/build/outputs/apk/release/mobile-release-unsigned.apk
+apk=mobile/build/outputs/apk/standard/release/mobile-standard-release-unsigned.apk
 bt="$ANDROID_HOME/build-tools/36.0.0"
 
 case "$edition" in

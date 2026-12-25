@@ -15,8 +15,8 @@ mod dns_override;
 mod fallback_geoip;
 mod ffi;
 mod history;
-mod hosted_proxy_packets;
 mod host;
+mod hosted_proxy_packets;
 mod ip_info;
 mod live_dns;
 mod log_level;
@@ -25,10 +25,10 @@ mod nameserver_policy_override;
 #[cfg(feature = "zerotier")]
 mod overlay;
 mod owner;
-mod probe_ffi;
-mod profile;
 #[cfg(meowz_rusttier_private_trial)]
 mod private_trial_android;
+mod probe_ffi;
+mod profile;
 mod tun_address_plan;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -548,23 +548,40 @@ core_jni! { fn nativeAdvanceDirectDnsForRun(mut env: JNIEnv, _class: JClass, tic
     1
 } }
 
-fn reset_outbound_for_run(ticket: &str, expected_revision: Option<u64>, network: &str, _local_cidrs: &str) -> bool {
+fn reset_outbound_for_run(
+    ticket: &str,
+    expected_revision: Option<u64>,
+    network: &str,
+    _local_cidrs: &str,
+) -> bool {
     let mut slot = RUN.lock();
-    let Some(run) = slot.as_mut().filter(|run| run.ready() && run.matches(ticket)) else { return false; };
+    let Some(run) = slot
+        .as_mut()
+        .filter(|run| run.ready() && run.matches(ticket))
+    else {
+        return false;
+    };
     let generation = run.dns_generation;
     // The DNS publication and outbound reset are separate JNI calls. Another
     // run or revision must not be mistaken for the caller's completed reset.
     if expected_revision.is_some_and(|revision| revision != generation)
-        || unsafe { meowz_engine_network_changed(run.engine, generation) } != OK {
+        || unsafe { meowz_engine_network_changed(run.engine, generation) } != OK
+    {
         return false;
     }
     run.network_generation = generation;
     #[cfg(meowz_rusttier_private_trial)]
-    if let Some(worker) = run.attachment.as_ref().and_then(|a|a.private_worker.as_ref()) {
+    if let Some(worker) = run
+        .attachment
+        .as_ref()
+        .and_then(|a| a.private_worker.as_ref())
+    {
         worker.fence();
     }
     #[cfg(feature = "zerotier")]
-    if let Some(node) = &mut run.overlay { node.network_changed(generation, _local_cidrs); }
+    if let Some(node) = &mut run.overlay {
+        node.network_changed(generation, _local_cidrs);
+    }
     history::set_label(network);
     history::apply_context(run);
     true
@@ -692,7 +709,9 @@ core_jni! { fn nativeOwnsTunAttachment(mut env: JNIEnv, _class: JClass, ticket: 
 // Explicit packaged capability, never evidence that an attachment is active.
 #[cfg(meowz_rusttier_private_trial)]
 #[no_mangle]
-pub extern "C" fn meowz_android_rusttier_private_trial_abi_v1() -> u32 { 1 }
+pub extern "C" fn meowz_android_rusttier_private_trial_abi_v1() -> u32 {
+    1
+}
 
 core_jni! { fn nativeRustTierPrivateTrialAbi(_env: JNIEnv, _class: JClass) -> jint {
     i32::from(cfg!(meowz_rusttier_private_trial))

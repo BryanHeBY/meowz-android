@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - 'buildSrc/**'
+      - 'core-contract/**'
+      - 'ksu-client/**'
       - 'core/**'
       - 'mobile/**'
       - 'rusttier-perapp/**'
@@ -17,6 +19,8 @@ on:
   pull_request:
     paths:
       - 'buildSrc/**'
+      - 'core-contract/**'
+      - 'ksu-client/**'
       - 'core/**'
       - 'mobile/**'
       - 'rusttier-perapp/**'
@@ -78,20 +82,27 @@ jobs:
       - name: Test and build
         run: |
           bash tools/gradle-ci.sh -PTARGET_ABI=arm64 -PCARGO_PROFILE=debug \
-            :core:testDebugUnitTest :mobile:testDebugUnitTest :rusttier-perapp:testDebugUnitTest :rusttier-ui:testDebugUnitTest :rusttier-sdk-ui:testDebugUnitTest \
-            :mobile:assembleDebug
+            :core-contract:testDebugUnitTest :ksu-client:testDebugUnitTest :core:testDebugUnitTest \
+            :mobile:testStandardDebugUnitTest :mobile:testKsuDebugUnitTest \
+            :rusttier-perapp:testDebugUnitTest :rusttier-ui:testDebugUnitTest :rusttier-sdk-ui:testDebugUnitTest \
+            :mobile:assembleStandardDebug :mobile:assembleKsuDebug
       - name: Verify packaged MeowZ release
         run: |
           python3 tools/verify-android-edition.py full \
-            mobile/build/outputs/apk/debug/mobile-debug.apk \
+            mobile/build/outputs/apk/standard/debug/mobile-standard-debug.apk \
+            --aapt "$ANDROID_HOME/build-tools/36.0.0/aapt"
+          python3 tools/verify-android-edition.py ksu \
+            mobile/build/outputs/apk/ksu/debug/mobile-ksu-debug.apk \
             --aapt "$ANDROID_HOME/build-tools/36.0.0/aapt"
           mkdir -p build/ci-artifacts
-          cp mobile/build/outputs/apk/debug/mobile-debug.apk \
+          cp mobile/build/outputs/apk/standard/debug/mobile-standard-debug.apk \
             "build/ci-artifacts/meowz-android-full-arm64-v8a-debug.apk"
+          cp mobile/build/outputs/apk/ksu/debug/mobile-ksu-debug.apk \
+            "build/ci-artifacts/meowz-android-ksu-debug.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: meowz-android-full-arm64-v8a-debug
-          path: build/ci-artifacts/meowz-android-full-arm64-v8a-debug.apk
+          path: build/ci-artifacts/
           compression-level: 0
 
       - name: Save Cargo dependency downloads

@@ -8,9 +8,9 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 EMULATOR="${EMULATOR:-/Volumes/Data/workspace/android/emulator/emulator}"
 ADB="${ADB:-/Volumes/Data/workspace/android/platform-tools/adb}"
 AVD="${AVD:-pixel8_meowz_android}"
-# ABI splits are disabled (Helpers.kt), so the debug build emits a single
-# mobile-debug.apk regardless of -PTARGET_ABI. Matches test-e2e-http.sh.
-APK="${APK:-$SCRIPT_DIR/mobile/build/outputs/apk/debug/mobile-debug.apk}"
+# ABI splits are disabled (Helpers.kt), so the standard debug build emits a single
+# mobile-standard-debug.apk regardless of -PTARGET_ABI. Matches test-e2e-http.sh.
+APK="${APK:-$SCRIPT_DIR/mobile/build/outputs/apk/standard/debug/mobile-standard-debug.apk}"
 SSSERVER="${SSSERVER:-ssserver}"
 PKG="${PKG:-io.github.bryanheby.meowz}"
 MAIN_ACTIVITY="${MAIN_ACTIVITY:-$PKG/io.github.bryanheby.meowz.android.MainActivity}"

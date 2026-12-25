@@ -57,7 +57,9 @@ jobs:
       - name: Unit tests
         run: |
           bash tools/gradle-ci.sh \
-            :core:testDebugUnitTest :mobile:testDebugUnitTest :rusttier-perapp:testDebugUnitTest :rusttier-ui:testDebugUnitTest :rusttier-sdk-ui:testDebugUnitTest \
+            :core-contract:testDebugUnitTest :ksu-client:testDebugUnitTest :core:testDebugUnitTest \
+            :mobile:testStandardDebugUnitTest :mobile:testKsuDebugUnitTest \
+            :rusttier-perapp:testDebugUnitTest :rusttier-ui:testDebugUnitTest :rusttier-sdk-ui:testDebugUnitTest \
             -PTARGET_ABI=x86_64 -PCARGO_PROFILE=debug
 
       - name: Upload test reports
@@ -66,6 +68,8 @@ jobs:
         with:
           name: unit-test-reports
           path: |
+            core-contract/build/reports/tests/
+            ksu-client/build/reports/tests/
             core/build/reports/tests/
             mobile/build/reports/tests/
             rusttier-perapp/build/reports/tests/

@@ -60,32 +60,48 @@ jobs:
       - name: Gradle cache
         uses: gradle/actions/setup-gradle@v6
 
-      # No KEYSTORE_PATH, so AGP leaves the release APK unsigned.
-      - name: Build release APK (arm64-v8a)
-        run: ./gradlew :mobile:assembleRelease -PTARGET_ABI=arm64 -PCARGO_PROFILE=release -PZEROTIER=true
+      # No KEYSTORE_PATH, so AGP leaves the release APKs unsigned.
+      - name: Build release APKs (arm64-v8a standard + ksu)
+        run: ./gradlew :mobile:assembleStandardRelease :mobile:assembleKsuRelease -PTARGET_ABI=arm64 -PCARGO_PROFILE=release -PZEROTIER=true
 
-      - name: Align
+      - name: Verify and align
         run: |
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          python3 tools/verify-android-edition.py full mobile/build/outputs/apk/release/mobile-release-unsigned.apk \
+          python3 tools/verify-android-edition.py full mobile/build/outputs/apk/standard/release/mobile-standard-release-unsigned.apk \
             --aapt "$bt/aapt" --release
-          "$bt/zipalign" -P 16 -f 4 mobile/build/outputs/apk/release/mobile-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          python3 tools/verify-android-edition.py ksu mobile/build/outputs/apk/ksu/release/mobile-ksu-release-unsigned.apk \
+            --aapt "$bt/aapt" --release
+          "$bt/zipalign" -P 16 -f 4 mobile/build/outputs/apk/standard/release/mobile-standard-release-unsigned.apk "$RUNNER_TEMP/aligned-full.apk"
+          "$bt/zipalign" -P 16 -f 4 mobile/build/outputs/apk/ksu/release/mobile-ksu-release-unsigned.apk "$RUNNER_TEMP/aligned-ksu.apk"
 
-      - name: Sign the test APK
+      - name: Sign the test APKs
         run: |
           keytool -genkeypair -keystore "$RUNNER_TEMP/ci.keystore" -storepass android -keypass android \
             -alias ci -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=meowz-android CI test build"
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           apk="meowz-android-${GITHUB_SHA::7}-full-arm64-v8a-test.apk"
+          ksu_apk="meowz-android-${GITHUB_SHA::7}-ksu-test.apk"
           "$bt/apksigner" sign --ks "$RUNNER_TEMP/ci.keystore" --ks-pass pass:android --ks-key-alias ci \
-            --v4-signing-enabled false --out "$apk" "$RUNNER_TEMP/aligned.apk"
+            --v4-signing-enabled false --out "$apk" "$RUNNER_TEMP/aligned-full.apk"
           "$bt/apksigner" verify "$apk"
+          "$bt/apksigner" sign --ks "$RUNNER_TEMP/ci.keystore" --ks-pass pass:android --ks-key-alias ci \
+            --v4-signing-enabled false --out "$ksu_apk" "$RUNNER_TEMP/aligned-ksu.apk"
+          "$bt/apksigner" verify "$ksu_apk"
           echo "APK=$apk" >> "$GITHUB_ENV"
+          echo "KSU_APK=$ksu_apk" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v4
         with:
           name: meowz-android-full-arm64-v8a-test-apk
           path: ${{ env.APK }}
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meowz-android-ksu-test-apk
+          path: ${{ env.KSU_APK }}
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
