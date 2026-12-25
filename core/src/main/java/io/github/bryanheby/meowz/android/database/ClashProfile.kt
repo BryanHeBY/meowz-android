@@ -1,9 +1,27 @@
 package io.github.bryanheby.meowz.android.database
 
 import androidx.room.*
+import io.github.bryanheby.meowz.android.contract.ProfileRecord
 import io.github.bryanheby.meowz.android.subscription.AutoUpdateSchedule
 import io.github.bryanheby.meowz.android.subscription.SubscriptionUserInfo
 import kotlinx.coroutines.flow.Flow
+
+fun ClashProfile.toRecord(): ProfileRecord = ProfileRecord(
+    id = id,
+    name = name,
+    url = url,
+    yamlContent = yamlContent,
+    selected = selected,
+    lastUpdated = lastUpdated,
+    tx = tx,
+    rx = rx,
+    selectedProxy = selectedProxy,
+    yamlBackup = yamlBackup,
+    userInfo = userInfo,
+    autoUpdate = autoUpdate,
+    updateIntervalHours = updateIntervalHours,
+    appliedYaml = appliedYaml,
+)
 
 @Entity(tableName = "clash_profile")
 data class ClashProfile(

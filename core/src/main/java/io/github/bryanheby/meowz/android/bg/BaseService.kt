@@ -29,6 +29,7 @@ import io.github.bryanheby.meowz.android.preference.DnsSettingsStore
 import io.github.bryanheby.meowz.android.database.ClashProfile
 import io.github.bryanheby.meowz.android.database.PrivateDatabase
 import io.github.bryanheby.meowz.android.utils.Action
+import io.github.bryanheby.meowz.android.vpn.ServiceState
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,15 +38,7 @@ import kotlinx.serialization.json.Json
 import timber.log.Timber
 
 object BaseService {
-    enum class State(val canStop: Boolean = false) {
-        Idle,
-        Connecting(true),
-        Connected(true),
-        Stopping,
-        Stopped,
-    }
-
-    private val _localState = MutableStateFlow(State.Stopped)
+    private val _localState = MutableStateFlow(ServiceState.Stopped)
 
     /**
      * The state of the service in *this* process, observable without binding.
@@ -54,7 +47,7 @@ object BaseService {
      * other process must go through the binder
      * ([io.github.bryanheby.meowz.android.aidl.MeowzAndroidConnection]).
      */
-    val localState: StateFlow<State> = _localState.asStateFlow()
+    val localState: StateFlow<ServiceState> = _localState.asStateFlow()
 
     interface ExpectedException
 
@@ -77,9 +70,9 @@ object BaseService {
     internal class DnsRejection(val selection: ActiveConfig?, val issue: DnsIssue)
 
     class Data internal constructor(private val service: Interface) {
-        @Volatile var lifecycle = VpnServiceSnapshot(State.Stopped.ordinal)
+        @Volatile var lifecycle = VpnServiceSnapshot(ServiceState.Stopped.ordinal)
             private set
-        val state: State get() = State.entries[lifecycle.state]
+        val state: ServiceState get() = ServiceState.entries[lifecycle.state]
         @Volatile var engineInstance: MeowzAndroidInstance? = null
         var notification: ServiceNotification? = null
         var closeReceiverRegistered = false
@@ -99,7 +92,7 @@ object BaseService {
         fun publishHostedRuntime(value: io.github.bryanheby.meowz.android.aidl.HostedVpnModeState, message: String?) {
             hostedState = value
             hostedMessage = message ?: hostedMessage.takeIf { value.proxyFailure != null || value.systemFailure != null }
-            if (state == State.Connected) {
+            if (state == ServiceState.Connected) {
                 val instance = engineInstance.takeIf { value.actualProxy }
                 val next = lifecycle.copy(
                     revision = lifecycle.revision + 1, profileId = instance?.profile?.id,
@@ -115,7 +108,7 @@ object BaseService {
         fun setTunAddresses(addresses: VpnTunAddresses?) {
             if (attachedTunAddresses == addresses) return
             attachedTunAddresses = addresses
-            if (state == State.Connected) {
+            if (state == ServiceState.Connected) {
                 val next = lifecycle.copy(revision = lifecycle.revision + 1, tunAddresses = addresses)
                 lifecycle = next
                 binder.stateChanged(next, null)
@@ -146,28 +139,28 @@ object BaseService {
             }
         }
 
-        fun changeState(s: State, msg: String? = null) {
+        fun changeState(s: ServiceState, msg: String? = null) {
             if (state == s && msg == null) return
             val profile = engineInstance?.profile
             val next = VpnServiceSnapshot(
                 state = s.ordinal,
                 revision = lifecycle.revision + 1,
                 runId = when (s) {
-                    State.Connecting -> java.util.UUID.randomUUID().toString()
-                    State.Stopped, State.Idle -> null
+                    ServiceState.Connecting -> java.util.UUID.randomUUID().toString()
+                    ServiceState.Stopped, ServiceState.Idle -> null
                     else -> lifecycle.runId
                 },
                 profileId = profile?.id?.takeIf { it > 0 },
                 profileName = profile?.name.orEmpty(),
-                controller = if (s == State.Connected && (service.needsProxyProfile() || hostedState?.actualProxy == true)) {
+                controller = if (s == ServiceState.Connected && (service.needsProxyProfile() || hostedState?.actualProxy == true)) {
                     checkNotNull(engineInstance?.controllerEndpoint) { "App controller was not started" }
                 } else null,
-                tunAddresses = attachedTunAddresses.takeIf { s == State.Connected },
+                tunAddresses = attachedTunAddresses.takeIf { s == ServiceState.Connected },
                 hostedMode = hostedState,
             )
             lifecycle = next
             _localState.value = s
-            binder.stateChanged(next, msg ?: hostedMessage.takeIf { s == State.Connected })
+            binder.stateChanged(next, msg ?: hostedMessage.takeIf { s == ServiceState.Connected })
             notification?.onStateChanged(s)
         }
     }
@@ -198,7 +191,7 @@ object BaseService {
         override val coroutineContext = Dispatchers.Main.immediate + Job()
         private var looper: Job? = null
 
-        override fun getLifecycle(): VpnServiceSnapshot = data?.lifecycle ?: VpnServiceSnapshot(State.Idle.ordinal)
+        override fun getLifecycle(): VpnServiceSnapshot = data?.lifecycle ?: VpnServiceSnapshot(ServiceState.Idle.ordinal)
 
         override fun registerCallback(cb: IMeowzAndroidServiceCallback) { callbacks.register(cb) }
 
@@ -217,9 +210,9 @@ object BaseService {
             while (true) {
                 delay(bandwidthListeners.values.minOrNull() ?: return)
                 val instance = data?.engineInstance ?: continue
-                if (data?.state != State.Connected || bandwidthListeners.isEmpty()) continue
+                if (data?.state != ServiceState.Connected || bandwidthListeners.isEmpty()) continue
                 val stats = withContext(Dispatchers.IO) { instance.requestTrafficUpdate() }
-                if (data?.engineInstance !== instance || data?.state != State.Connected) continue
+                if (data?.engineInstance !== instance || data?.state != ServiceState.Connected) continue
                 broadcast { item ->
                     if (bandwidthListeners.contains(item.asBinder())) {
                         item.trafficUpdated(0, stats)
@@ -267,19 +260,19 @@ object BaseService {
             val serviceData = data ?: return DnsIssue.SERVICE_UNAVAILABLE.name
             val state = serviceData.state
             val running = serviceData.engineInstance
-            if (state == State.Connecting || state == State.Stopping) return DnsIssue.PROFILE_CHANGED.name
+            if (state == ServiceState.Connecting || state == ServiceState.Stopping) return DnsIssue.PROFILE_CHANGED.name
             val expected = selectedId.takeIf { it > 0 }
             val request = ActiveConfig.of(Core.currentProfile)
             val issue = DnsSettingsStore.default.commit(
                 settings, expected, { ActiveConfig.of(Core.currentProfile) },
                 { yaml, wire, policy ->
                     val frozenId = request?.profileId?.takeIf {
-                        state == State.Connected && running?.activeConfig == request
+                        state == ServiceState.Connected && running?.activeConfig == request
                     } ?: 0L
                     MeowzAndroidCore.nativeCheckCachedDnsForProfile(yaml, wire, policy, frozenId)
                 },
                 policyFor = { profile ->
-                    if (state == State.Connected && running?.activeConfig == profile) {
+                    if (state == ServiceState.Connected && running?.activeConfig == profile) {
                         running?.appliedOverride?.dnsWireOverride
                     } else {
                         ConfigurationOverrideStore.default.effective(profile.profileId).dnsWireOverride.also {
@@ -287,9 +280,9 @@ object BaseService {
                         }
                     }
                 },
-                freshExplicitCountry = state != State.Connected || running?.activeConfig != request,
+                freshExplicitCountry = state != ServiceState.Connected || running?.activeConfig != request,
                 frozenGeneration = serviceData.lifecycle.runId.takeIf {
-                    state == State.Connected && running?.activeConfig == request
+                    state == ServiceState.Connected && running?.activeConfig == request
                 },
             ) { selected, scoped, staged, target ->
                 PrivateDatabase.withProfileTransaction {
@@ -300,7 +293,7 @@ object BaseService {
                     } else {
                         // A rejected reload can leave an older profile running. Save for
                         // the selection without rebuilding that older session's resolver.
-                        val applyLive = state == State.Connected &&
+                        val applyLive = state == ServiceState.Connected &&
                             (running?.activeConfig == selected || (selected == null && running?.activeConfig?.profileId == 0L))
                         val error = MeowzAndroidCore.nativeCommitDns(
                             scoped.encode(), staged.absolutePath, target.absolutePath, selectedId, applyLive,
@@ -315,7 +308,7 @@ object BaseService {
             if (issue == null) launch {
                 val rejected = serviceData.dnsRejection?.takeIf { it.selection == request }
                 if (rejected != null) serviceData.dnsRejection = null
-                if (rejected != null && serviceData.state == State.Connected) service.reloadIfChanged()
+                if (rejected != null && serviceData.state == ServiceState.Connected) service.reloadIfChanged()
             }
             return issue?.name
         }
@@ -329,10 +322,10 @@ object BaseService {
             val rejection = data?.dnsRejection?.takeIf { it.selection == selected }?.issue
             val running = data?.engineInstance
             val frozenGeneration = data?.lifecycle?.runId.takeIf {
-                data?.state == State.Connected && running?.activeConfig == selected
+                data?.state == ServiceState.Connected && running?.activeConfig == selected
             }
             val issue = rejection ?: store.statusActivationIssue(saved.settings, selected, frozenGeneration, policyFor = { profile ->
-                if (data?.state == State.Connected && running?.activeConfig == profile) {
+                if (data?.state == ServiceState.Connected && running?.activeConfig == profile) {
                     running?.appliedOverride?.dnsWireOverride
                 } else {
                     ConfigurationOverrideStore.default.effective(profile.profileId).dnsWireOverride.also {
@@ -341,7 +334,7 @@ object BaseService {
                 }
             }, validate = { yaml, wire, policy ->
                 val frozenId = selected?.profileId?.takeIf {
-                    data?.state == State.Connected && running?.activeConfig == selected
+                    data?.state == ServiceState.Connected && running?.activeConfig == selected
                 } ?: 0L
                 MeowzAndroidCore.nativeCheckCachedDnsForProfile(yaml, wire, policy, frozenId)
             })
@@ -422,7 +415,7 @@ object BaseService {
         fun forceLoad() {
             val s = data.state
             when {
-                s == State.Stopped -> startRunner()
+                s == ServiceState.Stopped -> startRunner()
                 s.canStop -> stopRunner(true)
                 else -> Timber.w("Illegal state $s when invoking use")
             }
@@ -469,7 +462,7 @@ object BaseService {
                 var handedOff = false
                 try {
                     val store = DnsSettingsStore.default
-                    while (data.state == State.Connected && data.engineInstance === running) {
+                    while (data.state == ServiceState.Connected && data.engineInstance === running) {
                         val settings = store.load().settings
                         val previousDns = running.appliedDns
                         val previousOverride = running.appliedOverride
@@ -495,7 +488,7 @@ object BaseService {
                             }
                             override to issue
                         }
-                        if (data.state != State.Connected || data.engineInstance !== running) return@launch
+                        if (data.state != ServiceState.Connected || data.engineInstance !== running) return@launch
                         if (ActiveConfig.of(Core.currentProfile) != candidate) return@launch
                         if (store.load().settings != settings || running.appliedDns != previousDns ||
                             running.appliedOverride != previousOverride) continue
@@ -568,22 +561,22 @@ object BaseService {
                 data.reload = null
                 data.reloadCheck?.cancel()
             }
-            if (data.state == State.Stopping) {
+            if (data.state == ServiceState.Stopping) {
                 if (!restart) data.restartAfterStop = false
                 return
             }
             data.restartAfterStop = restart
-            data.changeState(State.Stopping)
+            data.changeState(ServiceState.Stopping)
             if (restart) data.notification?.showConnecting()
             val stoppingRun = data.lifecycle.runId
             GlobalScope.launch(Dispatchers.Main.immediate) {
                 data.connectingJob?.cancelAndJoin()
                 this@Interface as Service
                 val stopped = awaitVpnShutdown(
-                    isCurrent = { data.state == State.Stopping && data.lifecycle.runId == stoppingRun },
+                    isCurrent = { data.state == ServiceState.Stopping && data.lifecycle.runId == stoppingRun },
                     attempt = { killProcesses() },
                     onUnconfirmed = {
-                        data.changeState(State.Stopping, getString(R.string.notification_stop_unconfirmed))
+                        data.changeState(ServiceState.Stopping, getString(R.string.notification_stop_unconfirmed))
                     },
                     waitBeforeRetry = { delay(1_000) },
                 )
@@ -606,7 +599,7 @@ object BaseService {
                     data.notification?.destroy()
                     data.notification = null
                 }
-                data.changeState(State.Stopped, msg)
+                data.changeState(ServiceState.Stopped, msg)
                 if (restartNow) startRunner() else stopSelf()
             }
         }
@@ -634,7 +627,7 @@ object BaseService {
             val notification = data.notification
                 ?: createNotification().also { data.notification = it }
             notification.startForeground()
-            if (data.state != State.Stopped) return Service.START_NOT_STICKY
+            if (data.state != ServiceState.Stopped) return Service.START_NOT_STICKY
             // Every real start carries an intent: VpnService.start's, or the
             // system's always-on one. A null intent is the system re-creating
             // :vpn after its process died, which it does despite
@@ -690,7 +683,7 @@ object BaseService {
                 data.closeReceiverRegistered = true
             }
 
-            data.changeState(State.Connecting)
+            data.changeState(ServiceState.Connecting)
             data.connectingJob = GlobalScope.launch(Dispatchers.Main.immediate) {
                 try {
                     preInit()
@@ -713,7 +706,7 @@ object BaseService {
                         startProcesses()
                         exc.issue
                     }
-                    data.changeState(State.Connected)
+                    data.changeState(ServiceState.Connected)
                     if (restored != null) data.binder.dnsActivationRejected(restored)
                     val queued = data.reloadPending
                     data.reloadPending = false

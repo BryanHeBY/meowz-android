@@ -23,8 +23,6 @@ import kotlinx.coroutines.withContext
  * Writes that can change what the engine runs go through
  * [ConfigReloader.applying], so a connected VPN picks them up.
  */
-enum class SubscriptionRefresh { Updated, Superseded, Removed, Local, Skipped }
-
 internal fun ClashProfile?.sameDownloadState(expected: ClashProfile): Boolean =
     this != null && id == expected.id && url == expected.url && lastUpdated == expected.lastUpdated &&
         yamlContent == expected.yamlContent && yamlBackup == expected.yamlBackup && userInfo == expected.userInfo

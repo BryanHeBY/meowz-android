@@ -6,7 +6,6 @@ import io.github.bryanheby.meowz.android.aidl.MeowzAndroidConnection
 import io.github.bryanheby.meowz.android.aidl.SessionStats
 import io.github.bryanheby.meowz.android.aidl.TrafficStats
 import io.github.bryanheby.meowz.android.aidl.VpnServiceSnapshot
-import io.github.bryanheby.meowz.android.bg.BaseService
 import io.github.bryanheby.meowz.android.bg.ForwardingControl
 import io.github.bryanheby.meowz.android.net.ProxyProbeTransport
 import io.github.bryanheby.meowz.android.preference.DnsIssue
@@ -47,8 +46,8 @@ class VpnStateRepository(
     private val _lifecycle = MutableStateFlow(VpnLifecycle())
     val lifecycle: StateFlow<VpnLifecycle> = _lifecycle.asStateFlow()
 
-    private val _state = MutableStateFlow(BaseService.State.Idle)
-    val state: StateFlow<BaseService.State> = _state.asStateFlow()
+    private val _state = MutableStateFlow(ServiceState.Idle)
+    val state: StateFlow<ServiceState> = _state.asStateFlow()
 
     private val _traffic = MutableStateFlow(TrafficStats())
     val traffic: StateFlow<TrafficStats> = _traffic.asStateFlow()
@@ -115,7 +114,7 @@ class VpnStateRepository(
             VpnLifecycle()
         } else {
             VpnLifecycle(
-                state = BaseService.State.entries[snapshot.state],
+                state = ServiceState.entries[snapshot.state],
                 binding = binding,
                 runId = snapshot.runId,
                 profileId = snapshot.profileId,
@@ -132,12 +131,12 @@ class VpnStateRepository(
         if (next.profileName.isNotEmpty()) _profileName.value = next.profileName
         if (!msg.isNullOrEmpty()) {
             _serviceIssue.value = msg
-        } else if (next.state == BaseService.State.Connecting || next.state == BaseService.State.Connected) {
+        } else if (next.state == ServiceState.Connecting || next.state == ServiceState.Connected) {
             if (snapshot?.hostedMode?.let { it.proxyFailure != null || it.systemFailure != null } != true) {
                 _serviceIssue.value = null
             }
-        } else if (snapshot != null && next.state == BaseService.State.Stopped &&
-            previousState == BaseService.State.Stopping
+        } else if (snapshot != null && next.state == ServiceState.Stopped &&
+            previousState == ServiceState.Stopping
         ) {
             _serviceIssue.value = null
         }

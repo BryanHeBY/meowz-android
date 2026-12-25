@@ -227,6 +227,7 @@ tasks.register<Exec>("cargoClean") {
 tasks.named("clean").configure { dependsOn("cargoClean") }
 
 dependencies {
+    api(project(":core-contract"))
     api(project(":rusttier-perapp"))
     api(libs.androidx.core.ktx)
     api(libs.androidx.lifecycle.livedata.core.ktx)

@@ -212,8 +212,8 @@ class ServiceNotification(
         refreshContent()
     }
 
-    fun onStateChanged(state: BaseService.State) {
-        val nowConnected = state == BaseService.State.Connected
+    fun onStateChanged(state: io.github.bryanheby.meowz.android.vpn.ServiceState) {
+        val nowConnected = state == io.github.bryanheby.meowz.android.vpn.ServiceState.Connected
         if (nowConnected == connected) return
         connected = nowConnected
         connectedAt = if (connected) SystemClock.elapsedRealtime() else 0L

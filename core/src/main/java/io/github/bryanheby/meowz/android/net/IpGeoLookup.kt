@@ -5,22 +5,7 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-
-/** Where an IP is registered, as far as the bundled GeoX databases know. */
-@Serializable
-data class IpGeo(
-    /**
-     * ISO 3166-1 alpha-2, or one of the database's own codes for ranges it
-     * files by owner or use (`GOOGLE`, `CLOUDFLARE`, `PRIVATE`…) — what a
-     * GEOIP rule matches on. Null when unknown.
-     */
-    val country: String? = null,
-    val asn: Long? = null,
-    /** The AS organisation. */
-    val org: String? = null,
-)
 
 /**
  * Looks IPs up in the GeoX databases held in the engine home dir, from this

@@ -8,8 +8,6 @@ import java.io.IOException
 
 /** Both processes read the same file. Only the VPN process stages writes. */
 class DnsSettingsStore(private val file: File) {
-    data class Saved(val settings: DnsSettings = DnsSettings(), val invalid: Boolean = false)
-
     private data class Check(
         val profile: ActiveConfig,
         val settings: DnsSettings,
@@ -21,18 +19,18 @@ class DnsSettingsStore(private val file: File) {
     // Exact profile, settings, and ordered policy (including null vs empty) identify the verdict.
     @Volatile private var checked: Check? = null
 
-    fun load(): Saved = try {
-        if (file.length() > DnsSettings.MAX_WIRE_BYTES) Saved(invalid = true) else when (val wire = file.readText()) {
-            "builtin" -> Saved(DnsSettings(DnsMode.LEGACY_BUILTIN))
-            "profile" -> Saved(DnsSettings(DnsMode.LEGACY_PROFILE))
-            else -> Saved(DnsSettings.decode(wire))
+    fun load(): SavedDnsPreference = try {
+        if (file.length() > DnsSettings.MAX_WIRE_BYTES) SavedDnsPreference(invalid = true) else when (val wire = file.readText()) {
+            "builtin" -> SavedDnsPreference(DnsSettings(DnsMode.LEGACY_BUILTIN))
+            "profile" -> SavedDnsPreference(DnsSettings(DnsMode.LEGACY_PROFILE))
+            else -> SavedDnsPreference(DnsSettings.decode(wire))
         }
     } catch (_: FileNotFoundException) {
-        Saved(invalid = file.exists())
+        SavedDnsPreference(invalid = file.exists())
     } catch (_: IOException) {
-        Saved(invalid = true)
+        SavedDnsPreference(invalid = true)
     } catch (_: IllegalArgumentException) {
-        Saved(invalid = true)
+        SavedDnsPreference(invalid = true)
     }
 
     /** Serialize a save with the engine reading and applying its startup settings. */

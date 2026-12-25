@@ -168,7 +168,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                 val installed = active?.takeIf { it.mode.proxy } ?: return@withLock
                 val ownerId = installed.queueGeneration ?: ownedAttachment
                 if (attachment != ownerId || hostedPermissionRevoked.get() ||
-                    data.state !in listOf(BaseService.State.Connecting, BaseService.State.Connected)
+                    data.state !in listOf(io.github.bryanheby.meowz.android.vpn.ServiceState.Connecting, io.github.bryanheby.meowz.android.vpn.ServiceState.Connected)
                 ) return@withLock
                 FaultDiagnostics.record(FaultProcess.VPN, FaultKind.TUN_EXIT, code)
                 recoverHostedProxyQueue(attachment)
@@ -360,13 +360,13 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             else -> return
         }
         publishModes()
-        if (data.state in listOf(BaseService.State.Connected, BaseService.State.Connecting)) enqueueModeChange()
+        if (data.state in listOf(io.github.bryanheby.meowz.android.vpn.ServiceState.Connected, io.github.bryanheby.meowz.android.vpn.ServiceState.Connecting)) enqueueModeChange()
     }
 
     private fun enqueueModeChange() {
         data.binder.launch(Dispatchers.Main.immediate) {
             tunChanges.withLock {
-                if (data.state in listOf(BaseService.State.Connected, BaseService.State.Connecting)) {
+                if (data.state in listOf(io.github.bryanheby.meowz.android.vpn.ServiceState.Connected, io.github.bryanheby.meowz.android.vpn.ServiceState.Connecting)) {
                     // Let the proxy finish separately so a bad profile cannot block RT.
                     if (!bootResumeRequested || modes.request.desired.proxy) reconcileModes(modes.request)
                     resumeHostedBoot()
@@ -466,7 +466,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         ) { stale, underlayChanged ->
             data.binder.launch(Dispatchers.Main.immediate) {
                 tunChanges.withLock {
-                    if (data.state !in listOf(BaseService.State.Connecting, BaseService.State.Connected)) return@withLock
+                    if (data.state !in listOf(io.github.bryanheby.meowz.android.vpn.ServiceState.Connecting, io.github.bryanheby.meowz.android.vpn.ServiceState.Connected)) return@withLock
                     if (hostedOwner !== stale && preview !== stale) return@withLock
                     val request = modes.request
                     val recovery = active?.routes?.takeIf {
@@ -509,7 +509,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                 owner.consumeRouteNotice()
                 val request = modes.request
                 if (request.desired.rustTier != owner.networkId || hostedReconnect != null ||
-                    hostedPermissionRevoked.get() || data.state !in listOf(BaseService.State.Connecting, BaseService.State.Connected)
+                    hostedPermissionRevoked.get() || data.state !in listOf(io.github.bryanheby.meowz.android.vpn.ServiceState.Connecting, io.github.bryanheby.meowz.android.vpn.ServiceState.Connected)
                 ) return@withLock
                 val installed = active?.routes
                 if (preview !== owner && installed?.owner !== owner) return@withLock
@@ -537,7 +537,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         hostedReconnect === recovery && modes.request.desired.rustTier == recovery.network &&
             !hostedPermissionRevoked.get() && modes.phase !in setOf(
                 HostedModeCoordinator.Phase.Unknown, HostedModeCoordinator.Phase.Revoked,
-            ) && data.state in listOf(BaseService.State.Connecting, BaseService.State.Connected)
+            ) && data.state in listOf(io.github.bryanheby.meowz.android.vpn.ServiceState.Connecting, io.github.bryanheby.meowz.android.vpn.ServiceState.Connected)
 
     private suspend fun advanceHostedReconnect(
         recovery: HostedRouteRecovery,
@@ -947,7 +947,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         hostedProxyRecovery === recovery && data.engineInstance === engine &&
             active?.let { it.mode.proxy && (it.queueGeneration ?: ownedAttachment) == recovery.attachment } == true &&
             modes.request.desired.proxy && !hostedPermissionRevoked.get() &&
-            data.state in listOf(BaseService.State.Connecting, BaseService.State.Connected)
+            data.state in listOf(io.github.bryanheby.meowz.android.vpn.ServiceState.Connecting, io.github.bryanheby.meowz.android.vpn.ServiceState.Connected)
 
     /** The engine and the host receive independently ordered Android
      * notifications. Reuse a proxy-only TUN only on its actual current plan. */
@@ -1488,7 +1488,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                 progress(request, HostedModeCoordinator.Phase.AwaitingSignature)
             } else {
                 progress(request, HostedModeCoordinator.Phase.Applied)
-                if (!desired.hasTun && modes.current(request) && data.state == BaseService.State.Connected) {
+                if (!desired.hasTun && modes.current(request) && data.state == io.github.bryanheby.meowz.android.vpn.ServiceState.Connected) {
                     stopRunner(msg = idleStopMessage)
                 }
             }
@@ -1599,7 +1599,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     private suspend fun removeHostedNetwork(network: ULong, attachment: Long, selection: Long, physical: Long): String {
         fun failure(code: String) = JSONObject().put("ok", false).put("error", code).toString()
         fun confirmed() = JSONObject().put("ok", true).put("generation", modes.request.generation).toString()
-        if (data.state == BaseService.State.Stopping) return failure("retirement_unconfirmed")
+        if (data.state == io.github.bryanheby.meowz.android.vpn.ServiceState.Stopping) return failure("retirement_unconfirmed")
         val owner = listOfNotNull(active?.routes?.owner, preview).firstOrNull { it.networkId == network }
         val requested = modes.request.desired.rustTier == network
         if (owner == null && !requested && modes.actual.rustTier != network) {
@@ -2316,8 +2316,8 @@ class VpnService : BaseVpnService(), BaseService.Interface {
 
     override suspend fun applyZeroTier(): Int = tunChanges.withLock {
         if (BuildConfig.RUSTTIER_PRIVATE_TRIAL || !BuildConfig.ZEROTIER) return@withLock ForwardingControl.OFFLINE
-        if (data.state != BaseService.State.Connected) {
-            return@withLock if (data.state == BaseService.State.Stopped)
+        if (data.state != io.github.bryanheby.meowz.android.vpn.ServiceState.Connected) {
+            return@withLock if (data.state == io.github.bryanheby.meowz.android.vpn.ServiceState.Stopped)
                 ForwardingControl.OFFLINE else ForwardingControl.FAILED
         }
         if (data.engineInstance?.ownsTunAttachment(ownedAttachment) != true)
@@ -2429,13 +2429,13 @@ class VpnService : BaseVpnService(), BaseService.Interface {
 
     override suspend fun setProxyForwarding(enabled: Boolean): Int = tunChanges.withLock {
         if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
-            if (data.state != BaseService.State.Connected) return@withLock ForwardingControl.FAILED
+            if (data.state != io.github.bryanheby.meowz.android.vpn.ServiceState.Connected) return@withLock ForwardingControl.FAILED
             val request = modes.requestProxy(enabled)
             return@withLock if (reconcileModes(request) == null) ForwardingControl.APPLIED else ForwardingControl.FAILED
         }
         if (!BuildConfig.ZEROTIER) return@withLock ForwardingControl.OFFLINE
         val plan = tunPlan
-        if (data.state != BaseService.State.Connected || overlayApplyUnknown || plan?.overlayEnabled != true ||
+        if (data.state != io.github.bryanheby.meowz.android.vpn.ServiceState.Connected || overlayApplyUnknown || plan?.overlayEnabled != true ||
             data.engineInstance?.profile?.id == 0L
         ) return@withLock ForwardingControl.OFFLINE
         if (data.engineInstance?.ownsTunAttachment(ownedAttachment) != true)

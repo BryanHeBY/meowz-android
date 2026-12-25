@@ -67,6 +67,20 @@ fun Project.setupCommon() {
         .set(JvmTarget.fromTarget(javaVersion.toString()))
 }
 
+fun Project.setupContract() {
+    setupCommon()
+    android.apply {
+        defaultConfig {
+            versionCode = 1000029
+            versionName = "1.0.0"
+        }
+        compileOptions.isCoreLibraryDesugaringEnabled = true
+        lint.apply {
+            warning += "RestrictedApi"
+        }
+    }
+}
+
 fun Project.setupCore() {
     setupCommon()
     android.apply {
@@ -122,6 +136,4 @@ fun Project.setupApp() {
             isEnable = false
         }
     }
-
-    dependencies.add("implementation", project(":core"))
 }

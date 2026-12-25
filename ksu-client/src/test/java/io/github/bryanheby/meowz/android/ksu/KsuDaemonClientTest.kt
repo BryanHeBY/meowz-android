@@ -1,0 +1,213 @@
+package io.github.bryanheby.meowz.android.ksu
+
+import io.github.bryanheby.meowz.android.api.MeowzAndroidApi
+import io.github.bryanheby.meowz.android.logbook.LogbookLevel
+import io.github.bryanheby.meowz.android.traffic.TrafficGroup
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class KsuDaemonClientTest {
+    private lateinit var server: MockWebServer
+    private lateinit var okHttp: OkHttpClient
+    private lateinit var client: KsuDaemonClient
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+        okHttp = OkHttpClient()
+        client = KsuDaemonClient(
+            baseUrl = server.url("/"),
+            clientProvider = { okHttp },
+        )
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+        okHttp.dispatcher.executorService.shutdownNow()
+    }
+
+    @Test
+    fun `ping and status decode protocol fields accurately`() = runBlocking {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"ok":true,"pid":4321,"daemonVersion":"0.1.0","engineVersion":"1.4.2","protocolVersion":1,"allowAppManage":true}""",
+            ),
+        )
+        val ping = client.ping()
+        assertTrue(ping.ok)
+        assertEquals(4321, ping.pid)
+        assertEquals("0.1.0", ping.daemonVersion)
+        assertEquals("1.4.2", ping.engineVersion)
+        assertEquals("/ksu/ping", server.takeRequest().path)
+
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "daemonVersion":"0.1.0",
+                  "engineVersion":"1.4.2",
+                  "pid":4321,
+                  "allowAppManage":false,
+                  "revision":7,
+                  "runtime":{
+                    "state":"connected",
+                    "runId":"run-1",
+                    "profileId":2,
+                    "profileName":"Main",
+                    "desiredMode":"tproxy",
+                    "actualMode":"tun",
+                    "actualFirewallV4":"iptables",
+                    "actualPorts":{"mixedPort":7890,"tproxyPort":7893}
+                  },
+                  "capabilities":{"tproxyV4":true,"tproxyV6":false,"firewallV4Backend":"iptables","tunSupported":true,"diagnostics":["nft missing"]},
+                  "settings":{"mode":"tproxy","systemProxyAutoSet":false,"mixedPort":7890,"tproxyPort":7893,"startOnBoot":true},
+                  "traffic":{"txRate":100,"rxRate":200,"txTotal":1000,"rxTotal":2000}
+                }
+                """.trimIndent(),
+            ),
+        )
+        val status = client.status()
+        assertEquals(7L, status.revision)
+        assertEquals(false, status.allowAppManage)
+        assertEquals("tun", status.runtime.actualMode)
+        assertEquals("iptables", status.capabilities.firewallV4Backend)
+        assertEquals(listOf("nft missing"), status.capabilities.diagnostics)
+        assertEquals("/ksu/status", server.takeRequest().path)
+    }
+
+    @Test
+    fun `runtime lifecycle endpoints and settings patch send expected verbs`() = runBlocking {
+        val statusJson = """{"revision":2,"runtime":{"state":"connected","desiredMode":"tproxy","actualMode":"tproxy"}}"""
+        server.enqueue(MockResponse().setBody(statusJson))
+        server.enqueue(MockResponse().setBody(statusJson))
+        server.enqueue(MockResponse().setBody(statusJson))
+        server.enqueue(MockResponse().setBody(statusJson))
+
+        client.startRuntime(profileId = 5)
+        val startReq = server.takeRequest()
+        assertEquals("POST", startReq.method)
+        assertEquals("/ksu/runtime/start", startReq.path)
+        assertTrue(startReq.body.readUtf8().contains("5"))
+
+        client.stopRuntime()
+        assertEquals("/ksu/runtime/stop", server.takeRequest().path)
+
+        client.restartRuntime()
+        assertEquals("/ksu/runtime/restart", server.takeRequest().path)
+
+        client.patchSettings(KsuSettingsPatch(expectedRevision = 2, mode = "system_proxy"))
+        val patchReq = server.takeRequest()
+        assertEquals("PATCH", patchReq.method)
+        assertEquals("/ksu/settings", patchReq.path)
+        assertTrue(patchReq.body.readUtf8().contains("system_proxy"))
+    }
+
+    @Test
+    fun `409 revision_conflict and 403 manage_disabled map to typed exceptions`() = runBlocking {
+        server.enqueue(
+            MockResponse().setResponseCode(409).setBody(
+                """{"error":"revision_conflict","message":"Revision mismatch","code":"rev_stale"}""",
+            ),
+        )
+        val conflict = runCatching {
+            client.patchSettings(KsuSettingsPatch(expectedRevision = 1, mode = "tun"))
+        }.exceptionOrNull()
+        assertTrue(conflict is KsuRevisionConflictException)
+        assertEquals(409, (conflict as KsuRevisionConflictException).code)
+        assertEquals("rev_stale", conflict.errorCode)
+
+        server.enqueue(
+            MockResponse().setResponseCode(403).setBody(
+                """{"error":"manage_disabled","message":"Read-only daemon","code":"ro"}""",
+            ),
+        )
+        val forbidden = runCatching { client.stopRuntime() }.exceptionOrNull()
+        assertTrue(forbidden is KsuManageDisabledException)
+        assertEquals(403, (forbidden as KsuManageDisabledException).code)
+    }
+
+    @Test
+    fun `profile CRUD, logbook, ledger, and diagnostics hit expected endpoints`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"profiles":[{"id":1,"name":"Home","selected":true}]}"""))
+        val list = client.listProfiles()
+        assertEquals(1, list.size)
+        assertEquals("Home", list.single().name)
+        assertEquals("/ksu/profiles", server.takeRequest().path)
+
+        server.enqueue(MockResponse().setBody("""{"id":2,"name":"Sub","url":"https://example.com"}"""))
+        val added = client.addSubscription("Sub", "https://example.com")
+        assertEquals(2L, added.id)
+        assertEquals("/ksu/profiles/subscription", server.takeRequest().path)
+
+        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+        assertTrue(client.deleteProfile(2).ok)
+        val delReq = server.takeRequest()
+        assertEquals("DELETE", delReq.method)
+        assertEquals("/ksu/profiles/2", delReq.path)
+
+        server.enqueue(MockResponse().setBody("""{"entries":[],"hasMore":false}"""))
+        client.readLogbook(before = 10, limit = 50, level = LogbookLevel.Warning, kind = "dns")
+        val logReq = server.takeRequest()
+        assertTrue(logReq.path!!.startsWith("/ksu/logbook?"))
+        assertTrue(logReq.path!!.contains("level=warning"))
+        assertTrue(logReq.path!!.contains("kind=dns"))
+
+        server.enqueue(MockResponse().setBody("""{"rows":[]}"""))
+        client.readTrafficLedger("2026-12-01", "2026-12-25", TrafficGroup.Host)
+        val ledgerReq = server.takeRequest()
+        assertTrue(ledgerReq.path!!.startsWith("/ksu/traffic/ledger?"))
+        assertTrue(ledgerReq.path!!.contains("by=host"))
+
+        server.enqueue(MockResponse().setBody("""{"events":[{"time":123,"process":"DAEMON","kind":"TUN_EXIT","code":1,"pid":99}]}"""))
+        val diag = client.readDiagnostics()
+        assertEquals(1, diag.events.size)
+        assertNotNull(diag.events.single().toModel())
+        assertEquals("/ksu/diagnostics", server.takeRequest().path)
+    }
+
+    @Test
+    fun `traffic websocket frames parse upload and download rates`() = runBlocking {
+        server.enqueue(
+            MockResponse().withWebSocketUpgrade(
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        webSocket.send("""{"up":12,"down":34,"upTotal":56,"downTotal":78}""")
+                        webSocket.close(1000, "done")
+                    }
+                },
+            ),
+        )
+        val stats = withTimeout(5_000) {
+            client.observeTrafficWebSocket().first()
+        }
+        assertEquals(12L, stats.txRate)
+        assertEquals(34L, stats.rxRate)
+        assertEquals(56L, stats.txTotal)
+        assertEquals(78L, stats.rxTotal)
+    }
+
+    @Test
+    fun `MeowzAndroidApi works against root-mounted Clash endpoints`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"rules":[{"type":"Match","proxy":"DIRECT"}]}"""))
+        val api = MeowzAndroidApi.create(baseClient = okHttp, baseUrl = server.url("/"))
+        val rules = api.rules()
+        assertEquals(1, rules.size)
+        assertEquals("DIRECT", rules.single().proxy)
+        assertEquals("/rules", server.takeRequest().path)
+    }
+}

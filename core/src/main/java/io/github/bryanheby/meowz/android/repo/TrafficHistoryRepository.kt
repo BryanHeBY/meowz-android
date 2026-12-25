@@ -7,14 +7,6 @@ import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-data class TrafficTotals(val tx: Long, val rx: Long) {
-    val total: Long get() = tx + rx
-
-    companion object {
-        val Zero = TrafficTotals(0, 0)
-    }
-}
-
 /** Daily upload/download history behind the Traffic screen's data usage cards. */
 class TrafficHistoryRepository {
 

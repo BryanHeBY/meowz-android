@@ -1,6 +1,6 @@
 package io.github.bryanheby.meowz.android.bg
 
-import io.github.bryanheby.meowz.android.bg.BaseService.State
+import io.github.bryanheby.meowz.android.vpn.ServiceState as State
 import io.github.bryanheby.meowz.android.bg.ReloadPolicy.Decision
 import io.github.bryanheby.meowz.android.database.ClashProfile
 import org.junit.Assert.assertEquals

@@ -28,10 +28,10 @@ class DnsSettingsStoreTest {
 
     @Test
     fun `never-saved preferences inherit and explicit legacy choices keep their modes`() {
-        assertEquals(DnsSettingsStore.Saved(), store.load())
+        assertEquals(SavedDnsPreference(), store.load())
         for ((value, mode) in listOf("builtin" to DnsMode.LEGACY_BUILTIN, "profile" to DnsMode.LEGACY_PROFILE)) {
             target.writeText(value)
-            assertEquals(DnsSettingsStore.Saved(DnsSettings(mode)), store.load())
+            assertEquals(SavedDnsPreference(DnsSettings(mode)), store.load())
             assertEquals(value, target.readText())
         }
     }
@@ -40,16 +40,16 @@ class DnsSettingsStoreTest {
     fun `corrupt preferences report an inherit recovery`() {
         for (value in listOf("", "junk", """{"version":2,"mode":"inherit"}""")) {
             target.writeText(value)
-            assertEquals(DnsSettingsStore.Saved(invalid = true), store.load())
+            assertEquals(SavedDnsPreference(invalid = true), store.load())
         }
         target.delete()
         assertTrue(target.mkdir())
-        assertEquals(DnsSettingsStore.Saved(invalid = true), store.load())
+        assertEquals(SavedDnsPreference(invalid = true), store.load())
     }
 
     @Test
     fun `successful save is visible to another reader and encodes standard JNI fields`() = runBlocking {
-        val preference = DnsPreference(store, commit = { wire, selectedId ->
+        val preference = DnsPreference(loadSaved = store::load, commit = { wire, selectedId ->
             store.commit(wire, selectedId, { first }, { yaml, _, _ ->
                 assertEquals(first.yaml, yaml)
                 null

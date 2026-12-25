@@ -9,27 +9,6 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import timber.log.Timber
 
-/** Which apps the tunnel applies to. */
-enum class PerAppMode(val key: String) {
-    /** Only the selected packages are routed through the tunnel. */
-    Proxy("proxy"),
-
-    /** Everything except the selected packages is routed. */
-    Bypass("bypass"),
-    ;
-
-    companion object {
-        /** Parses a stored mode key; null when it is not one of the known keys. */
-        fun from(key: String?): PerAppMode? =
-            entries.firstOrNull { it.key == key }
-    }
-}
-
-data class PerAppConfig(
-    val mode: PerAppMode = PerAppMode.Proxy,
-    val packages: Set<String> = emptySet(),
-)
-
 /**
  * Per-app proxy selection. `VpnService` reads the same config when building
  * the TUN interface — through [PerAppConfigStore]'s file, not SharedPreferences,

@@ -55,10 +55,6 @@ internal fun VpnAppCapture?.vote(group: HostedUidGroup?): HostedAppVote {
     }
 }
 
-enum class HostedAppCaptureIssue {
-    ConfirmedUninstalled, MissingOrInvisible, SelfSelection, UnverifiedUid, SharedPolicyConflict,
-}
-
 internal data class HostedInventoryCapture(
     val proxy: VpnAppCapture?,
     val rustTier: VpnAppCapture?,

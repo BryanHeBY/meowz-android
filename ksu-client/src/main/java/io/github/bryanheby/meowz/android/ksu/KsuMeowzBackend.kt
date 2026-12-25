@@ -1,0 +1,712 @@
+package io.github.bryanheby.meowz.android.ksu
+
+import android.app.Activity
+import android.app.Application
+import android.content.Context
+import io.github.bryanheby.meowz.android.aidl.HostedVpnModeState
+import io.github.bryanheby.meowz.android.aidl.SessionStats
+import io.github.bryanheby.meowz.android.aidl.TrafficStats
+import io.github.bryanheby.meowz.android.api.MeowzAndroidApi
+import io.github.bryanheby.meowz.android.api.RouteMode
+import io.github.bryanheby.meowz.android.bg.HostedAppCaptureIssue
+import io.github.bryanheby.meowz.android.contract.KsuConnectionStatus
+import io.github.bryanheby.meowz.android.contract.KsuDaemonControl
+import io.github.bryanheby.meowz.android.contract.KsuDaemonSnapshot
+import io.github.bryanheby.meowz.android.contract.KsuProxyMode
+import io.github.bryanheby.meowz.android.contract.MeowzBackend
+import io.github.bryanheby.meowz.android.contract.MeowzConfigValidator
+import io.github.bryanheby.meowz.android.contract.MeowzFaultDiagnosticsStore
+import io.github.bryanheby.meowz.android.contract.MeowzIpGeoStore
+import io.github.bryanheby.meowz.android.contract.MeowzLogbookStore
+import io.github.bryanheby.meowz.android.contract.MeowzOverrideStore
+import io.github.bryanheby.meowz.android.contract.MeowzPerAppStore
+import io.github.bryanheby.meowz.android.contract.MeowzProfileStore
+import io.github.bryanheby.meowz.android.contract.MeowzReloadEvents
+import io.github.bryanheby.meowz.android.contract.MeowzRouteModeStore
+import io.github.bryanheby.meowz.android.contract.MeowzRuntimeController
+import io.github.bryanheby.meowz.android.contract.MeowzTrafficHistoryStore
+import io.github.bryanheby.meowz.android.contract.MeowzTrafficLedgerStore
+import io.github.bryanheby.meowz.android.contract.MeowzTunAddressStore
+import io.github.bryanheby.meowz.android.contract.ProfileRecord
+import io.github.bryanheby.meowz.android.contract.StartOnBootController
+import io.github.bryanheby.meowz.android.diagnostics.FaultEvent
+import io.github.bryanheby.meowz.android.diagnostics.FaultKind
+import io.github.bryanheby.meowz.android.logbook.LogbookLevel
+import io.github.bryanheby.meowz.android.logbook.LogbookPage
+import io.github.bryanheby.meowz.android.net.IpGeo
+import io.github.bryanheby.meowz.android.net.ProxyProbeTransport
+import io.github.bryanheby.meowz.android.preference.ConfigurationOverride
+import io.github.bryanheby.meowz.android.preference.DnsIssue
+import io.github.bryanheby.meowz.android.preference.DnsPreference
+import io.github.bryanheby.meowz.android.preference.DnsSettings
+import io.github.bryanheby.meowz.android.preference.DnsWireOverride
+import io.github.bryanheby.meowz.android.preference.ExitIpPreference
+import io.github.bryanheby.meowz.android.preference.OverrideSection
+import io.github.bryanheby.meowz.android.preference.ProfileOverrideValues
+import io.github.bryanheby.meowz.android.preference.SavedDnsPreference
+import io.github.bryanheby.meowz.android.preference.ThemeModePreference
+import io.github.bryanheby.meowz.android.preference.TunAddressPlan
+import io.github.bryanheby.meowz.android.repo.PerAppConfig
+import io.github.bryanheby.meowz.android.repo.PerAppMode
+import io.github.bryanheby.meowz.android.repo.SubscriptionRefresh
+import io.github.bryanheby.meowz.android.repo.TrafficTotals
+import io.github.bryanheby.meowz.android.traffic.TrafficGroup
+import io.github.bryanheby.meowz.android.traffic.TrafficReport
+import io.github.bryanheby.meowz.android.vpn.ControllerSession
+import io.github.bryanheby.meowz.android.vpn.ServiceState
+import io.github.bryanheby.meowz.android.vpn.VpnLifecycle
+import java.io.IOException
+import java.time.LocalDate
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
+import timber.log.Timber
+
+/**
+ * Unprivileged KernelSU backend talking to `ksu-daemon` over a single
+ * peer-authenticated Unix domain socket. All durable business state lives in
+ * `/data/local/meowz/`; every mutation updates flows strictly from daemon readback.
+ */
+class KsuMeowzBackend(
+    private val scope: CoroutineScope,
+    initialSocketPath: String,
+    private val readTheme: () -> io.github.bryanheby.meowz.android.preference.ThemeMode,
+    private val writeTheme: (io.github.bryanheby.meowz.android.preference.ThemeMode) -> Unit,
+    private val readExitIp: () -> Boolean,
+    private val writeExitIp: (Boolean) -> Unit,
+    private val saveSocketPath: (String) -> Unit,
+    private val clearSocketPath: () -> Unit,
+    private val baseUrl: HttpUrl = KsuDaemonClient.DEFAULT_BASE_URL,
+    private val clientFactory: (String) -> OkHttpClient = ::createKsuOkHttpClient,
+    private val onAppStart: () -> Unit = {},
+) : MeowzBackend, MeowzRuntimeController, KsuDaemonControl {
+
+    constructor(context: Context, scope: CoroutineScope) : this(
+        scope = scope,
+        initialSocketPath = KsuLocalPrefs(context).socketPath,
+        readTheme = { KsuLocalPrefs(context).themeMode },
+        writeTheme = { KsuLocalPrefs(context).themeMode = it },
+        readExitIp = { KsuLocalPrefs(context).showExitIp },
+        writeExitIp = { KsuLocalPrefs(context).showExitIp = it },
+        saveSocketPath = { KsuLocalPrefs(context).socketPath = it },
+        clearSocketPath = { KsuLocalPrefs(context).resetSocketPath() },
+    )
+
+    override val isKsu: Boolean = true
+    override val supportsVpnNotifications: Boolean = false
+    override val runtime: MeowzRuntimeController = this
+    override val ksuControl: KsuDaemonControl = this
+
+    @Volatile private var currentSocketPath: String = initialSocketPath
+    @Volatile private var cachedClient: Pair<String, OkHttpClient>? = null
+    private val clientLock = Any()
+    private val bindingCounter = AtomicLong(1L)
+    private val refreshMutex = Mutex()
+
+    @Volatile private var bound = false
+    private var trafficJob: Job? = null
+
+    private val client = KsuDaemonClient(
+        baseUrl = baseUrl,
+        clientProvider = ::currentOkHttpClient,
+    )
+
+    private fun currentOkHttpClient(): OkHttpClient = synchronized(clientLock) {
+        val path = currentSocketPath
+        val existing = cachedClient
+        if (existing != null && existing.first == path) return existing.second
+        val created = clientFactory(path)
+        cachedClient = path to created
+        created
+    }
+
+    private val apiFactory = MeowzAndroidApi.SessionFactory(
+        unixClientForPath = { path ->
+            synchronized(clientLock) {
+                val existing = cachedClient
+                if (existing != null && existing.first == path) existing.second
+                else clientFactory(path).also {
+                    if (path == currentSocketPath) cachedClient = path to it
+                }
+            }
+        },
+    )
+
+    // -------------------------------------------------------------------------
+    // Flows (strict daemon readback; no optimistic fake state)
+    // -------------------------------------------------------------------------
+
+    private val _snapshot = MutableStateFlow(KsuDaemonSnapshot(socketPath = initialSocketPath))
+    override val snapshot: StateFlow<KsuDaemonSnapshot> = _snapshot.asStateFlow()
+
+    private val _lifecycle = MutableStateFlow(VpnLifecycle(unixSocketPath = initialSocketPath))
+    override val lifecycle: StateFlow<VpnLifecycle> = _lifecycle.asStateFlow()
+
+    private val _state = MutableStateFlow(ServiceState.Idle)
+    override val state: StateFlow<ServiceState> = _state.asStateFlow()
+
+    private val _traffic = MutableStateFlow(TrafficStats())
+    override val traffic: StateFlow<TrafficStats> = _traffic.asStateFlow()
+
+    private val _profileName = MutableStateFlow("")
+    override val profileName: StateFlow<String> = _profileName.asStateFlow()
+
+    private val _serviceIssue = MutableStateFlow<String?>(null)
+    override val serviceIssue: StateFlow<String?> = _serviceIssue.asStateFlow()
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    override val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    private val _dnsIssues = MutableSharedFlow<DnsIssue>(extraBufferCapacity = 4)
+    override val dnsIssues: SharedFlow<DnsIssue> = _dnsIssues.asSharedFlow()
+
+    private val _hostedMode = MutableStateFlow<HostedVpnModeState?>(null)
+    override val hostedMode: StateFlow<HostedVpnModeState?> = _hostedMode.asStateFlow()
+
+    private val _proxyForwarding = MutableStateFlow(true)
+    override val proxyForwarding: StateFlow<Boolean> = _proxyForwarding.asStateFlow()
+
+    private val _overlayForwarding = MutableStateFlow(false)
+    override val overlayForwarding: StateFlow<Boolean> = _overlayForwarding.asStateFlow()
+
+    private val _startOnBootEnabled = MutableStateFlow(false)
+    private val _profilesFlow = MutableStateFlow<List<ProfileRecord>>(emptyList())
+    private val _reloads = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val _rejected = MutableSharedFlow<String>(extraBufferCapacity = 1)
+
+    @Volatile private var lastStatus: KsuStatusResponse? = null
+
+    override val themeMode: ThemeModePreference by lazy {
+        ThemeModePreference(read = readTheme, write = writeTheme)
+    }
+
+    override val showExitIp: ExitIpPreference by lazy {
+        ExitIpPreference(scope = scope, read = readExitIp, write = writeExitIp)
+    }
+
+    override val apiForSession: (ControllerSession) -> MeowzAndroidApi = apiFactory::forSession
+
+    override val probeTransport: ProxyProbeTransport = object : ProxyProbeTransport {
+        override fun probe(id: Long, proxy: String, kind: String, arg: String): String =
+            client.runProbeBlocking(id, proxy, kind, arg)
+
+        override fun cancel(id: Long) = client.cancelProbeBlocking(id)
+    }
+
+    // -------------------------------------------------------------------------
+    // Lifecycle & daemon readback
+    // -------------------------------------------------------------------------
+
+    override fun bind(context: Context) {
+        bound = true
+        refresh()
+    }
+
+    override fun unbind(context: Context) {
+        bound = false
+        stopTrafficStream()
+    }
+
+    override fun refresh() {
+        scope.launch {
+            refreshStatusInternal()
+            runCatching { refreshProfilesInternal() }
+        }
+    }
+
+    private suspend fun refreshStatusInternal(): Result<KsuDaemonSnapshot> = refreshMutex.withLock {
+        try {
+            val status = client.status()
+            Result.success(applyStatusReadback(status))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val status = classifyKsuFailure(e, currentSocketPath)
+            _snapshot.value = _snapshot.value.copy(
+                connectionStatus = status,
+                socketPath = currentSocketPath,
+            )
+            _lifecycle.value = VpnLifecycle(
+                state = ServiceState.Idle,
+                binding = bindingCounter.get(),
+                unixSocketPath = currentSocketPath,
+            )
+            _state.value = ServiceState.Idle
+            stopTrafficStream()
+            Result.failure(e)
+        }
+    }
+
+    private fun applyStatusReadback(status: KsuStatusResponse): KsuDaemonSnapshot {
+        lastStatus = status
+        val snap = status.toDaemonSnapshot(currentSocketPath)
+        val nextLifecycle = status.toVpnLifecycle(bindingCounter.get(), currentSocketPath)
+        _snapshot.value = snap
+        _lifecycle.value = nextLifecycle
+        _state.value = nextLifecycle.state
+        if (nextLifecycle.profileName.isNotEmpty()) _profileName.value = nextLifecycle.profileName
+        _traffic.value = status.traffic.toModel()
+        _startOnBootEnabled.value = status.settings.startOnBoot
+        _serviceIssue.value = status.runtime.lastError
+        if (bound && nextLifecycle.state == ServiceState.Connected) {
+            ensureTrafficStream()
+        } else {
+            stopTrafficStream()
+        }
+        return snap
+    }
+
+    private fun ensureTrafficStream() {
+        if (trafficJob?.isActive == true) return
+        trafficJob = scope.launch(Dispatchers.IO) {
+            while (bound && _state.value == ServiceState.Connected) {
+                try {
+                    client.observeTrafficWebSocket().collect { sample ->
+                        _traffic.value = sample
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.d(e, "KSU traffic WS disconnected")
+                }
+                if (bound && _state.value == ServiceState.Connected) delay(1_500L)
+            }
+        }
+    }
+
+    private fun stopTrafficStream() {
+        trafficJob?.cancel()
+        trafficJob = null
+    }
+
+    override suspend fun connect(context: Context): String? = try {
+        val status = client.startRuntime()
+        applyStatusReadback(status)
+        status.runtime.lastError
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        refreshStatusInternal()
+        e.message ?: e::class.java.simpleName
+    }
+
+    override suspend fun disconnect(context: Context): String? = try {
+        val status = client.stopRuntime()
+        applyStatusReadback(status)
+        status.runtime.lastError
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        refreshStatusInternal()
+        e.message ?: e::class.java.simpleName
+    }
+
+    override suspend fun setProxyForwarding(enabled: Boolean): Int = 0
+
+    override suspend fun sessionStats(): SessionStats? =
+        runCatching { client.status().also(::applyStatusReadback).sessionStats?.toModel() }.getOrNull()
+
+    override suspend fun applyDnsSettings(settings: String, selectedId: Long): String? = try {
+        client.applyDns(settings, selectedId)
+    } catch (e: KsuHttpException) {
+        Timber.w(e, "KSU applyDns rejected")
+        DnsIssue.SAVE_FAILED.name
+    } catch (e: IOException) {
+        Timber.w(e, "KSU applyDns failed")
+        DnsIssue.SERVICE_UNAVAILABLE.name
+    }
+
+    override suspend fun dnsStatus(): String? = runCatching { client.dnsStatus() }.getOrNull()
+
+    // -------------------------------------------------------------------------
+    // KsuDaemonControl (optimistic locking with single 409 retry)
+    // -------------------------------------------------------------------------
+
+    override suspend fun testConnection(): Result<KsuDaemonSnapshot> {
+        _snapshot.value = _snapshot.value.copy(
+            connectionStatus = KsuConnectionStatus.Connecting,
+            socketPath = currentSocketPath,
+        )
+        return try {
+            client.ping()
+            refreshStatusInternal()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val status = classifyKsuFailure(e, currentSocketPath)
+            _snapshot.value = _snapshot.value.copy(
+                connectionStatus = status,
+                socketPath = currentSocketPath,
+            )
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun updateSocketPath(path: String) {
+        val normalized = path.trim().ifEmpty { KsuDaemonSnapshot.DEFAULT_KSU_SOCKET_PATH }
+        synchronized(clientLock) {
+            if (normalized == currentSocketPath) return
+            currentSocketPath = normalized
+            cachedClient = null
+            bindingCounter.incrementAndGet()
+        }
+        saveSocketPath(normalized)
+        stopTrafficStream()
+        _snapshot.value = KsuDaemonSnapshot(
+            connectionStatus = KsuConnectionStatus.Unknown,
+            socketPath = normalized,
+        )
+        _lifecycle.value = VpnLifecycle(
+            state = ServiceState.Idle,
+            binding = bindingCounter.get(),
+            unixSocketPath = normalized,
+        )
+        _state.value = ServiceState.Idle
+        refreshStatusInternal()
+        runCatching { refreshProfilesInternal() }
+    }
+
+    override suspend fun resetSocketPath() {
+        clearSocketPath()
+        updateSocketPath(KsuDaemonSnapshot.DEFAULT_KSU_SOCKET_PATH)
+    }
+
+    override suspend fun setProxyMode(mode: KsuProxyMode): Result<KsuDaemonSnapshot> =
+        patchWithRetry { rev -> KsuSettingsPatch(expectedRevision = rev, mode = mode.wire) }
+
+    override suspend fun setSystemProxyAutoSet(enabled: Boolean): Result<KsuDaemonSnapshot> =
+        patchWithRetry { rev -> KsuSettingsPatch(expectedRevision = rev, systemProxyAutoSet = enabled) }
+
+    override suspend fun setPorts(mixedPort: Int, tproxyPort: Int): Result<KsuDaemonSnapshot> =
+        patchWithRetry { rev ->
+            KsuSettingsPatch(expectedRevision = rev, mixedPort = mixedPort, tproxyPort = tproxyPort)
+        }
+
+    override suspend fun setAllowLan(enabled: Boolean): Result<KsuDaemonSnapshot> =
+        patchWithRetry { rev -> KsuSettingsPatch(expectedRevision = rev, allowLan = enabled) }
+
+    override suspend fun restartDaemonRuntime(): Result<KsuDaemonSnapshot> = try {
+        Result.success(applyStatusReadback(client.restartRuntime()))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    private suspend fun patchWithRetry(build: (Long) -> KsuSettingsPatch): Result<KsuDaemonSnapshot> = try {
+        val initialRev = lastStatus?.revision ?: client.status().also(::applyStatusReadback).revision
+        val updated = try {
+            client.patchSettings(build(initialRev))
+        } catch (_: KsuRevisionConflictException) {
+            val latestRev = client.status().also(::applyStatusReadback).revision
+            client.patchSettings(build(latestRev))
+        }
+        Result.success(applyStatusReadback(updated))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        refreshStatusInternal()
+        Result.failure(e)
+    }
+
+    // -------------------------------------------------------------------------
+    // Stores delegating 1:1 to daemon SSOT
+    // -------------------------------------------------------------------------
+
+    private suspend fun refreshProfilesInternal(): List<ProfileRecord> {
+        val rows = client.listProfiles().map(KsuProfileDto::toRecord)
+        _profilesFlow.value = rows
+        return rows
+    }
+
+    override val profiles: MeowzProfileStore = object : MeowzProfileStore {
+        override fun observeAll(): Flow<List<ProfileRecord>> = _profilesFlow.asStateFlow()
+
+        override fun observeSelected(): Flow<ProfileRecord?> =
+            _profilesFlow.map { rows -> rows.firstOrNull { it.selected } }
+
+        override suspend fun getAll(): List<ProfileRecord> =
+            runCatching { refreshProfilesInternal() }.getOrElse { _profilesFlow.value }
+
+        override suspend fun getById(id: Long): ProfileRecord? =
+            client.getProfile(id)?.toRecord()
+
+        override suspend fun getSelected(): ProfileRecord? =
+            getAll().firstOrNull { it.selected }
+
+        override suspend fun select(id: Long) {
+            val status = client.selectProfile(id)
+            applyStatusReadback(status)
+            refreshProfilesInternal()
+            if (status.runtime.state.equals("connected", ignoreCase = true)) {
+                _reloads.tryEmit(Unit)
+            }
+        }
+
+        override suspend fun add(name: String, url: String): ProfileRecord {
+            val added = client.addSubscription(name, url).toRecord()
+            refreshProfilesInternal()
+            return added
+        }
+
+        override suspend fun addLocal(name: String, yamlContent: String): ProfileRecord {
+            val added = client.addLocal(name, yamlContent).toRecord()
+            refreshProfilesInternal()
+            return added
+        }
+
+        override suspend fun duplicate(id: Long, name: String): ProfileRecord? {
+            val copy = client.duplicateProfile(id, name)?.toRecord() ?: return null
+            refreshProfilesInternal()
+            return copy
+        }
+
+        override suspend fun update(id: Long, name: String, url: String) {
+            client.updateProfile(id, name, url)
+            refreshProfilesInternal()
+        }
+
+        override suspend fun setAutoUpdate(id: Long, enabled: Boolean, intervalHours: Int) {
+            client.setAutoUpdate(id, enabled, intervalHours)
+            refreshProfilesInternal()
+        }
+
+        override suspend fun delete(id: Long) {
+            client.deleteProfile(id)
+            refreshProfilesInternal()
+        }
+
+        override suspend fun refresh(id: Long, onlyIfUnedited: Boolean): SubscriptionRefresh {
+            val result = client.refreshProfile(id, onlyIfUnedited).toRefresh()
+            refreshProfilesInternal()
+            return result
+        }
+
+        override suspend fun updateYaml(id: Long, yaml: String) {
+            client.updateYaml(id, yaml)
+            refreshProfilesInternal()
+        }
+
+        override suspend fun revertYaml(id: Long): String {
+            val reverted = client.revertYaml(id)
+            refreshProfilesInternal()
+            return reverted.yamlContent
+        }
+
+        override suspend fun saveSelectedProxy(id: Long, proxyName: String, isCurrent: () -> Boolean) {
+            if (isCurrent()) {
+                client.saveSelectedProxy(id, proxyName)
+            }
+        }
+    }
+
+    override val configValidator: MeowzConfigValidator = object : MeowzConfigValidator {
+        override suspend fun validate(
+            yaml: String,
+            dns: DnsSettings,
+            wireOverride: DnsWireOverride,
+        ): String? = client.validateConfig(yaml, dns.encode(), wireOverride.wire())
+
+        override suspend fun validateStructure(yaml: String): String? =
+            client.validateProfileStructure(yaml)
+
+        override suspend fun previewProfileOverrides(yaml: String): ProfileOverrideValues? =
+            runCatching { client.previewProfileOverrides(yaml)?.let(ProfileOverrideValues::parseJson) }.getOrNull()
+
+        override suspend fun checkFallbackGeoIp(): Boolean =
+            runCatching { client.isFallbackGeoIpAvailable() }.getOrDefault(false)
+    }
+
+    override val perApp: MeowzPerAppStore = object : MeowzPerAppStore {
+        override suspend fun load(): PerAppConfig =
+            (lastStatus ?: client.status().also(::applyStatusReadback)).settings.perApp.toModel()
+
+        override suspend fun save(config: PerAppConfig) {
+            patchWithRetry { rev ->
+                KsuSettingsPatch(expectedRevision = rev, perApp = KsuPerAppDto.from(config))
+            }.getOrThrow()
+        }
+
+        override suspend fun inspectApplicationRules(
+            mode: String,
+            packages: Set<String>,
+        ): Map<String, HostedAppCaptureIssue> = emptyMap()
+    }
+
+    override val overrides: MeowzOverrideStore = object : MeowzOverrideStore {
+        override suspend fun load(profileId: Long?): ConfigurationOverride =
+            client.loadOverride(profileId)
+
+        override suspend fun saveSection(
+            profileId: Long?,
+            section: OverrideSection,
+            expected: ConfigurationOverride,
+            candidate: ConfigurationOverride,
+        ): ConfigurationOverride = client.saveOverrideSection(profileId, section, expected, candidate)
+    }
+
+    override val routeModes: MeowzRouteModeStore = object : MeowzRouteModeStore {
+        override suspend fun load(): RouteMode? =
+            runCatching { client.status().also(::applyStatusReadback).settings.routeMode?.let(RouteMode::fromWire) }
+                .getOrNull()
+
+        override suspend fun save(mode: RouteMode) {
+            patchWithRetry { rev -> KsuSettingsPatch(expectedRevision = rev, routeMode = mode.wire) }.getOrThrow()
+        }
+
+        override suspend fun clear() {
+            patchWithRetry { rev -> KsuSettingsPatch(expectedRevision = rev, clearRouteMode = true) }.getOrThrow()
+        }
+    }
+
+    override val reloadEvents: MeowzReloadEvents = object : MeowzReloadEvents {
+        override val reloads: SharedFlow<Unit> = _reloads.asSharedFlow()
+        override val rejected: SharedFlow<String> = _rejected.asSharedFlow()
+    }
+
+    override val trafficHistory: MeowzTrafficHistoryStore = object : MeowzTrafficHistoryStore {
+        override suspend fun today(): TrafficTotals =
+            runCatching { client.readDailyTraffic().today.toModel() }.getOrDefault(TrafficTotals.Zero)
+
+        override suspend fun thisMonth(): TrafficTotals =
+            runCatching { client.readDailyTraffic().thisMonth.toModel() }.getOrDefault(TrafficTotals.Zero)
+
+        override suspend fun prune(keepDays: Long) = Unit
+    }
+
+    override val logbook: MeowzLogbookStore = object : MeowzLogbookStore {
+        override suspend fun read(
+            before: Long,
+            since: Long,
+            limit: Int,
+            level: LogbookLevel?,
+            kind: String?,
+        ): LogbookPage = client.readLogbook(before, since, limit, level, kind)
+    }
+
+    override val trafficLedger: MeowzTrafficLedgerStore = object : MeowzTrafficLedgerStore {
+        override suspend fun read(
+            from: Long,
+            to: Long,
+            by: TrafficGroup,
+            host: String?,
+            app: String?,
+            policy: String?,
+            network: String?,
+        ): TrafficReport = client.readTrafficLedger(
+            from = LocalDate.ofEpochDay(from).toString(),
+            to = LocalDate.ofEpochDay(to).toString(),
+            by = by,
+            host = host,
+            app = app,
+            policy = policy,
+            network = network,
+        )
+
+        override suspend fun clear(): Boolean =
+            runCatching { client.clearTrafficLedger() }.getOrDefault(false)
+    }
+
+    override val ipGeo: MeowzIpGeoStore = object : MeowzIpGeoStore {
+        override suspend fun lookup(ip: String): IpGeo =
+            runCatching { client.lookupIpGeo(ip) }.getOrDefault(IpGeo())
+    }
+
+    override val faultDiagnostics: MeowzFaultDiagnosticsStore = object : MeowzFaultDiagnosticsStore {
+        override fun recordUiFault(kind: FaultKind, code: Int) = Unit
+
+        override suspend fun read(): List<FaultEvent> =
+            client.readDiagnostics().events.mapNotNull(KsuFaultEventDto::toModel)
+
+        override suspend fun clear() {
+            client.clearDiagnostics()
+        }
+    }
+
+    override val tunAddress: MeowzTunAddressStore = object : MeowzTunAddressStore {
+        override suspend fun isSupported(): Boolean =
+            lastStatus?.capabilities?.tunSupported
+                ?: runCatching { client.status().also(::applyStatusReadback).capabilities.tunSupported }
+                    .getOrDefault(false)
+
+        override suspend fun load(): TunAddressPlan {
+            val dto = (lastStatus ?: runCatching { client.status().also(::applyStatusReadback) }.getOrNull())
+                ?.settings?.tunAddressPlan
+            return dto?.let { TunAddressPlan.parse(it.ipv4Subnet, it.ipv6Subnet) } ?: TunAddressPlan.DEFAULT
+        }
+
+        override suspend fun save(plan: TunAddressPlan) {
+            patchWithRetry { rev ->
+                KsuSettingsPatch(
+                    expectedRevision = rev,
+                    tunAddressPlan = KsuTunPlanDto(plan.ipv4Subnet, plan.ipv6Subnet),
+                )
+            }.getOrThrow()
+        }
+    }
+
+    override val startOnBoot: StartOnBootController = object : StartOnBootController {
+        override val enabled: StateFlow<Boolean> = _startOnBootEnabled.asStateFlow()
+
+        override suspend fun set(enabled: Boolean) {
+            patchWithRetry { rev -> KsuSettingsPatch(expectedRevision = rev, startOnBoot = enabled) }.getOrThrow()
+        }
+    }
+
+    override val dnsPreference: DnsPreference by lazy {
+        DnsPreference(
+            loadSaved = {
+                val resp = client.loadDns()
+                if (resp.invalid) {
+                    SavedDnsPreference(invalid = true)
+                } else if (resp.settingsJson.isBlank()) {
+                    SavedDnsPreference()
+                } else {
+                    runCatching { SavedDnsPreference(DnsSettings.decode(resp.settingsJson)) }
+                        .getOrElse { SavedDnsPreference(invalid = true) }
+                }
+            },
+            commit = ::applyDnsSettings,
+            readStatus = ::dnsStatus,
+        )
+    }
+
+    override suspend fun readEngineVersion(): String =
+        runCatching { client.ping().engineVersion }.getOrDefault(_snapshot.value.engineVersion)
+
+    override fun isRoutedViaTunnel(context: Context): Boolean {
+        val status = lastStatus ?: return false
+        if (status.runtime.toServiceState() != ServiceState.Connected) return false
+        val actual = status.runtime.actualMode?.let(KsuProxyMode::fromWire) ?: return false
+        if (actual == KsuProxyMode.SYSTEM_PROXY) return false
+        val perApp = status.settings.perApp.toModel()
+        if (perApp.packages.isEmpty()) return true
+        val pkg = context.packageName
+        return when (perApp.mode) {
+            PerAppMode.Proxy -> pkg in perApp.packages
+            PerAppMode.Bypass -> pkg !in perApp.packages
+        }
+    }
+
+    override fun onAppCreate(application: Application) {
+        onAppStart()
+    }
+
+    override fun onMainActivityCreate(activity: Activity) = Unit
+}

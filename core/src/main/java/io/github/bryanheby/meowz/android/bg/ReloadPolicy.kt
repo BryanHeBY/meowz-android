@@ -1,6 +1,7 @@
 package io.github.bryanheby.meowz.android.bg
 
 import io.github.bryanheby.meowz.android.database.ClashProfile
+import io.github.bryanheby.meowz.android.vpn.ServiceState
 
 /**
  * The part of the selected profile a running engine was started from.
@@ -43,16 +44,16 @@ object ReloadPolicy {
      * the answer depends on it.
      */
     fun onRequest(
-        state: BaseService.State,
+        state: ServiceState,
         running: ActiveConfig?,
         selected: () -> ActiveConfig?,
     ): Decision = when (state) {
-        BaseService.State.Connected ->
+        ServiceState.Connected ->
             if (needsReload(running, selected())) Decision.Restart else Decision.Ignore
         // The start in flight may have read the profile before the write
         // landed. Cancelling it half-way buys nothing; check again once it
         // has settled.
-        BaseService.State.Connecting -> Decision.Defer
+        ServiceState.Connecting -> Decision.Defer
         // Stopping: a user disconnect wins, and a reload's own restart reads
         // the profile afresh when it starts again. Idle / Stopped: nothing is
         // running, and a reload must never start the VPN.
