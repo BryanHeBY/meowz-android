@@ -5,16 +5,24 @@ import io.github.bryanheby.meowz.android.contract.KsuProxyMode
 import io.github.bryanheby.meowz.android.preference.ThemeMode
 import io.github.bryanheby.meowz.android.repo.PerAppConfig
 import io.github.bryanheby.meowz.android.repo.PerAppMode
+import io.github.bryanheby.meowz.android.vpn.ServiceState
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -227,5 +235,357 @@ class KsuMeowzBackendTest {
         assertEquals(2L, backend.snapshot.value.revision)
         assertEquals(KsuProxyMode.SYSTEM_PROXY, backend.snapshot.value.desiredMode)
         assertNull(backend.snapshot.value.actualMode)
+    }
+
+    private fun newFastBackend(
+        dispatcher: Dispatcher,
+        clientBuilder: () -> OkHttpClient = { okHttp },
+        testScope: CoroutineScope = scope,
+    ): Pair<MockWebServer, KsuMeowzBackend> {
+        val srv = MockWebServer()
+        srv.dispatcher = dispatcher
+        srv.start()
+        val inst = KsuMeowzBackend(
+            scope = testScope,
+            initialSocketPath = "/dev/meowz/fast.sock",
+            readTheme = { ThemeMode.SYSTEM },
+            writeTheme = {},
+            readExitIp = { false },
+            writeExitIp = {},
+            saveSocketPath = {},
+            clearSocketPath = {},
+            baseUrl = srv.url("/"),
+            clientFactory = { clientBuilder() },
+            transitionPollIntervalMs = 25L,
+            initialPollDelayMs = 10L,
+        )
+        return srv to inst
+    }
+
+    private suspend fun awaitState(inst: KsuMeowzBackend, target: ServiceState, timeoutMs: Long = 3_000L) {
+        withTimeout(timeoutMs) {
+            inst.state.first { it == target }
+        }
+    }
+
+    @Test
+    fun `connect polls Connecting state during startRuntime and turns Connected immediately on completion`() = runBlocking {
+        val releaseStart = CountDownLatch(1)
+        val startEntered = CountDownLatch(1)
+        val statusPolls = AtomicInteger(0)
+        val (srv, inst) = newFastBackend(
+            object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                    "/ksu/runtime/start" -> {
+                        startEntered.countDown()
+                        releaseStart.await(5, TimeUnit.SECONDS)
+                        MockResponse().setBody(
+                            """{"revision":1,"runtime":{"state":"connected","runId":"run-1","desiredMode":"tproxy","actualMode":"tproxy"}}""",
+                        )
+                    }
+                    "/ksu/status" -> {
+                        statusPolls.incrementAndGet()
+                        MockResponse().setBody(
+                            """{"revision":1,"runtime":{"state":"connecting","runId":"run-1","desiredMode":"tproxy"}}""",
+                        )
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            },
+        )
+        try {
+            val connectJob = async(Dispatchers.IO) { inst.connect(dummyContext()) }
+            assertTrue(startEntered.await(5, TimeUnit.SECONDS))
+            awaitState(inst, ServiceState.Connecting)
+            assertTrue(statusPolls.get() >= 1)
+            releaseStart.countDown()
+            assertNull(connectJob.await())
+            assertEquals(ServiceState.Connected, inst.state.value)
+        } finally {
+            srv.shutdown()
+        }
+    }
+
+    @Test
+    fun `connect continues independently when caller coroutine is cancelled mid-start`() = runBlocking {
+        val releaseStart = CountDownLatch(1)
+        val startEntered = CountDownLatch(1)
+        val (srv, inst) = newFastBackend(
+            object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                    "/ksu/runtime/start" -> {
+                        startEntered.countDown()
+                        releaseStart.await(5, TimeUnit.SECONDS)
+                        MockResponse().setBody(
+                            """{"revision":1,"runtime":{"state":"connected","runId":"run-detached","desiredMode":"tproxy","actualMode":"tproxy"}}""",
+                        )
+                    }
+                    "/ksu/status" -> MockResponse().setBody(
+                        """{"revision":1,"runtime":{"state":"connecting","runId":"run-detached","desiredMode":"tproxy"}}""",
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            },
+        )
+        try {
+            val callerJob = launch(Dispatchers.IO) { inst.connect(dummyContext()) }
+            assertTrue(startEntered.await(5, TimeUnit.SECONDS))
+            awaitState(inst, ServiceState.Connecting)
+            callerJob.cancel()
+            callerJob.join()
+            releaseStart.countDown()
+            awaitState(inst, ServiceState.Connected)
+            assertEquals("run-detached", inst.lifecycle.value.runId)
+        } finally {
+            srv.shutdown()
+        }
+    }
+
+    @Test
+    fun `connect timeout keeps polling actual daemon status without fabricating disconnected or connected`() = runBlocking {
+        val statusPolls = AtomicInteger(0)
+        val observedStates = java.util.Collections.synchronizedList(mutableListOf<ServiceState>())
+        val timeoutClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                if (chain.request().url.encodedPath == "/ksu/runtime/start") {
+                    throw java.net.SocketTimeoutException("simulated start timeout")
+                }
+                chain.proceed(chain.request())
+            }
+            .build()
+        val (srv, inst) = newFastBackend(
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                    "/ksu/status" -> {
+                        val n = statusPolls.incrementAndGet()
+                        val st = if (n <= 2) "connecting" else "connected"
+                        MockResponse().setBody(
+                            """{"revision":1,"runtime":{"state":"$st","runId":"run-slow","desiredMode":"tproxy"}}""",
+                        )
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            },
+            clientBuilder = { timeoutClient },
+        )
+        val collector = launch(Dispatchers.Unconfined) {
+            inst.state.collect { observedStates.add(it) }
+        }
+        try {
+            val err = inst.connect(dummyContext())
+            assertNull(err)
+            awaitState(inst, ServiceState.Connected)
+            assertTrue("expected Connecting observed before Connected: $observedStates", ServiceState.Connecting in observedStates)
+            assertTrue("must not fabricate Stopped during timeout: $observedStates", ServiceState.Stopped !in observedStates)
+        } finally {
+            collector.cancel()
+            srv.shutdown()
+            timeoutClient.dispatcher.executorService.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `connect failure rolls back to Stopped and surfaces daemon lastError`() = runBlocking {
+        val (srv, inst) = newFastBackend(
+            object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                    "/ksu/runtime/start" -> MockResponse().setResponseCode(500).setBody(
+                        """{"error":"start_failed","message":"port 7890 busy"}""",
+                    )
+                    "/ksu/status" -> MockResponse().setBody(
+                        """{"revision":1,"runtime":{"state":"stopped","lastError":"port 7890 busy","lastErrorCode":"start_failed"}}""",
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            },
+        )
+        try {
+            val err = inst.connect(dummyContext())
+            assertEquals("port 7890 busy", err)
+            assertEquals(ServiceState.Stopped, inst.state.value)
+            assertEquals("port 7890 busy", inst.serviceIssue.value)
+        } finally {
+            srv.shutdown()
+        }
+    }
+
+    @Test
+    fun `stale status poll does not overwrite newer authoritative Connected response`() = runBlocking {
+        val pollEntered = CountDownLatch(1)
+        val releasePoll = CountDownLatch(1)
+        val statusCount = AtomicInteger(0)
+        val (srv, inst) = newFastBackend(
+            object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                    "/ksu/status" -> {
+                        val n = statusCount.incrementAndGet()
+                        if (n == 1) {
+                            pollEntered.countDown()
+                            releasePoll.await(5, TimeUnit.SECONDS)
+                        }
+                        MockResponse().setBody(
+                            """{"revision":1,"runtime":{"state":"connecting","runId":"run-auth"}}""",
+                        )
+                    }
+                    "/ksu/runtime/start" -> MockResponse().setBody(
+                        """{"revision":1,"runtime":{"state":"connected","runId":"run-auth","desiredMode":"tproxy","actualMode":"tproxy"}}""",
+                    )
+                    "/ksu/profiles" -> MockResponse().setBody("""{"profiles":[]}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            },
+        )
+        try {
+            // Start a slow poll returning "connecting".
+            inst.refresh()
+            assertTrue(pollEntered.await(5, TimeUnit.SECONDS))
+            // Authoritative start response arrives with "connected".
+            assertNull(inst.connect(dummyContext()))
+            assertEquals(ServiceState.Connected, inst.state.value)
+            // Release stale "connecting" poll; state must remain Connected.
+            releasePoll.countDown()
+            kotlinx.coroutines.delay(100)
+            assertEquals(ServiceState.Connected, inst.state.value)
+        } finally {
+            srv.shutdown()
+        }
+    }
+
+    @Test
+    fun `refresh encountering Connecting automatically polls until Connected`() = runBlocking {
+        val polls = AtomicInteger(0)
+        val (srv, inst) = newFastBackend(
+            object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                    "/ksu/status" -> {
+                        val n = polls.incrementAndGet()
+                        val st = if (n == 1) "connecting" else "connected"
+                        MockResponse().setBody(
+                            """{"revision":1,"runtime":{"state":"$st","runId":"run-resume","desiredMode":"tproxy","actualMode":"tproxy"}}""",
+                        )
+                    }
+                    "/ksu/profiles" -> MockResponse().setBody("""{"profiles":[]}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            },
+        )
+        try {
+            inst.refresh()
+            awaitState(inst, ServiceState.Connected)
+            assertTrue(polls.get() >= 2)
+        } finally {
+            srv.shutdown()
+        }
+    }
+
+    @Test
+    fun `traffic websocket disconnect reconciles reload runId change and emits reloads`() = runBlocking {
+        val statusCount = AtomicInteger(0)
+        val (srv, inst) = newFastBackend(
+            object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                    "/ksu/status" -> {
+                        val n = statusCount.incrementAndGet()
+                        val runId = if (n == 1) "run-1" else "run-2"
+                        MockResponse().setBody(
+                            """{"revision":1,"runtime":{"state":"connected","runId":"$runId","desiredMode":"tproxy","actualMode":"tproxy"}}""",
+                        )
+                    }
+                    "/ksu/profiles" -> MockResponse().setBody("""{"profiles":[]}""")
+                    "/traffic" -> MockResponse().withWebSocketUpgrade(
+                        object : WebSocketListener() {
+                            override fun onOpen(webSocket: WebSocket, response: Response) {
+                                webSocket.close(1000, "reloaded")
+                            }
+                        },
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            },
+        )
+        val reloadReceived = async(Dispatchers.Unconfined) {
+            inst.reloadEvents.reloads.first()
+        }
+        try {
+            inst.bind(dummyContext())
+            withTimeout(3_000L) {
+                inst.lifecycle.first { it.runId == "run-2" }
+                reloadReceived.await()
+            }
+        } finally {
+            inst.unbind(dummyContext())
+            reloadReceived.cancel()
+            srv.shutdown()
+        }
+    }
+
+    @Test
+    fun `connect double timeout keeps reconciling until daemon responds Connected`() = runBlocking {
+        val statusPolls = AtomicInteger(0)
+        val observedStates = java.util.Collections.synchronizedList(mutableListOf<ServiceState>())
+        val timeoutClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val path = chain.request().url.encodedPath
+                if (path == "/ksu/runtime/start") {
+                    throw java.net.SocketTimeoutException("simulated start timeout")
+                }
+                if (path == "/ksu/status") {
+                    val n = statusPolls.incrementAndGet()
+                    if (n in 2..3) {
+                        throw java.net.SocketTimeoutException("simulated status timeout #$n")
+                    }
+                }
+                chain.proceed(chain.request())
+            }
+            .build()
+        val (srv, inst) = newFastBackend(
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                    "/ksu/status" -> {
+                        if (statusPolls.get() <= 1) {
+                            MockResponse().setBody(
+                                """{"revision":1,"runtime":{"state":"stopped"}}""",
+                            )
+                        } else {
+                            MockResponse().setBody(
+                                """{"revision":1,"runtime":{"state":"connected","runId":"run-double-to","desiredMode":"tproxy","actualMode":"tproxy"}}""",
+                            )
+                        }
+                    }
+                    "/ksu/profiles" -> MockResponse().setBody("""{"profiles":[]}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            },
+            clientBuilder = { timeoutClient },
+        )
+        try {
+            // Prime state to Stopped before starting the double-timeout transition.
+            inst.refresh()
+            awaitState(inst, ServiceState.Stopped)
+            val collector = launch(Dispatchers.Unconfined) {
+                inst.state.collect { observedStates.add(it) }
+            }
+            try {
+                val err = inst.connect(dummyContext())
+                assertTrue("expected timeout error from connect(): $err", err != null)
+                awaitState(inst, ServiceState.Connected, timeoutMs = 5_000L)
+                assertTrue("must not fabricate Idle during double timeout: $observedStates", ServiceState.Idle !in observedStates)
+            } finally {
+                collector.cancel()
+            }
+        } finally {
+            srv.shutdown()
+            timeoutClient.dispatcher.executorService.shutdownNow()
+        }
+    }
+
+    private fun dummyContext(): android.content.Context {
+        // KsuMeowzBackend never calls methods on the passed Context; allocate a
+        // bare stub instance without running the Android SDK stub constructor.
+        val unsafeClass = Class.forName("sun.misc.Unsafe")
+        val field = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }
+        val unsafe = field.get(null)
+        val allocate = unsafeClass.getMethod("allocateInstance", Class::class.java)
+        return allocate.invoke(unsafe, android.content.ContextWrapper::class.java) as android.content.Context
     }
 }

@@ -155,6 +155,8 @@ fun MeowzAndroidApp(
 ) {
     val navController = rememberNavController()
     val snackbarHost = remember { SnackbarHostState() }
+    // Keep runtime state fresh on foreground resume regardless of which tab is visible.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { AppGraph.runtime.refresh() }
     ProfileReloadNotice(snackbarHost)
 
     Box(
@@ -470,6 +472,11 @@ private fun HomeRoute(
     val noProxyProfile = remember(context) { FlavorUiHooks.noProxyProfileMessage(context) }
     val serviceIssue by AppGraph.runtime.serviceIssue.collectAsStateWithLifecycle()
     var localVpnIssue by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.state) {
+        if (state.state == ServiceState.Connected) {
+            localVpnIssue = null
+        }
+    }
     ControllerActionNotice(viewModel.routeModeFailed, R.string.home_route_mode_failed, snackbarHost)
     val forwardingFailed = FlavorUiHooks.forwardingErrorRes?.let { stringResource(it) }
     val flavorConnect = FlavorUiHooks.rememberConnectAction { localVpnIssue = it }

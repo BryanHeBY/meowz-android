@@ -13,6 +13,7 @@ import java.net.Socket
 import java.net.SocketAddress
 import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
+import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -168,6 +169,7 @@ private class PeerVerifiedLocalSocket(
 
 fun createKsuOkHttpClient(socketPath: String): OkHttpClient = OkHttpClient.Builder()
     .proxy(Proxy.NO_PROXY)
+    .dispatcher(Dispatcher().apply { maxRequestsPerHost = 16 })
     .socketFactory(PeerVerifiedLocalSocketFactory(socketPath))
     .dns(UnixLocalDns)
     .protocols(listOf(Protocol.HTTP_1_1))

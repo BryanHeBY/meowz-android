@@ -56,12 +56,17 @@ import io.github.bryanheby.meowz.android.vpn.ControllerSession
 import io.github.bryanheby.meowz.android.vpn.ServiceState
 import io.github.bryanheby.meowz.android.vpn.VpnLifecycle
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.time.LocalDate
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -95,6 +100,8 @@ class KsuMeowzBackend(
     private val baseUrl: HttpUrl = KsuDaemonClient.DEFAULT_BASE_URL,
     private val clientFactory: (String) -> OkHttpClient = ::createKsuOkHttpClient,
     private val onAppStart: () -> Unit = {},
+    private val transitionPollIntervalMs: Long = DEFAULT_TRANSITION_POLL_INTERVAL_MS,
+    private val initialPollDelayMs: Long = DEFAULT_INITIAL_POLL_DELAY_MS,
 ) : MeowzBackend, MeowzRuntimeController, KsuDaemonControl {
 
     constructor(context: Context, scope: CoroutineScope) : this(
@@ -116,11 +123,21 @@ class KsuMeowzBackend(
     @Volatile private var currentSocketPath: String = initialSocketPath
     @Volatile private var cachedClient: Pair<String, OkHttpClient>? = null
     private val clientLock = Any()
+    private val stateLock = Any()
     private val bindingCounter = AtomicLong(1L)
+    private val readbackEpoch = AtomicLong(0L)
+    private val inFlightTransitions = AtomicInteger(0)
+    private val reconcilePollsRemaining = AtomicInteger(0)
     private val refreshMutex = Mutex()
 
     @Volatile private var bound = false
     private var trafficJob: Job? = null
+    private var trafficConn: Pair<Long, String>? = null
+    private var trafficRunId: String? = null
+    private var transitionPollJob: Job? = null
+    private var transitionPollConn: Pair<Long, String>? = null
+    private var activeStart: Pair<Pair<Long, String>, Deferred<String?>>? = null
+    private var activeStop: Pair<Pair<Long, String>, Deferred<String?>>? = null
 
     private val client = KsuDaemonClient(
         baseUrl = baseUrl,
@@ -229,7 +246,11 @@ class KsuMeowzBackend(
 
     override fun unbind(context: Context) {
         bound = false
-        stopTrafficStream()
+        synchronized(stateLock) {
+            reconcilePollsRemaining.set(0)
+            stopTrafficStreamLocked()
+            stopTransitionPollingLocked()
+        }
     }
 
     override fun refresh() {
@@ -241,11 +262,22 @@ class KsuMeowzBackend(
 
     private suspend fun refreshStatusInternal(
         conn: Pair<Long, String> = currentConnection(),
+        suppressTransientTimeoutDisconnect: Boolean = false,
+        onlyWhileTransitional: Boolean = false,
     ): Result<KsuDaemonSnapshot> = refreshMutex.withLock {
         if (!isCurrentConnection(conn)) return@withLock Result.failure(IOException("stale_connection"))
+        if (onlyWhileTransitional &&
+            inFlightTransitions.get() == 0 &&
+            reconcilePollsRemaining.get() == 0 &&
+            _lifecycle.value.state != ServiceState.Connecting &&
+            _lifecycle.value.state != ServiceState.Stopping
+        ) {
+            return@withLock Result.success(_snapshot.value)
+        }
+        val pollStartEpoch = readbackEpoch.get()
         try {
             val status = client.status()
-            val snap = applyStatusReadback(status, conn)
+            val snap = applyPolledStatus(status, conn, pollStartEpoch)
                 ?: return@withLock Result.failure(IOException("stale_connection"))
             Result.success(snap)
         } catch (e: CancellationException) {
@@ -254,27 +286,60 @@ class KsuMeowzBackend(
             if (!isCurrentConnection(conn)) {
                 return@withLock Result.failure(IOException("stale_connection"))
             }
+            if (suppressTransientTimeoutDisconnect && isTimeoutFailure(e)) {
+                return@withLock Result.failure(e)
+            }
             val status = classifyKsuFailure(e, conn.second)
-            _snapshot.value = _snapshot.value.copy(
-                connectionStatus = status,
-                socketPath = conn.second,
-            )
-            _lifecycle.value = VpnLifecycle(
-                state = ServiceState.Idle,
-                binding = conn.first,
-                unixSocketPath = conn.second,
-            )
-            _state.value = ServiceState.Idle
-            stopTrafficStream()
+            synchronized(stateLock) {
+                if (!isCurrentConnection(conn)) {
+                    return@withLock Result.failure(IOException("stale_connection"))
+                }
+                _snapshot.value = _snapshot.value.copy(
+                    connectionStatus = status,
+                    socketPath = conn.second,
+                )
+                _lifecycle.value = VpnLifecycle(
+                    state = ServiceState.Idle,
+                    binding = conn.first,
+                    unixSocketPath = conn.second,
+                )
+                _state.value = ServiceState.Idle
+                stopTrafficStreamLocked()
+            }
             Result.failure(e)
         }
     }
 
-    private fun applyStatusReadback(
+    private fun applyAuthoritativeStatus(
         status: KsuStatusResponse,
         conn: Pair<Long, String> = currentConnection(),
-    ): KsuDaemonSnapshot? {
-        if (!isCurrentConnection(conn)) return null
+    ): KsuDaemonSnapshot? = synchronized(stateLock) {
+        if (!isCurrentConnection(conn)) return@synchronized null
+        readbackEpoch.incrementAndGet()
+        applyStatusReadbackLocked(status, conn)
+    }
+
+    private fun applyPolledStatus(
+        status: KsuStatusResponse,
+        conn: Pair<Long, String>,
+        pollStartEpoch: Long,
+    ): KsuDaemonSnapshot? = synchronized(stateLock) {
+        if (!isCurrentConnection(conn)) return@synchronized null
+        if (readbackEpoch.get() != pollStartEpoch) {
+            // An authoritative mutation/transition response arrived while this
+            // poll was in flight; ignore the stale snapshot.
+            return@synchronized _snapshot.value
+        }
+        applyStatusReadbackLocked(status, conn)
+    }
+
+    private fun applyStatusReadbackLocked(
+        status: KsuStatusResponse,
+        conn: Pair<Long, String>,
+    ): KsuDaemonSnapshot {
+        reconcilePollsRemaining.set(0)
+        val prevState = _lifecycle.value.state
+        val prevRunId = _lifecycle.value.runId
         lastStatus = status
         val snap = status.toDaemonSnapshot(conn.second)
         val nextLifecycle = status.toVpnLifecycle(conn.first, conn.second)
@@ -285,63 +350,264 @@ class KsuMeowzBackend(
         _traffic.value = status.traffic.toModel()
         _startOnBootEnabled.value = status.settings.startOnBoot
         _serviceIssue.value = status.applyError ?: status.runtime.lastError
+        if (prevState == ServiceState.Connected &&
+            nextLifecycle.state == ServiceState.Connected &&
+            prevRunId != null &&
+            nextLifecycle.runId != null &&
+            prevRunId != nextLifecycle.runId
+        ) {
+            _reloads.tryEmit(Unit)
+        }
         if (bound && nextLifecycle.state == ServiceState.Connected) {
-            ensureTrafficStream()
+            ensureTrafficStreamLocked(conn, nextLifecycle.runId)
         } else {
-            stopTrafficStream()
+            stopTrafficStreamLocked()
+        }
+        if (nextLifecycle.state == ServiceState.Connecting || nextLifecycle.state == ServiceState.Stopping) {
+            ensureTransitionPollingLocked(conn, immediate = false)
         }
         return snap
     }
 
-    private fun ensureTrafficStream() {
-        if (trafficJob?.isActive == true) return
+    private fun beginTransition(conn: Pair<Long, String>) {
+        inFlightTransitions.incrementAndGet()
+        synchronized(stateLock) {
+            if (isCurrentConnection(conn)) {
+                ensureTransitionPollingLocked(conn, immediate = true)
+            }
+        }
+    }
+
+    private fun endTransition(conn: Pair<Long, String>, keepPolling: Boolean = false) {
+        val remaining = inFlightTransitions.decrementAndGet().coerceAtLeast(0)
+        if (remaining == 0) {
+            synchronized(stateLock) {
+                val st = _lifecycle.value.state
+                val isTransitional =
+                    st == ServiceState.Connecting || st == ServiceState.Stopping
+                if (isCurrentConnection(conn) && (keepPolling || isTransitional)) {
+                    if (keepPolling && !isTransitional) {
+                        reconcilePollsRemaining.set(MAX_TIMEOUT_RECONCILE_POLLS)
+                    }
+                    ensureTransitionPollingLocked(conn, immediate = false)
+                } else {
+                    reconcilePollsRemaining.set(0)
+                    stopTransitionPollingLocked()
+                }
+            }
+        }
+    }
+
+    private fun ensureTransitionPollingLocked(conn: Pair<Long, String>, immediate: Boolean) {
+        if (transitionPollJob?.isActive == true && transitionPollConn == conn) return
+        stopTransitionPollingLocked()
+        transitionPollConn = conn
+        transitionPollJob = scope.launch(Dispatchers.IO) {
+            delay(if (immediate) initialPollDelayMs else transitionPollIntervalMs)
+            while (isCurrentConnection(conn)) {
+                val reconciling = reconcilePollsRemaining.get() > 0
+                val res = refreshStatusInternal(
+                    conn = conn,
+                    suppressTransientTimeoutDisconnect = inFlightTransitions.get() > 0 || reconciling,
+                    onlyWhileTransitional = true,
+                )
+                val activeTransitions = inFlightTransitions.get() > 0
+                val currentState = _lifecycle.value.state
+                val isTransitional =
+                    currentState == ServiceState.Connecting || currentState == ServiceState.Stopping
+                if (!activeTransitions && !isTransitional && reconcilePollsRemaining.get() > 0) {
+                    reconcilePollsRemaining.updateAndGet { (it - 1).coerceAtLeast(0) }
+                }
+                if (!activeTransitions && res.isFailure) {
+                    val failure = _snapshot.value.connectionStatus
+                    if (failure.isHardOfflineFailure()) {
+                        reconcilePollsRemaining.set(0)
+                        break
+                    }
+                }
+                if (!activeTransitions && !isTransitional && reconcilePollsRemaining.get() == 0) {
+                    break
+                }
+                delay(transitionPollIntervalMs)
+            }
+            synchronized(stateLock) {
+                if (transitionPollConn == conn) {
+                    transitionPollJob = null
+                    transitionPollConn = null
+                }
+            }
+        }
+    }
+
+    private fun stopTransitionPollingLocked() {
+        transitionPollJob?.cancel()
+        transitionPollJob = null
+        transitionPollConn = null
+    }
+
+    private fun ensureTrafficStreamLocked(conn: Pair<Long, String>, runId: String?) {
+        if (trafficJob?.isActive == true && trafficConn == conn && trafficRunId == runId) return
+        stopTrafficStreamLocked()
+        trafficConn = conn
+        trafficRunId = runId
         trafficJob = scope.launch(Dispatchers.IO) {
-            while (bound && _state.value == ServiceState.Connected) {
+            while (bound &&
+                isCurrentConnection(conn) &&
+                _lifecycle.value.state == ServiceState.Connected &&
+                _lifecycle.value.runId == runId
+            ) {
                 try {
                     client.observeTrafficWebSocket().collect { sample ->
-                        _traffic.value = sample
+                        if (isCurrentConnection(conn) && _lifecycle.value.runId == runId) {
+                            _traffic.value = sample
+                        }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     Timber.d(e, "KSU traffic WS disconnected")
                 }
-                if (bound && _state.value == ServiceState.Connected) delay(1_500L)
+                if (!bound || !isCurrentConnection(conn)) break
+                refreshStatusInternal(
+                    conn = conn,
+                    suppressTransientTimeoutDisconnect = inFlightTransitions.get() > 0,
+                )
+                if (bound &&
+                    isCurrentConnection(conn) &&
+                    _lifecycle.value.state == ServiceState.Connected &&
+                    _lifecycle.value.runId == runId
+                ) {
+                    delay(1_500L)
+                }
+            }
+            synchronized(stateLock) {
+                if (trafficConn == conn && trafficRunId == runId) {
+                    trafficJob = null
+                    trafficConn = null
+                    trafficRunId = null
+                }
             }
         }
     }
 
-    private fun stopTrafficStream() {
+    private fun stopTrafficStreamLocked() {
         trafficJob?.cancel()
         trafficJob = null
+        trafficConn = null
+        trafficRunId = null
+    }
+
+    private suspend fun reconcileAfterTransitionError(
+        conn: Pair<Long, String>,
+        error: Exception,
+        targetState: ServiceState,
+    ): Pair<String?, Boolean> {
+        val fallback = error.message ?: error::class.java.simpleName
+        if (!isCurrentConnection(conn)) return fallback to false
+        val readback = refreshStatusInternal(
+            conn = conn,
+            suppressTransientTimeoutDisconnect = true,
+        )
+        return readback.fold(
+            onSuccess = {
+                val actualState = _lifecycle.value.state
+                when {
+                    actualState == targetState -> lastStatus?.runtime?.lastError to false
+                    actualState == ServiceState.Connecting || actualState == ServiceState.Stopping ->
+                        null to true
+                    else -> (lastStatus?.runtime?.lastError ?: fallback) to false
+                }
+            },
+            onFailure = { pollError ->
+                fallback to isTimeoutFailure(pollError)
+            },
+        )
     }
 
     override suspend fun connect(context: Context): String? {
         val conn = currentConnection()
-        return try {
-            val status = client.startRuntime()
-            applyStatusReadback(status, conn)
-            status.runtime.lastError
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (isCurrentConnection(conn)) refreshStatusInternal(conn)
-            e.message ?: e::class.java.simpleName
+        val deferred = synchronized(stateLock) {
+            val existing = activeStart
+            if (existing != null && existing.first == conn && existing.second.isActive) {
+                existing.second
+            } else {
+                lateinit var created: Deferred<String?>
+                created = scope.async(Dispatchers.IO) {
+                    beginTransition(conn)
+                    var keepPolling = false
+                    try {
+                        val status = client.startRuntime()
+                        applyAuthoritativeStatus(status, conn)
+                        status.runtime.lastError
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: KsuHttpException) {
+                        if (isCurrentConnection(conn)) {
+                            refreshStatusInternal(conn)
+                        }
+                        e.message ?: e::class.java.simpleName
+                    } catch (e: Exception) {
+                        val (err, shouldKeepPolling) =
+                            reconcileAfterTransitionError(conn, e, ServiceState.Connected)
+                        keepPolling = shouldKeepPolling
+                        err
+                    } finally {
+                        endTransition(conn, keepPolling)
+                        synchronized(stateLock) {
+                            if (activeStart?.second === created) {
+                                activeStart = null
+                            }
+                        }
+                    }
+                }
+                activeStart = conn to created
+                created
+            }
         }
+        return deferred.await()
     }
 
     override suspend fun disconnect(context: Context): String? {
         val conn = currentConnection()
-        return try {
-            val status = client.stopRuntime()
-            applyStatusReadback(status, conn)
-            status.runtime.lastError
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (isCurrentConnection(conn)) refreshStatusInternal(conn)
-            e.message ?: e::class.java.simpleName
+        val deferred = synchronized(stateLock) {
+            val existing = activeStop
+            if (existing != null && existing.first == conn && existing.second.isActive) {
+                existing.second
+            } else {
+                lateinit var created: Deferred<String?>
+                created = scope.async(Dispatchers.IO) {
+                    beginTransition(conn)
+                    var keepPolling = false
+                    try {
+                        val status = client.stopRuntime()
+                        applyAuthoritativeStatus(status, conn)
+                        status.runtime.lastError
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: KsuHttpException) {
+                        if (isCurrentConnection(conn)) {
+                            refreshStatusInternal(conn)
+                        }
+                        e.message ?: e::class.java.simpleName
+                    } catch (e: Exception) {
+                        val (err, shouldKeepPolling) =
+                            reconcileAfterTransitionError(conn, e, ServiceState.Stopped)
+                        keepPolling = shouldKeepPolling
+                        err
+                    } finally {
+                        endTransition(conn, keepPolling)
+                        synchronized(stateLock) {
+                            if (activeStop?.second === created) {
+                                activeStop = null
+                            }
+                        }
+                    }
+                }
+                activeStop = conn to created
+                created
+            }
         }
+        return deferred.await()
     }
 
     override suspend fun setProxyForwarding(enabled: Boolean): Int = 0
@@ -350,7 +616,7 @@ class KsuMeowzBackend(
         val conn = currentConnection()
         return runCatching {
             val status = client.status()
-            applyStatusReadback(status, conn)
+            applyAuthoritativeStatus(status, conn)
             status.sessionStats?.toModel()
         }.getOrNull()
     }
@@ -414,21 +680,28 @@ class KsuMeowzBackend(
             nextGen to normalized
         }
         saveSocketPath(normalized)
-        stopTrafficStream()
-        _snapshot.value = KsuDaemonSnapshot(
-            connectionStatus = KsuConnectionStatus.Unknown,
-            socketPath = normalized,
-        )
-        _lifecycle.value = VpnLifecycle(
-            state = ServiceState.Idle,
-            binding = conn.first,
-            unixSocketPath = normalized,
-        )
-        _state.value = ServiceState.Idle
-        _profilesFlow.value = emptyList()
-        _profileName.value = ""
-        _serviceIssue.value = null
-        _traffic.value = TrafficStats()
+        synchronized(stateLock) {
+            readbackEpoch.incrementAndGet()
+            reconcilePollsRemaining.set(0)
+            activeStart = null
+            activeStop = null
+            stopTrafficStreamLocked()
+            stopTransitionPollingLocked()
+            _snapshot.value = KsuDaemonSnapshot(
+                connectionStatus = KsuConnectionStatus.Unknown,
+                socketPath = normalized,
+            )
+            _lifecycle.value = VpnLifecycle(
+                state = ServiceState.Idle,
+                binding = conn.first,
+                unixSocketPath = normalized,
+            )
+            _state.value = ServiceState.Idle
+            _profilesFlow.value = emptyList()
+            _profileName.value = ""
+            _serviceIssue.value = null
+            _traffic.value = TrafficStats()
+        }
         refreshStatusInternal(conn)
         if (isCurrentConnection(conn)) {
             runCatching { refreshProfilesInternal(conn) }
@@ -462,16 +735,25 @@ class KsuMeowzBackend(
 
     override suspend fun restartDaemonRuntime(): Result<KsuDaemonSnapshot> {
         val conn = currentConnection()
-        return try {
-            val status = client.restartRuntime()
-            val snap = applyStatusReadback(status, conn)
-                ?: return Result.failure(IOException("stale_connection"))
-            Result.success(snap)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
+        val deferred = scope.async(Dispatchers.IO) {
+            beginTransition(conn)
+            try {
+                val status = client.restartRuntime()
+                val snap = applyAuthoritativeStatus(status, conn)
+                    ?: return@async Result.failure(IOException("stale_connection"))
+                Result.success(snap)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isCurrentConnection(conn)) {
+                    refreshStatusInternal(conn, suppressTransientTimeoutDisconnect = true)
+                }
+                Result.failure(e)
+            } finally {
+                endTransition(conn)
+            }
         }
+        return deferred.await()
     }
 
     private suspend fun <T> patchWithRetry(
@@ -481,15 +763,17 @@ class KsuMeowzBackend(
         build: (Long) -> KsuSettingsPatch,
     ): Result<KsuDaemonSnapshot> {
         val conn = currentConnection()
+        val tracksTransition = _lifecycle.value.state == ServiceState.Connected
+        if (tracksTransition) beginTransition(conn)
         return try {
-            val baseStatus = lastStatus ?: client.status().also { applyStatusReadback(it, conn) }
+            val baseStatus = lastStatus ?: client.status().also { applyAuthoritativeStatus(it, conn) }
             if (!isCurrentConnection(conn)) return Result.failure(IOException("stale_connection"))
             val initialRev = expectedBaseRev ?: baseStatus.revision
             val expectedValue = if (expectedBaseRev != null) expectedFieldValue else fieldSelector(baseStatus.settings)
             val updated = try {
                 client.patchSettings(build(initialRev))
             } catch (conflict: KsuRevisionConflictException) {
-                val latest = client.status().also { applyStatusReadback(it, conn) }
+                val latest = client.status().also { applyAuthoritativeStatus(it, conn) }
                 if (!isCurrentConnection(conn)) return Result.failure(IOException("stale_connection"))
                 // Only auto-retry when the concurrent write touched a different field.
                 if (fieldSelector(latest.settings) != expectedValue) {
@@ -497,7 +781,7 @@ class KsuMeowzBackend(
                 }
                 client.patchSettings(build(latest.revision))
             }
-            val snap = applyStatusReadback(updated, conn)
+            val snap = applyAuthoritativeStatus(updated, conn)
                 ?: return Result.failure(IOException("stale_connection"))
             val applyError = updated.applyError?.takeIf(String::isNotBlank)
             if (applyError != null) {
@@ -509,9 +793,11 @@ class KsuMeowzBackend(
             throw e
         } catch (e: Exception) {
             if (isCurrentConnection(conn) && e !is KsuRevisionConflictException) {
-                refreshStatusInternal(conn)
+                refreshStatusInternal(conn, suppressTransientTimeoutDisconnect = tracksTransition)
             }
             Result.failure(e)
+        } finally {
+            if (tracksTransition) endTransition(conn)
         }
     }
 
@@ -545,10 +831,20 @@ class KsuMeowzBackend(
             getAll().firstOrNull { it.selected }
 
         override suspend fun select(id: Long) {
-            val status = client.selectProfile(id)
-            applyStatusReadback(status)
-            refreshProfilesInternal()
-            if (status.runtime.state.equals("connected", ignoreCase = true)) {
+            val conn = currentConnection()
+            val prevRunId = _lifecycle.value.runId
+            val tracksTransition = _lifecycle.value.state == ServiceState.Connected
+            if (tracksTransition) beginTransition(conn)
+            val status = try {
+                client.selectProfile(id)
+            } finally {
+                if (tracksTransition) endTransition(conn)
+            }
+            applyAuthoritativeStatus(status, conn)
+            refreshProfilesInternal(conn)
+            if (status.runtime.state.equals("connected", ignoreCase = true) &&
+                (prevRunId == null || prevRunId == status.runtime.runId)
+            ) {
                 _reloads.tryEmit(Unit)
             }
         }
@@ -587,19 +883,43 @@ class KsuMeowzBackend(
         }
 
         override suspend fun refresh(id: Long, onlyIfUnedited: Boolean): SubscriptionRefresh {
-            val result = client.refreshProfile(id, onlyIfUnedited).toRefresh()
-            refreshProfilesInternal()
+            val conn = currentConnection()
+            val tracksTransition = _lifecycle.value.state == ServiceState.Connected
+            if (tracksTransition) beginTransition(conn)
+            val result = try {
+                client.refreshProfile(id, onlyIfUnedited).toRefresh()
+            } finally {
+                if (tracksTransition) endTransition(conn)
+            }
+            if (tracksTransition) refreshStatusInternal(conn)
+            refreshProfilesInternal(conn)
             return result
         }
 
         override suspend fun updateYaml(id: Long, yaml: String) {
-            client.updateYaml(id, yaml)
-            refreshProfilesInternal()
+            val conn = currentConnection()
+            val tracksTransition = _lifecycle.value.state == ServiceState.Connected
+            if (tracksTransition) beginTransition(conn)
+            try {
+                client.updateYaml(id, yaml)
+            } finally {
+                if (tracksTransition) endTransition(conn)
+            }
+            if (tracksTransition) refreshStatusInternal(conn)
+            refreshProfilesInternal(conn)
         }
 
         override suspend fun revertYaml(id: Long): String {
-            val reverted = client.revertYaml(id)
-            refreshProfilesInternal()
+            val conn = currentConnection()
+            val tracksTransition = _lifecycle.value.state == ServiceState.Connected
+            if (tracksTransition) beginTransition(conn)
+            val reverted = try {
+                client.revertYaml(id)
+            } finally {
+                if (tracksTransition) endTransition(conn)
+            }
+            if (tracksTransition) refreshStatusInternal(conn)
+            refreshProfilesInternal(conn)
             return reverted.yamlContent
         }
 
@@ -631,7 +951,7 @@ class KsuMeowzBackend(
         override suspend fun load(): PerAppConfig {
             val conn = currentConnection()
             val status = client.status()
-            applyStatusReadback(status, conn)
+            applyAuthoritativeStatus(status, conn)
             if (isCurrentConnection(conn)) {
                 loadedPerApp = status.revision to status.settings.perApp
             }
@@ -670,7 +990,7 @@ class KsuMeowzBackend(
 
     override val routeModes: MeowzRouteModeStore = object : MeowzRouteModeStore {
         override suspend fun load(): RouteMode? =
-            runCatching { client.status().also(::applyStatusReadback).settings.routeMode?.let(RouteMode::fromWire) }
+            runCatching { client.status().also(::applyAuthoritativeStatus).settings.routeMode?.let(RouteMode::fromWire) }
                 .getOrNull()
 
         override suspend fun save(mode: RouteMode) {
@@ -753,11 +1073,11 @@ class KsuMeowzBackend(
     override val tunAddress: MeowzTunAddressStore = object : MeowzTunAddressStore {
         override suspend fun isSupported(): Boolean =
             lastStatus?.capabilities?.tunSupported
-                ?: runCatching { client.status().also(::applyStatusReadback).capabilities.tunSupported }
+                ?: runCatching { client.status().also(::applyAuthoritativeStatus).capabilities.tunSupported }
                     .getOrDefault(false)
 
         override suspend fun load(): TunAddressPlan {
-            val dto = (lastStatus ?: runCatching { client.status().also(::applyStatusReadback) }.getOrNull())
+            val dto = (lastStatus ?: runCatching { client.status().also(::applyAuthoritativeStatus) }.getOrNull())
                 ?.settings?.tunAddressPlan
             return dto?.let { TunAddressPlan.parse(it.ipv4Subnet, it.ipv6Subnet) } ?: TunAddressPlan.DEFAULT
         }
@@ -822,4 +1142,20 @@ class KsuMeowzBackend(
     }
 
     override fun onMainActivityCreate(activity: Activity) = Unit
+
+    private companion object {
+        const val DEFAULT_TRANSITION_POLL_INTERVAL_MS = 300L
+        const val DEFAULT_INITIAL_POLL_DELAY_MS = 40L
+        const val MAX_TIMEOUT_RECONCILE_POLLS = 20
+
+        fun isTimeoutFailure(error: Throwable): Boolean =
+            generateSequence(error) { it.cause }
+                .any { it is SocketTimeoutException || it is InterruptedIOException }
+
+        fun KsuConnectionStatus.isHardOfflineFailure(): Boolean =
+            this is KsuConnectionStatus.SocketMissing ||
+                this is KsuConnectionStatus.PermissionDenied ||
+                this is KsuConnectionStatus.PeerAuthFailed ||
+                this is KsuConnectionStatus.CleartextBlocked
+    }
 }

@@ -474,6 +474,10 @@ class KsuDaemonClient(
                     parseTrafficFrame(text, json)?.let(::trySend)
                 }
 
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(code, null)
+                }
+
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     close()
                 }
@@ -483,7 +487,11 @@ class KsuDaemonClient(
                 }
             },
         )
-        awaitClose { socket.cancel() }
+        awaitClose {
+            if (!socket.close(1000, null)) {
+                socket.cancel()
+            }
+        }
     }
 
     // -------------------------------------------------------------------------

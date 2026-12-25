@@ -237,4 +237,37 @@ class KsuDaemonClientTest {
         assertTrue(empty is KsuHttpException)
         assertEquals("invalid_ping", (empty as KsuHttpException).errorKind)
     }
+
+    @Test
+    fun `traffic websocket handles peer close frame cleanly via onClosing`() = runBlocking {
+        val peerClosed = java.util.concurrent.CountDownLatch(1)
+        server.enqueue(
+            MockResponse().withWebSocketUpgrade(
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        webSocket.send("""{"up":1,"down":2,"upTotal":3,"downTotal":4}""")
+                        webSocket.close(1000, "peer_closing")
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        peerClosed.countDown()
+                    }
+                },
+            ),
+        )
+        val collected = mutableListOf<io.github.bryanheby.meowz.android.aidl.TrafficStats>()
+        withTimeout(5_000) {
+            client.observeTrafficWebSocket().collect { collected.add(it) }
+        }
+        assertEquals(1, collected.size)
+        assertTrue(peerClosed.await(2, java.util.concurrent.TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun `createKsuOkHttpClient preserves 20s pingInterval and raised maxRequestsPerHost`() {
+        val ksuClient = createKsuOkHttpClient("/dev/null/test.sock")
+        assertEquals(20_000, ksuClient.pingIntervalMillis)
+        assertEquals(16, ksuClient.dispatcher.maxRequestsPerHost)
+        ksuClient.dispatcher.executorService.shutdownNow()
+    }
 }
