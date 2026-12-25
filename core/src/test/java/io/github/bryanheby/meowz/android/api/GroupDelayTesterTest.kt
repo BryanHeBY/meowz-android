@@ -182,6 +182,24 @@ class GroupDelayTesterTest {
     }
 
     @Test
+    fun `a failed member and group retest preserve completed and later probes`() = runTest {
+        route(mapOf(
+            "DELETE /proxies/Auto" to MockResponse().setResponseCode(204),
+            "GET /proxies/a/delay" to json("""{"delay":2470}"""),
+            "GET /proxies/b/delay" to json("", code = 401),
+            "GET /proxies/c/delay" to json("""{"delay":77}"""),
+            "GET /proxies/Auto/delay" to json("", code = 504),
+        ))
+        val events = GroupDelayTester(api, concurrency = 1)
+            .events("Auto", "URLTest", listOf("a", "b", "c")).toList()
+
+        assertEquals(listOf(MemberDelay("a", 2470), MemberDelay("c", 77)),
+            events.filterIsInstance<GroupDelayEvent.Member>().map { it.value })
+        assertEquals("b", events.filterIsInstance<GroupDelayEvent.MemberFailed>().single().name)
+        assertTrue(events.last() is GroupDelayEvent.RetestFailed)
+    }
+
+    @Test
     fun `a selector is neither unpinned nor re-picked and uses the default url`() = runTest {
         route(
             mapOf(

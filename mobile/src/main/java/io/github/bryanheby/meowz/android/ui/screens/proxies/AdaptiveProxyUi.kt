@@ -1,7 +1,13 @@
 package io.github.bryanheby.meowz.android.ui.screens.proxies
 
 import io.github.bryanheby.meowz.android.api.AdaptiveMember
+import io.github.bryanheby.meowz.android.api.AdaptiveSpeedFailure
 import io.github.bryanheby.meowz.android.api.AdaptiveSpeedResult
+import io.github.bryanheby.meowz.android.api.adaptiveSpeedFailure
+import io.github.bryanheby.meowz.android.api.BOUNDED_SPEED_MAX_STEPS
+import io.github.bryanheby.meowz.android.api.BOUNDED_SPEED_TOTAL_MS
+import io.github.bryanheby.meowz.android.api.BoundedAdaptiveSpeedReceipt
+import kotlinx.coroutines.withTimeoutOrNull
 import io.github.bryanheby.meowz.android.api.MeowzAndroidApiException
 
 internal enum class AdaptiveShareSort { Source, Tcp, Udp }
@@ -73,8 +79,11 @@ data class AdaptiveProbeStep(val member: String, val direction: AdaptiveProbeDir
 sealed interface AdaptiveProbeState {
     data object Waiting : AdaptiveProbeState
     data object Running : AdaptiveProbeState
-    data class Complete(val result: AdaptiveSpeedResult) : AdaptiveProbeState
-    data object Failed : AdaptiveProbeState
+    data class Complete(val result: AdaptiveSpeedResult, val httpStatus: Int? = null) : AdaptiveProbeState
+    data class Incomplete(val bytes: Long, val httpStatus: Int) : AdaptiveProbeState
+    data object OverBudget : AdaptiveProbeState
+    data object Unconfirmed : AdaptiveProbeState
+    data class Failed(val reason: AdaptiveSpeedFailure) : AdaptiveProbeState
     data object Busy : AdaptiveProbeState
     data object Cancelled : AdaptiveProbeState
     data object Skipped : AdaptiveProbeState
@@ -97,6 +106,63 @@ internal fun Map<AdaptiveProbeStep, AdaptiveProbeState>.finishPending(
     if (value == AdaptiveProbeState.Running || value == AdaptiveProbeState.Waiting) state else value
 }
 
+internal suspend fun runBoundedAdaptiveProbePlan(
+    plan: List<AdaptiveProbeStep>,
+    isCurrent: () -> Boolean,
+    publish: (AdaptiveProbeStep, AdaptiveProbeState) -> Unit,
+    measure: suspend (AdaptiveProbeStep, Int) -> BoundedAdaptiveSpeedReceipt,
+) {
+    if (!isCurrent()) return
+    if (plan.size > BOUNDED_SPEED_MAX_STEPS) {
+        plan.forEach { publish(it, AdaptiveProbeState.OverBudget) }
+        return
+    }
+    var active: AdaptiveProbeStep? = null
+    val terminal = withTimeoutOrNull(BOUNDED_SPEED_TOTAL_MS) {
+        for ((index, step) in plan.withIndex()) {
+            if (!isCurrent()) return@withTimeoutOrNull Unit
+            active = step
+            publish(step, AdaptiveProbeState.Running)
+            val state = try {
+                val receipt = measure(step, index)
+                if (receipt.bodyOutcome == "complete") {
+                    AdaptiveProbeState.Complete(receipt.asCompleteResult(), receipt.httpStatus)
+                } else {
+                    AdaptiveProbeState.Incomplete(receipt.bytes, receipt.httpStatus)
+                }
+            } catch (exception: MeowzAndroidApiException) {
+                when {
+                    exception is MeowzAndroidApiException.Decode ||
+                        (exception is MeowzAndroidApiException.Http && exception.code in setOf(404, 405, 501)) ->
+                        AdaptiveProbeState.Unconfirmed
+                    else -> exception.toProbeFailure()
+                }
+            }
+            if (!isCurrent()) return@withTimeoutOrNull Unit
+            publish(step, state)
+            active = null
+            if (state !is AdaptiveProbeState.Complete) {
+                plan.drop(index + 1).forEach { publish(it, AdaptiveProbeState.Skipped) }
+                break
+            }
+        }
+    }
+    if (terminal == null && isCurrent()) {
+        val running = active
+        if (running != null) {
+            publish(running, AdaptiveProbeState.Failed(AdaptiveSpeedFailure.ControllerTimeout))
+            plan.drop(plan.indexOf(running) + 1).forEach { publish(it, AdaptiveProbeState.Skipped) }
+        }
+    }
+}
+
+private fun MeowzAndroidApiException.toProbeFailure(): AdaptiveProbeState =
+    when (val reason = adaptiveSpeedFailure()) {
+        AdaptiveSpeedFailure.Busy -> AdaptiveProbeState.Busy
+        AdaptiveSpeedFailure.Cancelled -> AdaptiveProbeState.Cancelled
+        else -> AdaptiveProbeState.Failed(reason)
+    }
+
 internal suspend fun runAdaptiveProbePlan(
     plan: List<AdaptiveProbeStep>,
     isCurrent: () -> Boolean,
@@ -109,13 +175,12 @@ internal suspend fun runAdaptiveProbePlan(
         val state = try {
             AdaptiveProbeState.Complete(measure(step))
         } catch (e: MeowzAndroidApiException) {
-            if (e is MeowzAndroidApiException.Http && e.code == 409) AdaptiveProbeState.Busy
-            else AdaptiveProbeState.Failed
+            e.toProbeFailure()
         }
         if (!isCurrent()) return false
         publish(step, state)
-        // Stop on contention rather than flooding the core with rejected calls.
-        if (state == AdaptiveProbeState.Busy) return false
+        // Stop on contention or cancellation rather than flooding the core with rejected calls.
+        if (state == AdaptiveProbeState.Busy || state == AdaptiveProbeState.Cancelled) return false
     }
     return true
 }

@@ -44,6 +44,46 @@ class MeowzAndroidApiTest {
     }
 
     @Test
+    fun adaptiveSpeedPreservesKnownErrorBodiesAndLeavesUnknownConflictsUnclassified() = runTest {
+        val failures = listOf(
+            Triple(409, "another speed test is active", AdaptiveSpeedFailure.Busy),
+            Triple(409, "speed test cancelled", AdaptiveSpeedFailure.Cancelled),
+            Triple(409, "", AdaptiveSpeedFailure.Conflict),
+            Triple(502, "speed test setup timed out", AdaptiveSpeedFailure.SetupTimeout),
+            Triple(502, "speed test upload timed out", AdaptiveSpeedFailure.UploadTimeout),
+            Triple(502, "speed test unexpected HTTP status 403", AdaptiveSpeedFailure.SiteRejected),
+            Triple(502, """{"code":"receipt_timeout"}""", AdaptiveSpeedFailure.ReceiptTimeout),
+        )
+        for ((status, body, expected) in failures) {
+            server.enqueue(MockResponse().setResponseCode(status).setBody(body))
+            val failure = runCatching {
+                api.adaptiveSpeedTest("fixture", "a", "http://127.0.0.1/download", upload = false, apply = false)
+            }.exceptionOrNull() as MeowzAndroidApiException
+            assertEquals(expected, failure.adaptiveSpeedFailure())
+        }
+    }
+
+    @Test
+    fun adaptiveSpeedReadsWireErrorHeaderBeforeLegacyUploadTimeoutMessage() = runTest {
+        val failures = listOf(
+            Triple(409, "busy", AdaptiveSpeedFailure.Busy),
+            Triple(409, "cancelled", AdaptiveSpeedFailure.Cancelled),
+            Triple(409, "unknown", AdaptiveSpeedFailure.Conflict),
+            Triple(502, "transfer_timeout", AdaptiveSpeedFailure.TransferTimeout),
+            Triple(502, "receipt_timeout", AdaptiveSpeedFailure.ReceiptTimeout),
+        )
+        for ((status, code, expected) in failures) {
+            server.enqueue(MockResponse().setResponseCode(status)
+                .setHeader("X-MeowZ-Speed-Error", code)
+                .setBody(if (status == 502) "speed test upload timed out" else ""))
+            val failure = runCatching {
+                api.adaptiveSpeedTest("fixture", "a", "http://127.0.0.1/upload", upload = true, apply = false)
+            }.exceptionOrNull() as MeowzAndroidApiException
+            assertEquals(expected, failure.adaptiveSpeedFailure())
+        }
+    }
+
+    @Test
     fun `flush DNS cache uses one authenticated POST and requires 204`() = runTest {
         val api = MeowzAndroidApi(baseUrl = server.url("/"), secret = "fixture")
         enqueue("", 204)
@@ -73,9 +113,9 @@ class MeowzAndroidApiTest {
     @Test
     fun `manual adaptive test posts byte and time bounds and observation opt out`() = runTest {
         val api = MeowzAndroidApi(baseUrl = server.url("/"), secret = "fixture")
-        enqueue("""{"mbps":0.75,"applied":false,"bytes":100000}""")
+        enqueue("""{"mbps":0.75,"applied":false,"bytes":1048576}""")
         val result = api.adaptiveSpeedTest("test", "member", "https://example.test/up", upload = true, apply = false)
-        assertEquals(AdaptiveSpeedResult(0.75, false, 100000), result)
+        assertEquals(AdaptiveSpeedResult(0.75, false, 1048576), result)
         val request = requireNotNull(server.takeRequest(1, TimeUnit.SECONDS))
         assertEquals("POST", request.method)
         assertEquals("/group/test/adaptive/speed-test", request.path)

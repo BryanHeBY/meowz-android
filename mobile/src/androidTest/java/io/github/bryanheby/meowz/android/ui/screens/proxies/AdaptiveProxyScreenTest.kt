@@ -27,6 +27,7 @@ import io.github.bryanheby.meowz.android.bg.BaseService
 import io.github.bryanheby.meowz.android.ui.theme.MeowzAndroidTheme
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -35,12 +36,12 @@ class AdaptiveProxyScreenTest {
 
     @Test fun latencyIsImmediateAndOnlyThroughputOpensOptions() {
         val group = ProxyGroupUi(
-            name = "Adaptive preview",
+            name = "Los Angeles adaptive proxy group with a long name",
             type = "LoadBalance",
             now = "",
             nodes = listOf(
                 ProxyNodeUi("hy", "Direct", NodeDelay.Untested, false, udpSupported = true),
-                ProxyNodeUi("nb", "Direct", NodeDelay.Measured(22), false, udpSupported = true),
+                ProxyNodeUi("nb", "Direct", NodeDelay.Measured(2470), false, udpSupported = true),
                 ProxyNodeUi("trojan", "Direct", NodeDelay.Measured(36), false, udpSupported = false),
             ),
             adaptive = AdaptiveGroupStatus(listOf(
@@ -51,6 +52,7 @@ class AdaptiveProxyScreenTest {
         )
         var latency = ""
         var starts = 0
+        var detail by mutableStateOf<String?>(null)
         var results by mutableStateOf<Map<AdaptiveProbeStep, AdaptiveProbeState>>(emptyMap())
         var state by mutableStateOf(ProxyGroupsUiState(
             state = BaseService.State.Connected,
@@ -61,12 +63,32 @@ class AdaptiveProxyScreenTest {
         compose.setContent {
             MeowzAndroidTheme(darkTheme = false) {
                 Surface {
-                    ProxyGroupsScreen(
+                    val memberDetail = detail
+                    if (memberDetail != null) {
+                        ProxyDetailScreen(
+                            state = ProxyDetailUiState(name = memberDetail),
+                            contentPadding = PaddingValues(14.dp),
+                            onTest = {},
+                            onRetryDescription = {},
+                            adaptiveAction = {
+                                AdaptiveMemberProbeAction(
+                                    memberDetail, true, false, false, emptyMap(), false,
+                                    onDismissResult = {}, onCancel = {},
+                                    onConfirm = { down, up, apply ->
+                                        assertTrue(down && up && apply)
+                                        starts++
+                                    },
+                                )
+                            },
+                        )
+                    } else ProxyGroupsScreen(
                         state, PaddingValues(14.dp), {}, { _, _ -> error("adaptive selection attempted") },
                         onTestGroup = { latency = it },
-                        onTestNode = { _, member -> latency = member },
                         onRetry = {},
-                        onOpenNode = { _, _ -> },
+                        onOpenNode = { node, _, adaptive ->
+                            assertEquals(group.name, adaptive)
+                            detail = node
+                        },
                         deepResults = results,
                         onDeepDismiss = { results = emptyMap() },
                         onDeepTest = { _, member, down, up, apply ->
@@ -85,8 +107,20 @@ class AdaptiveProxyScreenTest {
             }
         }
 
-        compose.onAllNodesWithTag("adaptive_member_latency")[0].performClick()
-        compose.runOnIdle { assertEquals("hy", latency) }
+        val latencyButton = compose.onNodeWithTag("adaptive_group_latency").assertIsDisplayed()
+        val speedButton = compose.onNodeWithTag("adaptive_group_probe").assertIsDisplayed()
+        val actionRow = compose.onNodeWithTag("adaptive_group_actions").fetchSemanticsNode().boundsInRoot
+        val latencyBounds = latencyButton.fetchSemanticsNode().boundsInRoot
+        val speedBounds = speedButton.fetchSemanticsNode().boundsInRoot
+        assertTrue(latencyBounds.width >= 48f && speedBounds.width >= 48f)
+        assertTrue(latencyBounds.right <= speedBounds.left)
+        assertTrue(actionRow.contains(latencyBounds.center) && actionRow.contains(speedBounds.center))
+        compose.onNodeWithText("2470 ms").assertIsDisplayed()
+        compose.onAllNodesWithTag("adaptive_member_latency").fetchSemanticsNodes().let { assertTrue(it.isEmpty()) }
+        compose.onAllNodesWithTag("adaptive_member_probe").fetchSemanticsNodes().let { assertTrue(it.isEmpty()) }
+        screenshot("adaptive-android-stationary.png")
+        latencyButton.performClick()
+        compose.runOnIdle { assertEquals(group.name, latency) }
         compose.onNodeWithTag("adaptive_probe_site").assertDoesNotExist()
 
         compose.onNodeWithTag("adaptive_group_probe").performClick()
@@ -118,9 +152,14 @@ class AdaptiveProxyScreenTest {
         val highestUdp = compose.onNodeWithText("nb", useUnmergedTree = true).fetchSemanticsNode()
         val lowerUdp = compose.onNodeWithText("hy", useUnmergedTree = true).fetchSemanticsNode()
         org.junit.Assert.assertTrue(highestUdp.positionInRoot.y < lowerUdp.positionInRoot.y)
-        compose.onAllNodesWithTag("adaptive_member_probe")[0].performClick()
-        compose.onNodeWithTag("adaptive_probe_site").assertExists()
-        compose.runOnIdle { assertEquals(1, starts) }
+        compose.onNodeWithTag("proxy_node_nb").performClick()
+        compose.onNodeWithTag("proxy_detail_root").assertIsDisplayed()
+        screenshot("adaptive-android-node-detail.png")
+        compose.onNodeWithTag("adaptive_member_deep_test").performClick()
+        compose.onNodeWithTag("adaptive_probe_apply", useUnmergedTree = true).assertIsOn()
+        screenshot("adaptive-android-node-deep-test.png")
+        compose.onNodeWithTag("adaptive_probe_start").performClick()
+        compose.runOnIdle { assertEquals(2, starts) }
     }
 
     private fun screenshot(name: String) {

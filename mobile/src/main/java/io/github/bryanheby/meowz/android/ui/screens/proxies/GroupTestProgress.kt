@@ -1,7 +1,8 @@
 package io.github.bryanheby.meowz.android.ui.screens.proxies
 
 import androidx.compose.runtime.Immutable
-import io.github.bryanheby.meowz.android.api.MemberDelay
+import io.github.bryanheby.meowz.android.api.GroupDelayEvent
+import io.github.bryanheby.meowz.android.api.MeowzAndroidApiException
 import io.github.bryanheby.meowz.android.api.ProxyHistory
 
 /** What a node row's latency badge shows. */
@@ -15,15 +16,17 @@ sealed interface NodeDelay {
 
     data class Measured(val ms: Int) : NodeDelay
 
-    /** The last probe timed out or failed; the engine records both as 0. */
+    /** The controller reported a timeout for this member's probe. */
     data object TimedOut : NodeDelay
 
+    data object Failed : NodeDelay
+
     companion object {
-        fun of(delayMs: Int): NodeDelay = if (delayMs > 0) Measured(delayMs) else TimedOut
+        fun of(delayMs: Int): NodeDelay = if (delayMs > 0) Measured(delayMs) else Failed
 
         /**
-         * A failed probe still appends a (zero) entry, so only an empty
-         * history means "never tested".
+         * History uses zero for both timeouts and other failures. Only a
+         * live probe response identifies a timeout specifically.
          */
         fun fromHistory(history: List<ProxyHistory>): NodeDelay =
             history.lastOrNull()?.let { of(it.delay) } ?: Untested
@@ -34,7 +37,12 @@ sealed interface NodeDelay {
  * One group's running latency test: every member starts out [NodeDelay.Testing]
  * and is replaced by its result as it lands.
  */
-data class GroupTestProgress(val delays: Map<String, NodeDelay>) {
+data class GroupTestProgress(
+    val delays: Map<String, NodeDelay>,
+    val running: Boolean = true,
+    val retestFailed: Boolean = false,
+    internal val generation: Any = Any(),
+) {
     val total: Int get() = delays.size
     val completed: Int get() = delays.values.count { it != NodeDelay.Testing }
 
@@ -45,12 +53,22 @@ data class GroupTestProgress(val delays: Map<String, NodeDelay>) {
      * Records [result]. A name outside this run, or one already reported, is
      * ignored, so a stray late result can never overwrite a fresh one.
      */
-    fun withResult(result: MemberDelay): GroupTestProgress =
-        if (delays[result.name] != NodeDelay.Testing) {
-            this
-        } else {
-            copy(delays = delays + (result.name to NodeDelay.of(result.delayMs)))
+    fun withEvent(event: GroupDelayEvent): GroupTestProgress {
+        if (!running) return this
+        return when (event) {
+            is GroupDelayEvent.Member -> withDelay(event.value.name, NodeDelay.of(event.value.delayMs))
+            is GroupDelayEvent.MemberFailed -> withDelay(
+                event.name,
+                if ((event.error as? MeowzAndroidApiException.Http)?.code == 504) NodeDelay.TimedOut else NodeDelay.Failed,
+            )
+            is GroupDelayEvent.RetestFailed -> copy(retestFailed = true)
         }
+    }
+
+    private fun withDelay(name: String, delay: NodeDelay): GroupTestProgress =
+        if (delays[name] == NodeDelay.Testing) copy(delays = delays + (name to delay)) else this
+
+    fun finish(): GroupTestProgress = copy(running = false)
 
     companion object {
         fun start(members: List<String>): GroupTestProgress =
@@ -59,9 +77,8 @@ data class GroupTestProgress(val delays: Map<String, NodeDelay>) {
 }
 
 /**
- * Lays running tests over the groups last loaded from `/proxies`. Kept apart
- * from the loaded list so a reload mid-test (resume, a node pick) cannot wipe
- * the spinners or results already in.
+ * Applies per-member results from the latest batch. A list reload can update
+ * selection and membership, but its history cannot replace those results.
  */
 internal fun List<ProxyGroupUi>.withTests(
     tests: Map<String, GroupTestProgress>,
@@ -70,10 +87,13 @@ internal fun List<ProxyGroupUi>.withTests(
     return map { group ->
         val progress = tests[group.name] ?: return@map group
         group.copy(
-            testProgress = progress.fraction,
+            testProgress = progress.fraction.takeIf { progress.running },
+            testRetestFailed = progress.retestFailed,
             // A member added by a reload mid-test keeps its loaded state.
             nodes = group.nodes.map { node ->
-                progress.delays[node.name]?.let { node.copy(delay = it) } ?: node
+                val result = progress.delays[node.name]
+                    ?.takeIf { progress.running || it != NodeDelay.Testing }
+                if (result == null) node else node.copy(delay = result)
             }.sortedForGroup(group.type),
         )
     }
@@ -100,6 +120,6 @@ internal fun List<ProxyNodeUi>.sortedForGroup(type: String): List<ProxyNodeUi> {
 
 private fun NodeDelay.sortKey(): Pair<Int, Int> = when (this) {
     is NodeDelay.Measured -> 0 to ms
-    NodeDelay.TimedOut -> 1 to 0
+    NodeDelay.TimedOut, NodeDelay.Failed -> 1 to 0
     NodeDelay.Testing, NodeDelay.Untested -> 2 to 0
 }

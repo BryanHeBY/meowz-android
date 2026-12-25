@@ -60,6 +60,7 @@ data class ProxyGroupUi(
     val testUrl: String? = null,
     /** Share of members tested while a latency test runs; `null` otherwise. */
     val testProgress: Float? = null,
+    val testRetestFailed: Boolean = false,
     val adaptive: AdaptiveGroupStatus? = null,
     val adaptiveConfigured: Boolean = false,
     val selectable: Boolean = !type.equals("LoadBalance", ignoreCase = true),
@@ -77,6 +78,16 @@ data class ProxyGroupsUiState(
 
 private data class GroupsRead(val rows: List<ProxyGroupUi>, val pendingProviders: Boolean)
 
+private data class GroupTests(
+    val session: ControllerSession? = null,
+    val byGroup: Map<String, GroupTestProgress> = emptyMap(),
+) {
+    fun update(group: String, generation: Any, action: (GroupTestProgress) -> GroupTestProgress): GroupTests {
+        val progress = byGroup[group]?.takeIf { it.generation === generation } ?: return this
+        return copy(byGroup = byGroup + (group to action(progress)))
+    }
+}
+
 class ProxyGroupsViewModel(
     private val controller: ControllerAccess,
     selectedProfile: Flow<ClashProfile?>,
@@ -88,7 +99,7 @@ class ProxyGroupsViewModel(
 ) : ViewModel() {
     private val reload = MutableStateFlow(0L)
     private val expanded = MutableStateFlow<String?>(null)
-    private val groupTests = MutableStateFlow<Map<String, GroupTestProgress>>(emptyMap())
+    private val groupTests = MutableStateFlow(GroupTests())
     private var deepJob: Job? = null
     private var deepGroup: String? = null
     private var deepSession: ControllerSession? = null
@@ -105,8 +116,6 @@ class ProxyGroupsViewModel(
     private val selection = Mutex()
     private val _selectionFailed = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val selectionFailed = _selectionFailed.asSharedFlow()
-    private val _testFailed = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-    val testFailed = _testFailed.asSharedFlow()
 
     private val snapshot = controller.observe(reload, GroupsRead::pendingProviders, ::recordLoadFailure) { session ->
         val api = apiForSession(session)
@@ -139,7 +148,7 @@ class ProxyGroupsViewModel(
         ProxyGroupsUiState(
             state = vpn.state,
             hasProfile = profile != null,
-            groups = current?.value?.rows.orEmpty().withTests(tests),
+            groups = current?.value?.rows.orEmpty().withTests(tests.takeIf { it.session == vpn.session }?.byGroup.orEmpty()),
             expandedGroup = expandedGroup,
             status = current?.status ?: vpn.controllerStatus,
             waitingForProviders = current?.waitingForProviders == true,
@@ -153,6 +162,7 @@ class ProxyGroupsViewModel(
                 if (vpn.session == previous) return@collect
                 previous = vpn.session
                 stopTests()
+                groupTests.value = GroupTests()
                 expanded.value = null
             }
         }
@@ -162,12 +172,18 @@ class ProxyGroupsViewModel(
         val jobs = testJobs.values.toList()
         testJobs.clear()
         jobs.forEach { it.cancel() }
-        groupTests.value = emptyMap()
-        deepJob?.cancel()
-        deepJob = null
-        deepGroup = null
-        deepSession = null
-        // Do not start another test while a group-scoped DELETE is still in flight.
+        groupTests.update { tests ->
+            tests.copy(byGroup = tests.byGroup.mapValues { (_, progress) -> progress.finish() })
+        }
+        val active = deepGroup
+        if (active != null && deepSession?.let(controller::isCurrent) == true) {
+            onCancelDeepTest(active)
+        } else {
+            deepJob?.cancel()
+            deepJob = null
+            deepGroup = null
+            deepSession = null
+        }
         _deepError.value = false
         _deepResults.value = emptyMap()
         _deepTesting.value = false
@@ -207,14 +223,22 @@ class ProxyGroupsViewModel(
         }
     }
 
-    fun onDeepTest(group: String, member: String?, download: Boolean, upload: Boolean, apply: Boolean) {
+    fun onDeepTest(
+        group: String,
+        member: String?,
+        download: Boolean,
+        upload: Boolean,
+        apply: Boolean,
+        selectedMembers: List<String>? = null,
+    ) {
         if (_deepTesting.value || _deepCancelling.value || (!download && !upload)) return
         dismissDeepResult()
-        val session = currentGroups()
-        val target = snapshot.value.value?.rows?.firstOrNull { it.name == group }
-        if (session == null || target == null || (target.adaptive == null && !target.adaptiveConfigured) ||
-            (member != null && target.nodes.none { it.name == member })
-        ) {
+        val session = if (member == null) currentGroups() else {
+            controller.lifecycle.value.session?.takeIf(controller::isCurrent)
+        }
+        val target = snapshot.value.takeIf { it.session == session }
+            ?.value?.rows?.firstOrNull { it.name == group }
+        if (session == null || (member == null && target?.adaptive == null && target?.adaptiveConfigured != true)) {
             _deepError.value = true
             return
         }
@@ -227,34 +251,37 @@ class ProxyGroupsViewModel(
                 controller.isCurrent(session) && deepJob === self && !_deepCancelling.value
             }
             try {
-                val adaptive = target.adaptive ?: apiForSession(session).adaptiveStatus(group)
+                val adaptive = if (member == null && target?.adaptive != null) target.adaptive else {
+                    controller.read(session) { apiForSession(session).adaptiveStatus(group) }
+                }
                 if (!isCurrent()) return@launch
                 val current = adaptive?.members?.mapTo(hashSetOf()) { it.name }.orEmpty()
-                val members = (member?.let(::listOf) ?: target.nodes.map { it.name }).filter { it in current }
+                val requested = when {
+                    member != null -> listOf(member)
+                    selectedMembers != null -> selectedMembers
+                    else -> target?.nodes.orEmpty().map { it.name }
+                }
+                val members = requested.filter { it in current }
                 val plan = adaptiveProbePlan(members, download, upload)
                 if (plan.isEmpty()) {
                     _deepError.value = true
                     return@launch
                 }
                 _deepResults.value = plan.associateWith { AdaptiveProbeState.Waiting }
-                val completed = runAdaptiveProbePlan(
-                    plan = plan,
-                    isCurrent = isCurrent,
-                    publish = { step, result -> _deepResults.update { it + (step to result) } },
-                    measure = { step ->
-                        controller.write(session) {
-                            apiForSession(session).adaptiveSpeedTest(
-                                group, step.member, step.direction.url,
-                                upload = step.direction == AdaptiveProbeDirection.Upload,
-                                apply = apply,
-                            )
-                        }
-                    },
-                )
-                if (isCurrent()) {
-                    if (!completed) _deepResults.update { it.finishPending(AdaptiveProbeState.Skipped) }
-                    onRetry()
+                val publish: (AdaptiveProbeStep, AdaptiveProbeState) -> Unit = { step, result ->
+                    _deepResults.update { it + (step to result) }
                 }
+                val completed = runAdaptiveProbePlan(plan, isCurrent, publish) { step ->
+                    controller.write(session) {
+                        apiForSession(session).adaptiveSpeedTest(
+                            group, step.member, step.direction.url,
+                            upload = step.direction == AdaptiveProbeDirection.Upload,
+                            apply = apply,
+                        )
+                    }
+                }
+                if (isCurrent() && !completed) _deepResults.update { it.finishPending(AdaptiveProbeState.Skipped) }
+                if (isCurrent()) onRetry()
             } catch (e: MeowzAndroidApiException) {
                 if (isCurrent()) _deepError.value = true
             } finally {
@@ -274,11 +301,30 @@ class ProxyGroupsViewModel(
         if (deepGroup != group || _deepCancelling.value || !controller.isCurrent(session)) return
         _deepCancelling.value = true
         val inFlight = _deepResults.value.values.any { it == AdaptiveProbeState.Running }
-        _deepResults.update { it.finishPending(AdaptiveProbeState.Cancelled) }
+        _deepResults.update { results ->
+            results.mapValues { (_, state) ->
+                when (state) {
+                    AdaptiveProbeState.Running -> AdaptiveProbeState.Cancelled
+                    AdaptiveProbeState.Waiting -> AdaptiveProbeState.Skipped
+                    else -> state
+                }
+            }
+        }
         viewModelScope.launch {
             try {
-                // This separate request is only necessary while a POST is active.
-                if (inFlight) controller.write(session) { apiForSession(session).cancelAdaptiveSpeedTest(group) }
+                if (inFlight) {
+                    try {
+                        controller.write(session) {
+                            apiForSession(session).cancelAdaptiveSpeedTest(group)
+                        }
+                    } catch (e: MeowzAndroidApiException.Http) {
+                        if (e.code != 404) throw e
+                    }
+                    // DELETE signals the test. The POST's terminal answer fences the slot release.
+                    job.join()
+                } else {
+                    job.cancel()
+                }
             } catch (e: MeowzAndroidApiException) {
                 // A completion racing the DELETE leaves no active test to stop.
                 if (e !is MeowzAndroidApiException.Http || e.code != 404) {
@@ -299,40 +345,37 @@ class ProxyGroupsViewModel(
         _deepError.value = false
     }
 
-    fun onTestGroup(group: String) = testLatency(group, null)
-
-    fun onTestNode(group: String, node: String) = testLatency(group, node)
-
-    private fun testLatency(group: String, node: String?) {
+    fun onTestGroup(group: String) {
         val session = currentGroups() ?: return
         val target = snapshot.value.value?.rows?.firstOrNull { it.name == group } ?: return
-        testJobs.remove(group)?.cancel()
-        val members = target.nodes.map { it.name }.filter { node == null || it == node }
+        val members = target.nodes.map { it.name }
         if (members.isEmpty()) return
-        groupTests.update { it + (group to GroupTestProgress.start(members)) }
+        testJobs.remove(group)?.cancel()
+        val batch = GroupTestProgress.start(members)
+        groupTests.update { tests ->
+            val current = tests.takeIf { it.session == session }?.byGroup.orEmpty()
+            GroupTests(session, current + (group to batch))
+        }
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val self = coroutineContext.job
             try {
                 controller.write(session) {
-                    val delayTester = GroupDelayTester(apiForSession(session))
-                    delayTester.test(group, if (node == null) target.type else "LoadBalance", members, target.testUrl).collect { result ->
-                        controller.requireCurrent(session)
-                        groupTests.update { tests ->
-                            val progress = tests[group] ?: return@update tests
-                            tests + (group to progress.withResult(result))
+                    GroupDelayTester(apiForSession(session)).events(group, target.type, members, target.testUrl)
+                        .collect { event ->
+                            controller.requireCurrent(session)
+                            if (testJobs[group] !== self) return@collect
+                            groupTests.update { tests ->
+                                tests.update(group, batch.generation) { it.withEvent(event) }
+                            }
                         }
-                    }
                 }
-                onRetry()
-            } catch (e: MeowzAndroidApiException) {
-                if (controller.isCurrent(session)) {
-                    Timber.w(e, "testing proxy group failed")
-                    _testFailed.tryEmit(Unit)
+                if (testJobs[group] === self && controller.isCurrent(session)) {
+                    onRetry()
                 }
             } finally {
                 if (testJobs[group] === self) {
                     testJobs.remove(group)
-                    groupTests.update { it - group }
+                    groupTests.update { it.update(group, batch.generation, GroupTestProgress::finish) }
                 }
             }
         }
@@ -388,5 +431,6 @@ private fun recordLoadFailure(error: MeowzAndroidApiException) {
         is MeowzAndroidApiException.Decode -> 2
         is MeowzAndroidApiException.Unreachable -> 1
     }
-    FaultDiagnostics.record(FaultProcess.UI, FaultKind.PROXY_GROUP_REFRESH, code)
+    runCatching { FaultDiagnostics.record(FaultProcess.UI, FaultKind.PROXY_GROUP_REFRESH, code) }
+        .onFailure { Timber.w(it, "recording proxy group refresh failure failed") }
 }

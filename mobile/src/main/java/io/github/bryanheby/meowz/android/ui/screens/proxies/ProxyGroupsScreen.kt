@@ -4,8 +4,10 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.animation.AnimatedVisibility
@@ -15,6 +17,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,12 +33,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -64,7 +68,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import io.github.bryanheby.meowz.android.R
+import io.github.bryanheby.meowz.android.api.AdaptiveSpeedFailure
 import io.github.bryanheby.meowz.android.api.ControllerStatus
+import io.github.bryanheby.meowz.android.api.MeowzAndroidApi
 import io.github.bryanheby.meowz.android.bg.BaseService
 import io.github.bryanheby.meowz.android.ui.components.DelayBadge
 import io.github.bryanheby.meowz.android.ui.components.GlassCard
@@ -82,9 +88,8 @@ fun ProxyGroupsScreen(
     onToggleExpanded: (String) -> Unit,
     onSelectNode: (String, String) -> Unit,
     onTestGroup: (String) -> Unit,
-    onTestNode: (String, String) -> Unit = { _, _ -> },
     onRetry: () -> Unit,
-    onOpenNode: (node: String, testUrl: String?) -> Unit,
+    onOpenNode: (node: String, testUrl: String?, adaptiveGroup: String?) -> Unit,
     modifier: Modifier = Modifier,
     deepTesting: Boolean = false,
     deepCancelling: Boolean = false,
@@ -93,21 +98,29 @@ fun ProxyGroupsScreen(
     onDeepCancel: (String) -> Unit = {},
     onDeepDismiss: () -> Unit = {},
     onDeepTest: (String, String?, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onDeepTestMembers: ((String, List<String>, Boolean, Boolean, Boolean) -> Unit)? = null,
 ) {
     var deepGroup by rememberSaveable { mutableStateOf<String?>(null) }
-    var deepMember by rememberSaveable { mutableStateOf<String?>(null) }
     val groupToTest = deepGroup
-    val memberToTest = deepMember
     if (groupToTest != null) {
+        val groupMembers = state.groups.firstOrNull { it.name == groupToTest }?.nodes.orEmpty().map { it.name }
         DeepProbeDialog(
-            target = memberToTest ?: groupToTest,
+            target = groupToTest,
             busy = deepTesting,
             cancelling = deepCancelling,
             results = deepResults,
             failed = deepError,
-            onDismiss = { deepGroup = null; deepMember = null; onDeepDismiss() },
+            members = groupMembers,
+            onDismiss = { deepGroup = null
+                onDeepDismiss() },
             onCancel = { onDeepCancel(groupToTest) },
-            onConfirm = { download, upload, apply -> onDeepTest(groupToTest, memberToTest, download, upload, apply) },
+            onConfirm = { download, upload, apply, selectedMembers ->
+                if (onDeepTestMembers != null && selectedMembers != null) {
+                    onDeepTestMembers(groupToTest, selectedMembers, download, upload, apply)
+                } else {
+                    onDeepTest(groupToTest, null, download, upload, apply)
+                }
+            },
         )
     }
     LazyColumn(
@@ -154,14 +167,12 @@ fun ProxyGroupsScreen(
                     expanded = state.expandedGroup == group.name,
                     onToggleExpanded = { onToggleExpanded(group.name) },
                     onSelectNode = { node -> onSelectNode(group.name, node) },
-                    onOpenNode = { node -> onOpenNode(node, group.testUrl) },
+                    onOpenNode = { node -> onOpenNode(node, group.testUrl, group.name.takeIf { group.adaptiveConfigured || group.adaptive != null }) },
                     onTest = { onTestGroup(group.name) },
-                    onTestNode = { node -> onTestNode(group.name, node) },
                     deepTesting = deepTesting || deepCancelling,
-                    onDeepTest = { member ->
+                    onDeepTest = {
                         onDeepDismiss()
                         deepGroup = group.name
-                        deepMember = member
                         if (state.expandedGroup != group.name) onToggleExpanded(group.name)
                     },
                 )
@@ -236,9 +247,8 @@ private fun ProxyGroupCard(
     onSelectNode: (String) -> Unit,
     onOpenNode: (String) -> Unit,
     onTest: () -> Unit,
-    onTestNode: (String) -> Unit,
     deepTesting: Boolean,
-    onDeepTest: (String?) -> Unit,
+    onDeepTest: () -> Unit,
 ) {
     val colors = MaterialTheme.meowzAndroid
     val adaptive = group.adaptive != null || group.adaptiveConfigured
@@ -273,44 +283,48 @@ private fun ProxyGroupCard(
                     color = colors.mutedText,
                 )
             }
-            val testProgress = group.testProgress
-            if (testProgress != null) {
-                // Fills as members report in; eased so a burst of results
-                // doesn't make it jump.
-                val shown by animateFloatAsState(targetValue = testProgress, label = "testProgress")
-                val testingLabel = stringResource(R.string.proxy_testing)
-                // The button's footprint, so the chevron doesn't shift.
-                Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(
-                        progress = { shown },
-                        modifier = Modifier
-                            .size(18.dp)
-                            .semantics { contentDescription = testingLabel },
-                        strokeWidth = 2.dp,
-                    )
-                }
-            } else {
-                IconButton(onClick = onTest) {
-                    Icon(
-                        Icons.Filled.Bolt,
-                        contentDescription = stringResource(R.string.proxy_url_test_all),
-                        tint = colors.accent,
-                    )
-                }
-            }
             if (adaptive) {
-                AdaptiveThroughputButton(
-                    enabled = group.nodes.isNotEmpty() && !deepTesting,
-                    modifier = Modifier.testTag("adaptive_group_probe"),
-                    onClick = { onDeepTest(null) },
-                )
                 AdaptiveSortButton(sort = sort, onSelect = { sort = it })
+            } else {
+                GroupLatencyAction(group.testProgress, onTest)
             }
             Icon(
                 imageVector = Icons.Filled.ExpandMore,
                 contentDescription = null,
                 tint = colors.mutedText,
                 modifier = Modifier.rotate(chevronRotation),
+            )
+        }
+
+        if (adaptive) {
+            Row(
+                Modifier.fillMaxWidth().testTag("adaptive_group_actions"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val progress = group.testProgress
+                OutlinedButton(
+                    onClick = onTest,
+                    enabled = group.nodes.isNotEmpty() && progress == null,
+                    modifier = Modifier.weight(1f).testTag("adaptive_group_latency"),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    if (progress == null) Text(stringResource(R.string.proxy_adaptive_latency))
+                    else Text(stringResource(R.string.proxy_testing))
+                }
+                OutlinedButton(
+                    onClick = onDeepTest,
+                    enabled = group.nodes.isNotEmpty() && !deepTesting,
+                    modifier = Modifier.weight(1f).testTag("adaptive_group_probe"),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) { Text(stringResource(R.string.proxy_adaptive_deep_test)) }
+            }
+        }
+        if (group.testRetestFailed) {
+            Text(
+                stringResource(R.string.proxy_group_retest_failed),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedText,
             )
         }
 
@@ -333,7 +347,7 @@ private fun ProxyGroupCard(
                                 .padding(horizontal = 8.dp),
                         ) {
                             ProxyNodeRow(
-                                node = node, selectable = false, showDelay = false,
+                                node = node, selectable = false,
                                 onClick = { onOpenNode(node.name) }, onLongClick = { onOpenNode(node.name) },
                             )
                             val state = shares.getValue(node.name)
@@ -344,27 +358,6 @@ private fun ProxyGroupCard(
                             ) {
                                 ShareBadge("TCP", state.tcp, tint, Modifier.weight(1f))
                                 ShareBadge("UDP", state.udp, tint, Modifier.weight(1f))
-                                IconButton(
-                                    onClick = { onTestNode(node.name) },
-                                    enabled = node.delay != NodeDelay.Testing,
-                                    modifier = Modifier.testTag("adaptive_member_latency"),
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Icon(
-                                            Icons.Filled.Bolt,
-                                            contentDescription = stringResource(R.string.proxy_adaptive_latency),
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        (node.delay as? NodeDelay.Measured)?.let { measured ->
-                                            Text("${measured.ms} ms", style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                                        }
-                                    }
-                                }
-                                AdaptiveThroughputButton(
-                                    enabled = !deepTesting,
-                                    modifier = Modifier.testTag("adaptive_member_probe"),
-                                    onClick = { onDeepTest(node.name) },
-                                )
                             }
                         }
                     } else {
@@ -387,13 +380,13 @@ private fun ProxyNodeRow(
     selectable: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    showDelay: Boolean = true,
 ) {
     val colors = MaterialTheme.meowzAndroid
     val haptics = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .testTag("proxy_node_${node.name}")
             .combinedClickable(
                 onClick = onClick,
                 onLongClickLabel = stringResource(R.string.proxy_node_details),
@@ -440,19 +433,36 @@ private fun ProxyNodeRow(
                 )
             }
         }
-        if (showDelay) DelayBadge(
+        DelayBadge(
             delayMs = (node.delay as? NodeDelay.Measured)?.ms,
             loading = node.delay == NodeDelay.Testing,
             timedOut = node.delay == NodeDelay.TimedOut,
+            failed = node.delay == NodeDelay.Failed,
         )
     }
 }
 
 
 @Composable
-private fun AdaptiveThroughputButton(enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    IconButton(enabled = enabled, onClick = onClick, modifier = modifier) {
-        Icon(Icons.Filled.SwapVert, contentDescription = stringResource(R.string.proxy_adaptive_deep_test))
+private fun GroupLatencyAction(progress: Float?, onTest: () -> Unit) {
+    if (progress == null) {
+        IconButton(onClick = onTest) {
+            Icon(
+                Icons.Filled.Bolt,
+                contentDescription = stringResource(R.string.proxy_url_test_all),
+                tint = MaterialTheme.meowzAndroid.accent,
+            )
+        }
+    } else {
+        val shown by animateFloatAsState(targetValue = progress, label = "testProgress")
+        val testing = stringResource(R.string.proxy_testing)
+        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(
+                progress = { shown },
+                modifier = Modifier.size(18.dp).semantics { contentDescription = testing },
+                strokeWidth = 2.dp,
+            )
+        }
     }
 }
 
@@ -498,8 +508,8 @@ private fun ShareBadge(protocol: String, share: SchedulingShare, tint: Float, mo
         }
     }
     val compact = when (share) {
-        SchedulingShare.Unsupported -> "×"
-        is SchedulingShare.Unavailable -> "!"
+        SchedulingShare.Unsupported -> "–"
+        is SchedulingShare.Unavailable -> if (share.confirmedZero) "0%" else "–"
         else -> label
     }
     val accessibility = if (compact == label) Modifier else Modifier.clearAndSetSemantics {
@@ -520,6 +530,45 @@ private fun ShareBadge(protocol: String, share: SchedulingShare, tint: Float, mo
 }
 
 @Composable
+internal fun AdaptiveMemberProbeAction(
+    member: String,
+    enabled: Boolean,
+    testing: Boolean,
+    cancelling: Boolean,
+    results: Map<AdaptiveProbeStep, AdaptiveProbeState>,
+    failed: Boolean,
+    onDismissResult: () -> Unit,
+    onCancel: () -> Unit,
+    onConfirm: (Boolean, Boolean, Boolean) -> Unit,
+) {
+    var open by rememberSaveable(member) { mutableStateOf(false) }
+    OutlinedButton(
+        modifier = Modifier.testTag("adaptive_member_deep_test"),
+        enabled = enabled,
+        onClick = {
+            onDismissResult()
+            open = true
+        },
+    ) { Text(stringResource(R.string.proxy_adaptive_deep_test)) }
+    if (open) {
+        DeepProbeDialog(
+            target = member,
+            busy = testing,
+            cancelling = cancelling,
+            results = results,
+            failed = failed,
+            onDismiss = {
+                open = false
+                onDismissResult()
+            },
+            onCancel = onCancel,
+            onConfirm = { download, upload, apply, _ -> onConfirm(download, upload, apply) },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 internal fun DeepProbeDialog(
     target: String,
     busy: Boolean,
@@ -528,12 +577,18 @@ internal fun DeepProbeDialog(
     failed: Boolean,
     onDismiss: () -> Unit,
     onCancel: () -> Unit,
-    onConfirm: (download: Boolean, upload: Boolean, apply: Boolean) -> Unit,
+    members: List<String> = emptyList(),
+    onConfirm: (download: Boolean, upload: Boolean, apply: Boolean, selectedMembers: List<String>?) -> Unit,
 ) {
     var apply by rememberSaveable(target) { mutableStateOf(true) }
     var download by rememberSaveable(target) { mutableStateOf(true) }
     var upload by rememberSaveable(target) { mutableStateOf(true) }
     var choosingSite by remember { mutableStateOf(false) }
+    val excludedSaver = remember {
+        listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })
+    }
+    var excludedMembers by rememberSaveable(target, stateSaver = excludedSaver) { mutableStateOf(emptySet()) }
+    val selectedMembers = remember(members, excludedMembers) { members.filter { it !in excludedMembers } }
     val locked = busy || cancelling
     AlertDialog(
         onDismissRequest = { if (!locked) onDismiss() },
@@ -548,10 +603,37 @@ internal fun DeepProbeDialog(
                     OutlinedButton(
                         onClick = { choosingSite = true },
                         enabled = !locked,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier.fillMaxWidth().testTag("adaptive_probe_site"),
-                    ) { Text("Cloudflare · speed.cloudflare.com") }
+                    ) {
+                        Text(
+                            "Cloudflare · speed.cloudflare.com",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
                     DropdownMenu(expanded = choosingSite, onDismissRequest = { choosingSite = false }) {
                         DropdownMenuItem(text = { Text("Cloudflare · speed.cloudflare.com") }, onClick = { choosingSite = false })
+                    }
+                }
+                if (members.size > 1) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        members.forEach { member ->
+                            val selected = member !in excludedMembers
+                            FilterChip(
+                                selected = selected,
+                                enabled = !locked,
+                                onClick = {
+                                    excludedMembers = if (selected) excludedMembers + member
+                                    else excludedMembers - member
+                                },
+                                label = { Text(member, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            )
+                        }
                     }
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -587,20 +669,38 @@ internal fun DeepProbeDialog(
                         val description = when (state) {
                             AdaptiveProbeState.Waiting -> stringResource(R.string.proxy_adaptive_waiting)
                             AdaptiveProbeState.Running -> stringResource(R.string.proxy_testing)
-                            AdaptiveProbeState.Failed -> stringResource(R.string.proxy_detail_failed)
+                            is AdaptiveProbeState.Failed -> stringResource(state.reason.label())
                             AdaptiveProbeState.Busy -> stringResource(R.string.proxy_adaptive_busy)
                             AdaptiveProbeState.Cancelled -> stringResource(R.string.proxy_adaptive_cancelled)
                             AdaptiveProbeState.Skipped -> stringResource(R.string.proxy_adaptive_skipped)
+                            AdaptiveProbeState.OverBudget -> stringResource(R.string.proxy_adaptive_over_budget)
+                            AdaptiveProbeState.Unconfirmed -> stringResource(R.string.proxy_adaptive_unconfirmed)
+                            is AdaptiveProbeState.Incomplete -> stringResource(
+                                if (state.bytes == 0L) R.string.proxy_adaptive_empty_body else R.string.proxy_adaptive_short_body,
+                                state.bytes, state.httpStatus,
+                            )
                             is AdaptiveProbeState.Complete -> stringResource(
                                 R.string.proxy_adaptive_result,
                                 state.result.mbps,
                                 stringResource(if (state.result.applied) R.string.proxy_adaptive_applied else R.string.proxy_adaptive_not_applied),
-                            ) + " · " + (state.result.bytes / 1024.0).roundToInt() + " KiB"
+                            ) + (state.httpStatus?.let {
+                                " · " + stringResource(R.string.proxy_adaptive_confirmed_bytes, state.result.bytes, it)
+                            } ?: (" · " + (state.result.bytes / 1024.0).roundToInt() + " KiB")) +
+                                if (step.direction == AdaptiveProbeDirection.Download &&
+                                    (state.result.timeLimited || state.result.bytes < MeowzAndroidApi.ADAPTIVE_SPEED_BYTES)
+                                ) " · " + stringResource(R.string.proxy_adaptive_partial) else ""
+                        }
+                        val textColor = when (state) {
+                            is AdaptiveProbeState.Failed, AdaptiveProbeState.Busy -> MaterialTheme.colorScheme.error
+                            AdaptiveProbeState.Waiting, AdaptiveProbeState.Skipped, AdaptiveProbeState.Cancelled ->
+                                MaterialTheme.meowzAndroid.mutedText
+                            else -> Color.Unspecified
                         }
                         Text(
                             "$direction · $description",
                             modifier = Modifier.testTag("adaptive_probe_result"),
                             style = MaterialTheme.typography.bodySmall,
+                            color = textColor,
                         )
                     }
                 }
@@ -609,8 +709,8 @@ internal fun DeepProbeDialog(
         confirmButton = {
             TextButton(
                 modifier = Modifier.testTag("adaptive_probe_start"),
-                enabled = !locked && (download || upload),
-                onClick = { onConfirm(download, upload, apply) },
+                enabled = !locked && (download || upload) && (members.size <= 1 || selectedMembers.isNotEmpty()),
+                onClick = { onConfirm(download, upload, apply, if (members.size > 1) selectedMembers else null) },
             ) {
                 if (locked) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 else Text(stringResource(R.string.proxy_adaptive_start))
@@ -628,4 +728,17 @@ internal fun DeepProbeDialog(
             }
         },
     )
+}
+
+private fun AdaptiveSpeedFailure.label(): Int = when (this) {
+    AdaptiveSpeedFailure.Conflict -> R.string.proxy_adaptive_conflict
+    AdaptiveSpeedFailure.SetupTimeout -> R.string.proxy_adaptive_setup_timeout
+    AdaptiveSpeedFailure.TransferTimeout -> R.string.proxy_adaptive_transfer_timeout
+    AdaptiveSpeedFailure.ReceiptTimeout -> R.string.proxy_adaptive_receipt_timeout
+    AdaptiveSpeedFailure.UploadTimeout -> R.string.proxy_adaptive_upload_timeout
+    AdaptiveSpeedFailure.ControllerTimeout -> R.string.proxy_adaptive_controller_timeout
+    AdaptiveSpeedFailure.SiteRejected -> R.string.proxy_adaptive_site_rejected
+    AdaptiveSpeedFailure.Busy -> R.string.proxy_adaptive_busy
+    AdaptiveSpeedFailure.Cancelled -> R.string.proxy_adaptive_cancelled
+    AdaptiveSpeedFailure.Other -> R.string.proxy_detail_failed
 }

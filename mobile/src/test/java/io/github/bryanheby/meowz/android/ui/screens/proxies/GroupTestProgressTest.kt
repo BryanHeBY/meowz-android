@@ -1,6 +1,8 @@
 package io.github.bryanheby.meowz.android.ui.screens.proxies
 
+import io.github.bryanheby.meowz.android.api.GroupDelayEvent
 import io.github.bryanheby.meowz.android.api.MemberDelay
+import io.github.bryanheby.meowz.android.api.MeowzAndroidApiException
 import io.github.bryanheby.meowz.android.api.ProxyHistory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -20,10 +22,10 @@ class GroupTestProgressTest {
     }
 
     @Test
-    fun `results fill in one member at a time, a zero as timed out`() {
+    fun `results fill in one member at a time with actual failure types`() {
         val progress = GroupTestProgress.start(listOf("a", "b", "c"))
             .withResult(MemberDelay("b", 120))
-            .withResult(MemberDelay("c", 0))
+            .withEvent(failed("c", 504))
 
         assertEquals(
             mapOf("a" to NodeDelay.Testing, "b" to NodeDelay.Measured(120), "c" to NodeDelay.TimedOut),
@@ -52,7 +54,7 @@ class GroupTestProgressTest {
     @Test
     fun `history tells untested from timed out`() {
         assertEquals(NodeDelay.Untested, NodeDelay.fromHistory(emptyList()))
-        assertEquals(NodeDelay.TimedOut, NodeDelay.fromHistory(listOf(history(90), history(0))))
+        assertEquals(NodeDelay.Failed, NodeDelay.fromHistory(listOf(history(90), history(0))))
         assertEquals(NodeDelay.Measured(45), NodeDelay.fromHistory(listOf(history(0), history(45))))
     }
 
@@ -130,6 +132,55 @@ class GroupTestProgressTest {
             listOf(group).withTests(tests).single().nodes.map { it.name },
         )
     }
+
+    @Test
+    fun `completion and a fresh list keep partial results and only remove loading`() {
+        val groups = listOf(group("Proxy", node("a", NodeDelay.Failed), node("b"), node("c")))
+        val complete = GroupTestProgress.start(listOf("a", "b", "c", "late"))
+            .withResult(MemberDelay("a", 2470))
+            .withEvent(failed("b", 503))
+            .withEvent(failed("c", 504))
+            .withEvent(GroupDelayEvent.RetestFailed(MeowzAndroidApiException.Http("retest", 504)))
+            .finish()
+        val refreshed = groups.withTests(mapOf("Proxy" to complete)).single()
+        assertEquals(listOf(NodeDelay.Measured(2470), NodeDelay.Failed, NodeDelay.TimedOut), refreshed.nodes.map { it.delay })
+        assertNull(refreshed.testProgress)
+        assertEquals(true, refreshed.testRetestFailed)
+        assertSame(complete, complete.withResult(MemberDelay("late", 99)))
+
+        val newRun = GroupTestProgress.start(listOf("a", "b")).withResult(MemberDelay("a", 68))
+        assertEquals(NodeDelay.Measured(68), groups.withTests(mapOf("Proxy" to newRun)).single().nodes.first().delay)
+    }
+
+    @Test
+    fun `cancelling restores unresolved rows and preserves returned results`() {
+        val groups = listOf(group("Proxy", node("a"), node("b", NodeDelay.Measured(90))))
+        val cancelled = GroupTestProgress.start(listOf("a", "b"))
+            .withResult(MemberDelay("a", 70))
+            .finish()
+
+        val shown = groups.withTests(mapOf("Proxy" to cancelled)).single()
+        assertEquals(listOf(NodeDelay.Measured(70), NodeDelay.Measured(90)), shown.nodes.map { it.delay })
+        assertNull(shown.testProgress)
+    }
+
+    @Test
+    fun `all successful results remain visible over a stale list after loading stops`() {
+        val groups = listOf(group("Proxy", node("a", NodeDelay.Measured(999)), node("b", NodeDelay.Failed)))
+        val complete = GroupTestProgress.start(listOf("a", "b"))
+            .withResult(MemberDelay("b", 186))
+            .withResult(MemberDelay("a", 73))
+            .finish()
+
+        val shown = groups.withTests(mapOf("Proxy" to complete)).single()
+        assertEquals(listOf(NodeDelay.Measured(73), NodeDelay.Measured(186)), shown.nodes.map { it.delay })
+        assertNull(shown.testProgress)
+    }
+
+    private fun GroupTestProgress.withResult(result: MemberDelay) = withEvent(GroupDelayEvent.Member(result))
+
+    private fun failed(name: String, code: Int) =
+        GroupDelayEvent.MemberFailed(name, MeowzAndroidApiException.Http("testProxyDelay", code))
 
     private fun history(delay: Int) = ProxyHistory(timeMillis = 0, delay = delay)
 

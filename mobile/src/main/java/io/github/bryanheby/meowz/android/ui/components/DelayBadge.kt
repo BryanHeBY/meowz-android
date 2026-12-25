@@ -30,9 +30,8 @@ import io.github.bryanheby.meowz.android.ui.theme.meowzAndroid
  * The minimum width keeps rows from jittering as results stream in during a
  * group speed test.
  *
- * [timedOut] marks a node whose last probe failed, as opposed to one never
- * probed at all: the former gets a "timeout" pill, the latter only a muted
- * dash.
+ * [timedOut] and [failed] render distinct outcomes. A row without a result
+ * gets a muted dash.
  */
 @Composable
 fun DelayBadge(
@@ -40,6 +39,7 @@ fun DelayBadge(
     modifier: Modifier = Modifier,
     loading: Boolean = false,
     timedOut: Boolean = false,
+    failed: Boolean = false,
 ) {
     val colors = MaterialTheme.meowzAndroid
     Box(
@@ -63,6 +63,11 @@ fun DelayBadge(
                     delayMs < 500 -> colors.warning
                     else -> colors.danger
                 },
+            )
+
+            failed -> DelayPill(
+                text = androidx.compose.ui.res.stringResource(io.github.bryanheby.meowz.android.R.string.proxy_detail_failed),
+                tint = colors.danger,
             )
 
             timedOut -> DelayPill(

@@ -31,7 +31,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -90,6 +92,10 @@ class MeowzAndroidApi private constructor(
 
         /** Same page size as meow-ios's DNS screen (and the engine's default). */
         const val DNS_RESULTS_LIMIT = 256
+
+        const val ADAPTIVE_SPEED_BYTES = 1024 * 1024
+        private const val ADAPTIVE_SPEED_BUDGET_MS = 5_000
+        private const val ADAPTIVE_REPLY_GRACE_MS = 3_000L
 
         private val JSON_MEDIA = "application/json".toMediaType()
 
@@ -188,8 +194,8 @@ class MeowzAndroidApi private constructor(
             put("member", member)
             put("direction", if (upload) "upload" else "download")
             put("url", url)
-            put("max_bytes", 1048576)
-            put("timeout_ms", 5000)
+            put("max_bytes", ADAPTIVE_SPEED_BYTES)
+            put("timeout_ms", ADAPTIVE_SPEED_BUDGET_MS)
             put("apply", apply)
         }
         val request = Request.Builder()
@@ -197,16 +203,74 @@ class MeowzAndroidApi private constructor(
             .post(payload.toString().toRequestBody(JSON_MEDIA))
             .build()
         val scoped = client.newBuilder()
-            .callTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(ADAPTIVE_SPEED_BUDGET_MS + ADAPTIVE_REPLY_GRACE_MS, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
             .followRedirects(false)
             .build()
-        val body = execute(request, "adaptiveSpeedTest", client = scoped)
+        val body = execute(request, "adaptiveSpeedTest", client = scoped, retainErrorBody = true)
         return decode("adaptiveSpeedTest") {
             json.decodeFromString<AdaptiveSpeedResult>(body).also {
-                require(it.mbps.isFinite() && it.mbps >= 0 && it.bytes >= 0)
+                require(it.mbps.isFinite() && it.mbps >= 0 && it.bytes in 1L..ADAPTIVE_SPEED_BYTES.toLong())
+                require(!upload || (it.bytes == ADAPTIVE_SPEED_BYTES.toLong() && !it.timeLimited))
             }
         }
+    }
+
+    suspend fun boundedAdaptiveSpeedTest(
+        group: String,
+        member: String,
+        url: String,
+        upload: Boolean,
+        apply: Boolean,
+        runId: String,
+        index: Int,
+        count: Int,
+    ): BoundedAdaptiveSpeedReceipt {
+        require(count in 1..BOUNDED_SPEED_MAX_STEPS && index in 0 until count)
+        val direction = if (upload) "upload" else "download"
+        val payload = buildJsonObject {
+            put("member", member)
+            put("direction", direction)
+            put("url", url)
+            put("max_bytes", ADAPTIVE_SPEED_BYTES)
+            put("timeout_ms", ADAPTIVE_SPEED_BUDGET_MS)
+            put("apply", apply)
+            put("run_id", runId)
+            put("step_index", index)
+            put("step_count", count)
+        }
+        val jsonBody = payload.toString().toRequestBody(JSON_MEDIA)
+        val singleUseBody = object : RequestBody() {
+            override fun contentType() = jsonBody.contentType()
+            override fun contentLength() = jsonBody.contentLength()
+            override fun isOneShot() = true
+            override fun writeTo(sink: BufferedSink) = jsonBody.writeTo(sink)
+        }
+        val request = Request.Builder()
+            .url(adaptiveUrl(group).addPathSegment("speed-test").addPathSegment("bounded").build())
+            .post(singleUseBody)
+            .build()
+        val scoped = client.newBuilder()
+            .callTimeout(ADAPTIVE_SPEED_BUDGET_MS + ADAPTIVE_REPLY_GRACE_MS, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(false)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+        val body = execute(request, "boundedAdaptiveSpeedTest", client = scoped, retainErrorBody = true)
+        return decode("boundedAdaptiveSpeedTest") {
+            json.decodeFromString<BoundedAdaptiveSpeedReceipt>(body).also {
+                it.verify(member, direction, runId, index, ADAPTIVE_SPEED_BYTES.toLong())
+                require(apply || !it.applied)
+            }
+        }
+    }
+
+    suspend fun cancelBoundedAdaptiveSpeedTest(group: String, runId: String) {
+        val request = Request.Builder()
+            .url(adaptiveUrl(group).addPathSegment("speed-test").addPathSegment("bounded").addPathSegment(runId).build())
+            .delete()
+            .build()
+        execute(request, "cancelBoundedAdaptiveSpeedTest", okCodes = setOf(204), client = clients.adaptiveCancel)
     }
 
     suspend fun cancelAdaptiveSpeedTest(group: String) {
@@ -623,6 +687,7 @@ class MeowzAndroidApi private constructor(
         operation: String,
         okCodes: Set<Int> = setOf(200),
         client: OkHttpClient = this.client,
+        retainErrorBody: Boolean = false,
     ): String {
         val authenticated = request.newBuilder()
             .header("Connection", "close")
@@ -630,7 +695,11 @@ class MeowzAndroidApi private constructor(
             .build()
         return try {
             client.newCall(authenticated).awaitBody {
-                if (it.code !in okCodes) throw MeowzAndroidApiException.Http(operation, it.code)
+                if (it.code !in okCodes) {
+                    val detail = if (retainErrorBody) it.peekBody(4096).string() else null
+                    val speedErrorCode = if (retainErrorBody) it.header("x-meowz-speed-error") else null
+                    throw MeowzAndroidApiException.Http(operation, it.code, detail, speedErrorCode)
+                }
                 it.body?.string().orEmpty()
             }
         } catch (e: MeowzAndroidApiException) {

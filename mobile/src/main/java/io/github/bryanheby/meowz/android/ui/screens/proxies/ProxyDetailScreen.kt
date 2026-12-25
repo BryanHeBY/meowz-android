@@ -50,6 +50,7 @@ fun ProxyDetailScreen(
     onTest: (ProxyProbe) -> Unit,
     onRetryDescription: () -> Unit,
     modifier: Modifier = Modifier,
+    adaptiveAction: @Composable () -> Unit = {},
 ) {
     val colors = MaterialTheme.meowzAndroid
     Column(
@@ -80,6 +81,7 @@ fun ProxyDetailScreen(
                 },
             )
         }
+        adaptiveAction()
         if (!state.connected) {
             Text(
                 text = stringResource(R.string.proxy_detail_connect_hint),

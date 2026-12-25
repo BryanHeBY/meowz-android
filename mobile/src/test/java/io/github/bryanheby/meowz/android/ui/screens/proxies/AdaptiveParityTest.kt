@@ -1,6 +1,7 @@
 package io.github.bryanheby.meowz.android.ui.screens.proxies
 
 import io.github.bryanheby.meowz.android.api.AdaptiveMember
+import io.github.bryanheby.meowz.android.api.AdaptiveSpeedFailure
 import io.github.bryanheby.meowz.android.api.AdaptiveSpeedResult
 import io.github.bryanheby.meowz.android.api.MeowzAndroidApiException
 import kotlinx.coroutines.test.runTest
@@ -61,7 +62,7 @@ class AdaptiveParityTest {
         val called = mutableListOf<AdaptiveProbeStep>()
         val done = runAdaptiveProbePlan(plan, { true }, { step, state -> events[step] = state }) { step ->
             called += step
-            if (step == plan[1]) throw MeowzAndroidApiException.Http("probe", 502)
+            if (step == plan[1]) throw MeowzAndroidApiException.Http("probe", 502, "speed test upload timed out")
             AdaptiveSpeedResult(12.0, true, 1048576)
         }
         assertTrue(done)
@@ -71,7 +72,7 @@ class AdaptiveParityTest {
             "https://speed.cloudflare.com/__down?bytes=1048576",
             "https://speed.cloudflare.com/__up",
         ), plan.map { it.direction.url }.distinct())
-        assertEquals(AdaptiveProbeState.Failed, events[plan[1]])
+        assertEquals(AdaptiveProbeState.Failed(AdaptiveSpeedFailure.UploadTimeout), events[plan[1]])
         assertTrue(events[plan[0]] is AdaptiveProbeState.Complete)
         assertTrue(events[plan[3]] is AdaptiveProbeState.Complete)
         assertTrue(adaptiveProbePlan(listOf("a"), false, false).isEmpty())
@@ -98,9 +99,39 @@ class AdaptiveParityTest {
         var calls = 0
         assertFalse(runAdaptiveProbePlan(plan, { true }, { step, state -> events[step] = state }) {
             ++calls
-            throw MeowzAndroidApiException.Http("probe", 409)
+            throw MeowzAndroidApiException.Http("probe", 409, "another speed test is active")
         })
         assertEquals(1, calls)
         assertEquals(AdaptiveProbeState.Busy, events[plan.first()])
+    }
+
+    @Test fun threeNodeSixStepPlanRunsAllStepsAcrossFailuresAndStopsOnCancel() = runTest {
+        val plan = adaptiveProbePlan(listOf("n1", "n2", "n3"), download = true, upload = true)
+        assertEquals(6, plan.size)
+        val events = linkedMapOf<AdaptiveProbeStep, AdaptiveProbeState>()
+        val called = mutableListOf<AdaptiveProbeStep>()
+        val completed = runAdaptiveProbePlan(plan, { true }, { step, state -> events[step] = state }) { step ->
+            called += step
+            if (step == plan[0] || step == plan[1]) {
+                throw MeowzAndroidApiException.Http("probe", 502, "speed test upload timed out")
+            }
+            AdaptiveSpeedResult(10.0, true, 1048576)
+        }
+        assertTrue(completed)
+        assertEquals(plan, called)
+        assertEquals(AdaptiveProbeState.Failed(AdaptiveSpeedFailure.UploadTimeout), events[plan[0]])
+        assertEquals(AdaptiveProbeState.Failed(AdaptiveSpeedFailure.UploadTimeout), events[plan[1]])
+        assertTrue(plan.drop(2).all { events[it] is AdaptiveProbeState.Complete })
+
+        val cancelEvents = linkedMapOf<AdaptiveProbeStep, AdaptiveProbeState>()
+        val cancelCalled = mutableListOf<AdaptiveProbeStep>()
+        val cancelledDone = runAdaptiveProbePlan(plan, { true }, { step, state -> cancelEvents[step] = state }) { step ->
+            cancelCalled += step
+            if (step == plan[2]) throw MeowzAndroidApiException.Http("probe", 409, "speed test cancelled")
+            AdaptiveSpeedResult(10.0, true, 1048576)
+        }
+        assertFalse(cancelledDone)
+        assertEquals(plan.take(3), cancelCalled)
+        assertEquals(AdaptiveProbeState.Cancelled, cancelEvents[plan[2]])
     }
 }

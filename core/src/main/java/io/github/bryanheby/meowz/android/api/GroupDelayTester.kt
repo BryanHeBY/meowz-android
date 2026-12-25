@@ -4,16 +4,23 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import timber.log.Timber
 
 /**
- * One member's probe outcome. [delayMs] is 0 when the engine reports a
- * timeout or failed dial, the sentinel it appends to the member's history.
+ * One member's returned latency. The legacy [GroupDelayTester.test] flow
+ * also uses 0 for the engine's timeout or failed dial.
  */
 data class MemberDelay(val name: String, val delayMs: Int)
+
+sealed interface GroupDelayEvent {
+    data class Member(val value: MemberDelay) : GroupDelayEvent
+    data class MemberFailed(val name: String, val error: MeowzAndroidApiException) : GroupDelayEvent
+    data class RetestFailed(val error: MeowzAndroidApiException) : GroupDelayEvent
+}
 
 /**
  * Latency-tests a group one member at a time, so each result can be shown the
@@ -59,7 +66,27 @@ class GroupDelayTester(
         type: String,
         members: List<String>,
         testUrl: String? = null,
-    ): Flow<MemberDelay> = flow {
+    ): Flow<MemberDelay> = events(group, type, members, testUrl).transform { event ->
+        when (event) {
+            is GroupDelayEvent.Member -> emit(event.value)
+            is GroupDelayEvent.MemberFailed -> {
+                val error = event.error
+                if (error is MeowzAndroidApiException.Http && (error.code == 503 || error.code == 504)) {
+                    emit(MemberDelay(event.name, 0))
+                } else {
+                    throw error
+                }
+            }
+            is GroupDelayEvent.RetestFailed -> throw event.error
+        }
+    }
+
+    fun events(
+        group: String,
+        type: String,
+        members: List<String>,
+        testUrl: String? = null,
+    ): Flow<GroupDelayEvent> = flow {
         val url = testUrl?.takeIf { it.isNotBlank() } ?: MeowzAndroidApi.DELAY_TEST_URL
         if (type == URL_TEST || type == FALLBACK) {
             try {
@@ -69,18 +96,21 @@ class GroupDelayTester(
                 Timber.w(e, "unpinning %s before a latency test failed", group)
             }
         }
-        emitAll(members.distinct().mapBounded(limiter) { MemberDelay(it, probe(it, url)) })
-        if (type == URL_TEST) limiter.withPermit { probe(group, url) }
-    }
-
-    private suspend fun probe(name: String, url: String): Int =
-        try {
-            api.testProxyDelay(name, url, timeoutMs)
-        } catch (e: MeowzAndroidApiException) {
-            // 504 is a timeout and 503 a failed dial. Transport, auth, and
-            // protocol errors do not tell us anything about the member.
-            if (e is MeowzAndroidApiException.Http && (e.code == 503 || e.code == 504)) 0 else throw e
+        emitAll(members.distinct().mapBounded(limiter) { name ->
+            try {
+                GroupDelayEvent.Member(MemberDelay(name, api.testProxyDelay(name, url, timeoutMs)))
+            } catch (e: MeowzAndroidApiException) {
+                GroupDelayEvent.MemberFailed(name, e)
+            }
+        })
+        if (type == URL_TEST) {
+            try {
+                limiter.withPermit { api.testProxyDelay(group, url, timeoutMs) }
+            } catch (e: MeowzAndroidApiException) {
+                emit(GroupDelayEvent.RetestFailed(e))
+            }
         }
+    }
 
     companion object {
         /**

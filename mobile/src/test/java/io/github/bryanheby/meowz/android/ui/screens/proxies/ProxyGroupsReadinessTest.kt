@@ -154,16 +154,128 @@ class ProxyGroupsReadinessTest {
         assertEquals(null, nodes.getValue("c").dialer) // legacy/unknown source
     }
 
+    @Test
+    fun `node samples survive a later member failure retest failure and stale list`() = runBlocking {
+        val rejectRefresh = java.util.concurrent.atomic.AtomicBoolean(false)
+        show(selectionCode = { 204 }, groupType = "URLTest", respond = { method, path ->
+            when {
+                path == "/proxies" && rejectRefresh.get() -> 503 to ""
+                method == "DELETE" && path == "/proxies/Proxy" -> 204 to ""
+                path == "/proxies/a/delay" -> 200 to """{"delay":2470}"""
+                path == "/proxies/b/delay" -> 401 to ""
+                path == "/proxies/c/delay" -> 200 to """{"delay":80}"""
+                path == "/proxies/Proxy/delay" -> {
+                    rejectRefresh.set(true)
+                    502 to ""
+                }
+                else -> null
+            }
+        })
+        lifecycle.value = running("first")
+        awaitGroups()
+        viewModel.onTestGroup("Proxy")
+        val stale = withTimeout(3_000) { viewModel.uiState.first { it.status == ControllerStatus.Stale } }
+        val group = stale.groups.single()
+        assertEquals(true, group.testRetestFailed)
+        assertEquals(null, group.testProgress)
+        assertEquals(mapOf("a" to NodeDelay.Measured(2470), "b" to NodeDelay.Failed, "c" to NodeDelay.Measured(80)),
+            group.nodes.associate { it.name to it.delay })
+    }
+
+    @Test
+    fun `replacing a latency run ignores a late response from the cancelled call`() = runBlocking {
+        val firstCall = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val lateReply = CountDownLatch(1)
+        val count = AtomicInteger()
+        show(selectionCode = { 204 }, respond = { _, path ->
+            when (path) {
+                "/proxies/a/delay" -> if (count.incrementAndGet() == 1) {
+                    firstCall.countDown()
+                    check(releaseFirst.await(4, TimeUnit.SECONDS))
+                    lateReply.countDown()
+                    200 to """{"delay":999}"""
+                } else 200 to """{"delay":77}"""
+                "/proxies/b/delay", "/proxies/c/delay" -> 200 to """{"delay":42}"""
+                else -> null
+            }
+        })
+        lifecycle.value = running("first")
+        awaitGroups()
+        viewModel.onTestGroup("Proxy")
+        try {
+            withContext(Dispatchers.IO) { assertTrue(firstCall.await(3, TimeUnit.SECONDS)) }
+            viewModel.onTestGroup("Proxy")
+            withTimeout(3_000) {
+                viewModel.uiState.first { state ->
+                    state.groups.singleOrNull()?.nodes?.firstOrNull { it.name == "a" }?.delay == NodeDelay.Measured(77)
+                }
+            }
+        } finally {
+            releaseFirst.countDown()
+        }
+        withContext(Dispatchers.IO) { assertTrue(lateReply.await(3, TimeUnit.SECONDS)) }
+        assertEquals(NodeDelay.Measured(77), viewModel.uiState.value.groups.single().nodes.first { it.name == "a" }.delay)
+    }
+
+    @Test
+    fun `selector refresh does not clear successes when the last node times out`() = runBlocking {
+        val releaseTimeout = CountDownLatch(1)
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        val refreshed = CountDownLatch(1)
+        show(selectionCode = { 204 }, respond = { _, path ->
+            when (path) {
+                "/proxies/a/delay" -> 200 to """{"delay":1135}"""
+                "/proxies/b/delay" -> 503 to ""
+                "/proxies/c/delay" -> {
+                    check(releaseTimeout.await(4, TimeUnit.SECONDS))
+                    finished.set(true)
+                    504 to ""
+                }
+                "/proxies" -> if (finished.get()) {
+                    refreshed.countDown()
+                    200 to """{"proxies":{"Proxy":{"type":"Selector","all":["a","b","c"],"now":"b"},
+                        "a":{"type":"Socks5","history":[{"time":"2026-12-11T08:18:00Z","delay":0}]},
+                        "b":{"type":"Socks5"},"c":{"type":"Socks5"}}}"""
+                } else null
+                else -> null
+            }
+        })
+        lifecycle.value = running("first")
+        awaitGroups()
+        viewModel.onTestGroup("Proxy")
+        try {
+            withTimeout(3_000) {
+                viewModel.uiState.first {
+                    it.groups.singleOrNull()?.nodes?.firstOrNull()?.delay == NodeDelay.Measured(1135)
+                }
+            }
+        } finally {
+            releaseTimeout.countDown()
+        }
+        withContext(Dispatchers.IO) { assertTrue(refreshed.await(3, TimeUnit.SECONDS)) }
+        val group = withTimeout(3_000) {
+            viewModel.uiState.first { it.groups.singleOrNull()?.now == "b" }.groups.single()
+        }
+        assertEquals(null, group.testProgress)
+        assertEquals(
+            listOf(NodeDelay.Measured(1135), NodeDelay.Failed, NodeDelay.TimedOut),
+            group.nodes.map { it.delay },
+        )
+    }
+
     private fun show(
         selectionCode: () -> Int,
         failFirstConfig: Boolean = false,
         emptyGroups: Boolean = false,
         loadProfileYaml: suspend (Long) -> String? = { null },
+        groupType: String = "Selector",
+        respond: (String, String) -> Pair<Int, String>? = { _, _ -> null },
     ) {
         val api = MeowzAndroidApi.SessionFactory(
             baseClient = OkHttpClient.Builder().addInterceptor { chain ->
                 val request = chain.request()
-                val (code, body) = when {
+                val (code, body) = respond(request.method, request.url.encodedPath) ?: when {
                     request.method == "PUT" -> {
                         writes.incrementAndGet()
                         selectionCode() to ""
@@ -176,7 +288,7 @@ class ProxyGroupsReadinessTest {
                     request.url.encodedPath == "/api/proxy-groups" -> 200 to "[]"
                     emptyGroups -> 200 to """{"proxies":{}}"""
                     else -> 200 to (
-                        """{"proxies":{"Proxy":{"type":"Selector","all":["a","b","c"],"now":"a"},""" +
+                        """{"proxies":{"Proxy":{"type":"$groupType","all":["a","b","c"],"now":"a"},""" +
                             """"a":{"type":"Socks5","provider-name":""},""" +
                             """"b":{"type":"Socks5","provider-name":"airport"},""" +
                             """"c":{"type":"Socks5"}}}"""
