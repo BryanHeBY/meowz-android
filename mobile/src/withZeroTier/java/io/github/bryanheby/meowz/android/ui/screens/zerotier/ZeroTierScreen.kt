@@ -8,12 +8,16 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -26,6 +30,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,6 +49,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.bryanheby.meowz.android.AppGraph
@@ -62,10 +70,10 @@ import io.github.bryanheby.meowz.android.ui.components.MeowzAndroidScaffold
 import io.github.bryanheby.meowz.android.ui.screens.perapp.AppPickerMenu
 import io.github.bryanheby.meowz.android.ui.screens.perapp.PerAppUiState
 import io.github.bryanheby.meowz.android.ui.screens.perapp.updateVisibleSelection
+import io.github.bryanheby.meowz.android.ui.theme.meowzAndroid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
@@ -95,9 +103,12 @@ internal fun ZeroTierSummary(onOpen: () -> Unit) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column {
-                Text("ZeroTier", style = MaterialTheme.typography.titleMedium)
-                Text(statusText(actual, zh), style = MaterialTheme.typography.bodySmall)
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(RustTierIcon, contentDescription = null, tint = MaterialTheme.meowzAndroid.accent)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(stringResource(R.string.tab_zerotier), style = MaterialTheme.typography.titleMedium)
+                    NetworkStatusBadge(actual, zh)
+                }
             }
             TextButton(onClick = onOpen) { Text(if (zh) "详情" else "Details") }
         }
@@ -106,7 +117,7 @@ internal fun ZeroTierSummary(onOpen: () -> Unit) {
 
 private fun statusText(state: OverlayStatus?, zh: Boolean): String = when {
     state == null || state.phase == "stopped" -> if (zh) "未连接" else "Disconnected"
-    state.phase == "failed" -> if (zh) "ZeroTier 启动失败" else "ZeroTier failed"
+    state.phase == "failed" -> if (zh) "RustTier 启动失败" else "RustTier failed"
     state.phase == "ready" -> (if (zh) "已连接" else "Connected") + (state.ip?.let { " · $it" } ?: "")
     state.sdkStatus == 2 -> if (zh) "等待管理员授权" else "Waiting for administrator authorization"
     state.sdkStatus == 3 -> if (zh) "找不到网络" else "Network not found"
@@ -114,6 +125,21 @@ private fun statusText(state: OverlayStatus?, zh: Boolean): String = when {
     state.sdkStatus == 5 -> if (zh) "客户端版本过旧" else "Client version too old"
     state.sdkStatus == 6 -> if (zh) "需要额外身份验证" else "Extra authentication required"
     else -> if (zh) "等待网络配置" else "Waiting for network configuration"
+}
+
+@Composable
+private fun NetworkStatusBadge(state: OverlayStatus?, zh: Boolean, connecting: Boolean = false) {
+    val colors = MaterialTheme.meowzAndroid
+    val tone = when {
+        state?.phase == "ready" -> colors.connected
+        state?.phase == "failed" || (state?.sdkStatus ?: 0) in 2..6 -> colors.danger
+        connecting || (state != null && state.phase != "stopped") -> colors.accent
+        else -> colors.mutedText
+    }
+    val label = if (connecting) {
+        if (zh) "正在连接" else "Connecting"
+    } else statusText(state, zh)
+    RustTierStatusBadge(label, tone)
 }
 
 @Composable
@@ -127,6 +153,9 @@ internal fun ZeroTierRoute(bottomBar: @Composable () -> Unit) {
     var config by remember { mutableStateOf(OverlaySettings()) }
     var actual by remember { mutableStateOf<OverlayStatus?>(null) }
     var network by rememberSaveable { mutableStateOf("") }
+    var networkLabel by rememberSaveable { mutableStateOf("") }
+    var showAdd by rememberSaveable { mutableStateOf(false) }
+    var editingLabel by rememberSaveable { mutableStateOf(false) }
     var routes by rememberSaveable { mutableStateOf("") }
     var dnsMode by rememberSaveable { mutableStateOf("off") }
     var dns1 by rememberSaveable { mutableStateOf("") }
@@ -136,10 +165,10 @@ internal fun ZeroTierRoute(bottomBar: @Composable () -> Unit) {
     var detail by rememberSaveable { mutableStateOf("") }
     var rowMenu by remember { mutableStateOf<String?>(null) }
     var removeNetwork by remember { mutableStateOf<String?>(null) }
-    var more by remember { mutableStateOf(false) }
 
     var moonWorld by rememberSaveable { mutableStateOf("") }
     var moonSeed by rememberSaveable { mutableStateOf("") }
+    var showMoonForm by rememberSaveable { mutableStateOf(false) }
     var pendingMoon by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
     var appMode by rememberSaveable { mutableStateOf(ZeroTierAppMode.All) }
     var appSelection by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
@@ -150,7 +179,7 @@ internal fun ZeroTierRoute(bottomBar: @Composable () -> Unit) {
         runCatching { store.load() }.onSuccess {
             config = it
             // The add form is independent of the last active network.
-        }.onFailure { info = tr("Saved ZeroTier configuration could not be read", "无法读取已保存的 ZeroTier 配置") }
+        }.onFailure { info = tr("Saved RustTier configuration could not be read", "无法读取已保存的 RustTier 配置") }
         loaded = true
     }
     LaunchedEffect(vpn) {
@@ -197,8 +226,8 @@ internal fun ZeroTierRoute(bottomBar: @Composable () -> Unit) {
                                 "VPN 转发已重建，meowz 内核未重启。部分连接可能重新建立。",
                             )
                             ForwardingControl.INDETERMINATE -> tr(
-                                "ZeroTier did not confirm the change. Check its actual status before trying again.",
-                                "ZeroTier 未确认此次变更。请先检查实际连接状态，再重试。",
+                                "RustTier did not confirm the change. Check its actual status before trying again.",
+                                "RustTier 未确认此次变更。请先检查实际连接状态，再重试。",
                             )
                             else -> tr(
                                 "Saved, but live apply failed. Check VPN status before retrying.",
@@ -214,9 +243,9 @@ internal fun ZeroTierRoute(bottomBar: @Composable () -> Unit) {
                     if (approval == null) start() else consent.launch(approval)
                 }
             } catch (e: java.io.IOException) {
-                info = tr("Could not save ZeroTier settings", "无法保存 ZeroTier 设置")
+                info = tr("Could not save RustTier settings", "无法保存 RustTier 设置")
             } catch (e: IllegalStateException) {
-                info = tr("Could not apply ZeroTier settings", "无法应用 ZeroTier 设置")
+                info = tr("Could not apply RustTier settings", "无法应用 RustTier 设置")
             } finally {
                 busy = false
             }
@@ -276,22 +305,20 @@ internal fun ZeroTierRoute(bottomBar: @Composable () -> Unit) {
     }
 
     fun up() {
-        page = "networks"
-        more = false
+        page = if (page == "apps") "settings" else "networks"
         info = ""
     }
+    val tab = RustTierTab.entries.firstOrNull { it.route == page }
     BackHandler(enabled = page != "networks") { up() }
     fun resetAdd() {
         network = ""
-        defaultRoute = false
-        dnsMode = "off"
-        dns1 = ""
-        dns2 = ""
+        networkLabel = ""
         info = ""
-        page = "add"
+        showAdd = true
     }
     fun edit(row: SavedOverlayNetwork) {
         detail = row.id
+        editingLabel = false
         defaultRoute = row.allowDefault
         dnsMode = row.dnsMode
         dns1 = row.dnsServers.getOrNull(0).orEmpty()
@@ -315,13 +342,14 @@ internal fun ZeroTierRoute(bottomBar: @Composable () -> Unit) {
                 label = { Text(tr("Secondary IPv4 DNS", "备用 IPv4 DNS")) }, modifier = Modifier.fillMaxWidth())
         }
         if (dnsMode != "off") {
-            Text(tr("Only for apps allowed by the ZeroTier policy.", "仅适用于 ZeroTier 分应用规则允许的应用。"),
+            Text(tr("Only for apps allowed by the RustTier policy.", "仅适用于 RustTier 分应用规则允许的应用。"),
                 style = MaterialTheme.typography.bodySmall)
         }
     }
+    val networkIdLabel = stringResource(R.string.zt_network_id)
     fun copyId(id: String) {
         context.getSystemService(android.content.ClipboardManager::class.java)
-            ?.setPrimaryClip(android.content.ClipData.newPlainText("ZeroTier Network ID", id))
+            ?.setPrimaryClip(android.content.ClipData.newPlainText(networkIdLabel, id))
     }
     removeNetwork?.let { id ->
         AlertDialog(
@@ -361,49 +389,84 @@ internal fun ZeroTierRoute(bottomBar: @Composable () -> Unit) {
         PerAppUiState()
     }
     val currentNode = actual?.takeIf { config.enabled && it.network == config.network }
+    val savedNetworks = config.networkList()
+    val vpnActive = vpn != BaseService.State.Stopped && vpn != BaseService.State.Idle
+    fun setNetworkEnabled(id: String, enabled: Boolean) {
+        val candidate = if (enabled) config.activateNetwork(id) else config.copy(enabled = false)
+        if (candidate != null) persist(candidate, enabled || vpn.canStop)
+    }
+    fun openAppRules() {
+        appMode = ZeroTierAppMode.fromStored(config.appMode)
+        appSelection = ArrayList(config.packages)
+        appQuery = ""
+        showSystemApps = false
+        page = "apps"
+        info = ""
+    }
+    if (showAdd) {
+        val valid = OverlaySettings.normalizedNetworkId(network)
+        val duplicate = valid != null && savedNetworks.any { it.id == valid }
+        AlertDialog(
+            onDismissRequest = { if (!busy) showAdd = false },
+            title = { Text(stringResource(R.string.zt_add_network)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        network, { network = it.take(32) }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("zt_network_id"),
+                        label = { Text(stringResource(R.string.zt_network_id)) },
+                        supportingText = {
+                            Text(if (duplicate) tr("This network is already saved", "该网络已添加")
+                                else tr("16 hexadecimal characters", "16 位十六进制字符"))
+                        },
+                        isError = duplicate || (network.trim().length >= 16 && valid == null),
+                    )
+                    OutlinedTextField(
+                        networkLabel, { networkLabel = it.take(80) }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(stringResource(R.string.zt_network_label)) },
+                    )
+                    if (info.isNotBlank()) Text(info, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAdd = false }, enabled = !busy) { Text(tr("Cancel", "取消")) }
+            },
+            confirmButton = {
+                Button(
+                    enabled = loaded && !busy && valid != null && !duplicate,
+                    modifier = Modifier.testTag("zt_apply"),
+                    onClick = {
+                        val candidate = config.addNetwork(valid ?: return@Button, label = networkLabel)
+                        if (candidate == null) {
+                            showAdd = false
+                            info = tr("Could not add network", "无法添加网络")
+                        } else persist(candidate, false) {
+                            showAdd = false
+                            candidate.networkList().firstOrNull { it.id == valid }?.let(::edit)
+                        }
+                    },
+                ) { Text(stringResource(R.string.common_save)) }
+            },
+        )
+    }
     val heading = when (page) {
-        "add" -> tr("Join network", "加入网络")
         "detail" -> tr("Network details", "网络详情")
-        "moons" -> tr("Moon orbit", "Moon 入轨")
-        "peers" -> tr("Peers", "节点列表")
         "apps" -> stringResource(R.string.zt_apps_title)
-        else -> "ZeroTier"
+        else -> stringResource(R.string.tab_zerotier)
     }
     MeowzAndroidScaffold(
         title = heading,
         navigationIcon = {
-            if (page != "networks") TextButton(onClick = ::up) { Text(tr("Back", "返回")) }
+            if (tab == null) {
+                TextButton(onClick = ::up) { Text(tr("Back", "返回")) }
+            } else {
+                Icon(RustTierIcon, contentDescription = null, tint = MaterialTheme.meowzAndroid.accent,
+                    modifier = Modifier.padding(start = 16.dp).size(26.dp))
+            }
         },
         actions = {
-            if (page == "networks") {
-                TextButton(enabled = loaded && !busy, modifier = Modifier.testTag("zt_add"), onClick = ::resetAdd) { Text("+") }
-                TextButton(onClick = { more = true }) { Text("⋮") }
-                DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
-                    DropdownMenuItem(text = { Text(tr("Peers", "节点列表")) }, onClick = {
-                        more = false
-                        page = "peers"
-                        info = ""
-                    })
-                    DropdownMenuItem(text = { Text(tr("Moon orbit", "Moon 入轨")) }, onClick = {
-                        more = false
-                        page = "moons"
-                        info = ""
-                    })
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.zt_apps_title)) },
-                        enabled = loaded && !busy,
-                        onClick = {
-                            more = false
-                            appMode = ZeroTierAppMode.fromStored(config.appMode)
-                            appSelection = ArrayList(config.packages)
-                            appQuery = ""
-                            showSystemApps = false
-                            page = "apps"
-                            info = ""
-                        },
-                    )
-                }
-            } else if (page == "apps") {
+            if (page == "apps") {
                 AppPickerMenu(
                     state = appPickerState,
                     enabled = loaded && !busy && appMode != ZeroTierAppMode.All,
@@ -423,7 +486,7 @@ internal fun ZeroTierRoute(bottomBar: @Composable () -> Unit) {
                 }
             }
         },
-        bottomBar = { if (page == "networks") bottomBar() },
+        bottomBar = { if (tab != null) bottomBar() },
     ) { padding ->
         if (page == "apps") {
             ZeroTierAppRules(
@@ -438,217 +501,266 @@ internal fun ZeroTierRoute(bottomBar: @Composable () -> Unit) {
             )
             return@MeowzAndroidScaffold
         }
-        LazyColumn(
-            modifier = Modifier.padding(padding).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (info.isNotEmpty()) item {
-                Text(info, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(8.dp))
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            if (tab != null) RustTierTabs(tab) {
+                page = it.route
+                info = ""
             }
-            if (page == "networks") {
-                if (currentNode?.node != null) item {
-                    Text("Node ID: " + currentNode.node, modifier = Modifier.padding(vertical = 8.dp))
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (info.isNotEmpty()) item {
+                    Text(info, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(8.dp))
                 }
-                if (loaded && config.networkList().isEmpty()) item {
-                    Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(tr("No saved networks", "没有已添加的网络"))
-                        TextButton(onClick = ::resetAdd) { Text(tr("Add a network", "添加网络")) }
+                if (page == "networks") {
+                    item {
+                        Button(enabled = loaded && !busy, modifier = Modifier.testTag("zt_add"), onClick = ::resetAdd) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(stringResource(R.string.zt_add_network), modifier = Modifier.padding(start = 6.dp))
+                        }
                     }
-                }
-                items(config.networkList(), key = { it.id }) { row ->
-                    val selected = config.enabled && config.network == row.id
-                    val runtime = currentNode?.takeIf { it.network == row.id }
-                    Column {
-                        Row(
-                            Modifier.fillMaxWidth().combinedClickable(
+                    if (loaded && savedNetworks.isEmpty()) item {
+                        Text(tr("No saved networks", "没有已添加的网络"), color = MaterialTheme.meowzAndroid.mutedText)
+                    }
+                    items(savedNetworks, key = { it.id }) { row ->
+                        val selected = vpnActive && config.enabled && config.network == row.id
+                        val runtime = currentNode?.takeIf { it.network == row.id }
+                        val title = row.label.ifBlank { runtime?.name ?: row.id }
+                        val switchLabel = tr("Enable $title", "启用 $title")
+                        GlassCard(
+                            modifier = Modifier.fillMaxWidth().combinedClickable(
                                 onClick = { edit(row) },
                                 onLongClick = { rowMenu = row.id },
-                            ).padding(horizontal = 4.dp, vertical = 9.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            ),
                         ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(runtime?.name ?: row.id, style = MaterialTheme.typography.titleMedium)
-                                if (runtime?.name != null) Text(row.id, style = MaterialTheme.typography.bodySmall)
-                                val label = if (selected && runtime == null && vpn != BaseService.State.Stopped) {
-                                    tr("Connecting", "正在连接")
-                                } else statusText(runtime, zh)
-                                Text(label, style = MaterialTheme.typography.bodySmall)
-                                runtime?.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                            }
-                            Switch(
-                                checked = selected && vpn != BaseService.State.Stopped,
-                                enabled = loaded && !busy,
-                                modifier = Modifier.testTag("zt_network_switch"),
-                                onCheckedChange = { on ->
-                                    val candidate = if (on) config.activateNetwork(row.id) else config.copy(enabled = false)
-                                    if (candidate != null) persist(candidate, on || vpn.canStop)
-                                },
-                            )
-                        }
-                        HorizontalDivider()
-                        DropdownMenu(expanded = rowMenu == row.id, onDismissRequest = { rowMenu = null }) {
-                            DropdownMenuItem(text = { Text(tr("Copy network ID", "复制网络 ID")) }, onClick = {
-                                rowMenu = null
-                                copyId(row.id)
-                            })
-                            DropdownMenuItem(text = { Text(tr("Delete network", "删除网络")) }, enabled = !busy, onClick = {
-                                rowMenu = null
-                                removeNetwork = row.id
-                            })
-                        }
-                    }
-                }
-            }
-            if (page == "add") item {
-                Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    val valid = OverlaySettings.normalizedNetworkId(network)
-                    Text(tr("Network ID", "网络 ID"), style = MaterialTheme.typography.titleMedium)
-                    OutlinedTextField(
-                        network, { network = it.take(32) }, singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("zt_network_id"),
-                        supportingText = { Text(tr("16 hexadecimal characters", "16 位十六进制字符")) },
-                        isError = network.isNotBlank() && network.trim().length >= 16 && valid == null,
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(defaultRoute, { defaultRoute = it }, enabled = valid != null)
-                        Text(tr("Route all IPv4 traffic through ZeroTier", "通过 ZeroTier 路由全部 IPv4 流量"))
-                    }
-                    dnsOptions()
-                    Button(enabled = loaded && !busy && valid != null && dnsServers != null, modifier = Modifier.testTag("zt_apply"), onClick = {
-                        val id = valid ?: return@Button
-                        if (config.networkList().any { it.id == id }) {
-                            info = tr("This network is already saved", "该网络已添加")
-                        } else {
-                            val candidate = config.addNetwork(id, defaultRoute, dnsMode, dnsServers ?: return@Button)
-                            if (candidate == null) info = tr("Cannot add another network", "无法添加更多网络")
-                            else persist(candidate, false) { up() }
-                        }
-                    }) { Text(tr("Join network", "加入网络")) }
-                }
-            }
-            if (page == "detail") item {
-                val runtime = currentNode?.takeIf { it.network == detail }
-                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(runtime?.name ?: detail, style = MaterialTheme.typography.titleLarge)
-                    if (runtime?.name != null) Text(detail)
-                    Text(statusText(runtime, zh), style = MaterialTheme.typography.titleMedium)
-                    runtime?.node?.let { Text("Node ID: $it") }
-                    runtime?.ip?.let { Text(tr("Assigned IPv4: $it", "分配的 IPv4：$it")) }
-                    runtime?.mac?.let { Text("MAC: $it") }
-                    runtime?.mtu?.let { Text("MTU: $it") }
-                    runtime?.publicNetwork?.let {
-                        Text(if (it) tr("Type: Public", "类型：公开") else tr("Type: Private", "类型：私有"))
-                    }
-                    runtime?.broadcast?.let {
-                        Text(tr("Broadcast", "广播") + ": " + if (it) tr("On", "开启") else tr("Off", "关闭"))
-                    }
-                    runtime?.bridging?.let {
-                        Text(tr("Bridging", "桥接") + ": " + if (it) tr("Allowed", "允许") else tr("Not allowed", "不允许"))
-                    }
-                    runtime?.nameservers?.takeIf { it.isNotEmpty() }?.let { servers ->
-                        Text(tr("DNS servers", "DNS 服务器") + ": " + servers.joinToString())
-                    }
-                    runtime?.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    if (!runtime?.managedRoutes.isNullOrEmpty()) {
-                        HorizontalDivider()
-                        Text(tr("Managed routes", "控制器下发的路由"), style = MaterialTheme.typography.titleMedium)
-                        runtime?.managedRoutes?.distinct()?.forEach { Text(it) }
-                    }
-                    if (!runtime?.effectiveRoutes.isNullOrEmpty()) {
-                        Text(tr("Routes handled by meowz", "meowz 接管的路由"), style = MaterialTheme.typography.titleMedium)
-                        runtime?.effectiveRoutes?.forEach { Text(it) }
-                    }
-                    HorizontalDivider()
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(defaultRoute, { defaultRoute = it }, enabled = !busy)
-                        Text(tr("Route all IPv4 traffic through ZeroTier", "通过 ZeroTier 路由全部 IPv4 流量"))
-                    }
-                    dnsOptions()
-                    Text(tr("Advanced", "高级"), style = MaterialTheme.typography.titleMedium)
-                    OutlinedTextField(
-                        routes, { routes = it.take(8192) }, modifier = Modifier.fillMaxWidth(),
-                        label = { Text(tr("Limit IPv4 routes", "限制 IPv4 路由")) },
-                        supportingText = { Text(tr("Leave blank to follow the controller’s non-default IPv4 routes.", "留空则采用控制器下发的非默认 IPv4 路由。")) },
-                    )
-                    TextButton(enabled = !busy && dnsServers != null, onClick = {
-                        val selected = routes.split('\n', ',', ';').map(String::trim).filter(String::isNotEmpty)
-                        val candidate = config.changeNetworkRoutes(detail, selected, defaultRoute, dnsMode, dnsServers ?: emptyList())
-                        if (candidate == null) info = tr("Enter valid non-default IPv4 CIDRs", "请输入有效的非默认 IPv4 网段")
-                        else persist(candidate, config.enabled && config.network == detail && vpn.canStop)
-                    }) { Text(tr("Save", "保存")) }
-                    TextButton(onClick = { copyId(detail) }) { Text(tr("Copy network ID", "复制网络 ID")) }
-                    TextButton(enabled = !busy, onClick = { removeNetwork = detail }) { Text(tr("Delete network", "删除网络")) }
-                }
-            }
-            if (page == "peers") {
-                val peers = currentNode?.peers.orEmpty()
-                if (peers.isEmpty()) item {
-                    Text(tr("No peers yet", "暂无节点"), modifier = Modifier.padding(12.dp))
-                }
-                items(peers, key = { it.address }) { peer ->
-                    Column(Modifier.fillMaxWidth().padding(vertical = 9.dp)) {
-                        Text(peer.address, style = MaterialTheme.typography.titleMedium)
-                        val latency = peer.latency?.let { " · $it ms" }.orEmpty()
-                        val activity = if (peer.seen) tr("Seen recently", "近期收到数据") else tr("No recent traffic", "近期无流量")
-                        Text(peer.role + latency + " · " + activity, style = MaterialTheme.typography.bodySmall)
-                        HorizontalDivider()
-                    }
-                }
-            }
-            if (page == "moons") item {
-                GlassCard {
-                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(tr("Moon orbit", "Moon 入轨"), style = MaterialTheme.typography.titleMedium)
-                        for (entry in config.moons) {
                             Row(
                                 Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(entry.world)
-                                    Text(
-                                        if (entry.seed == null) tr("Imported file", "文件导入") else tr("Manual seed", "手动 Seed"),
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
-                                    val roots = actual?.moons?.firstOrNull { it.world == entry.world }?.roots.orEmpty()
-                                    if (roots.isEmpty()) {
-                                        Text(tr("World not loaded", "尚未加载 World"), style = MaterialTheme.typography.bodySmall)
-                                    } else for (root in roots) {
-                                        Text(
-                                            root.address + " · " + if (root.recentRx) {
-                                                tr("Recently received", "近期收到数据")
-                                            } else {
-                                                tr("Loaded, no recent packets", "已加载，近期无接收")
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                        )
-                                    }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text(title, style = MaterialTheme.typography.titleMedium)
+                                    if (title != row.id) Text(row.id, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                                    NetworkStatusBadge(runtime, zh, connecting = selected && runtime == null)
+                                    runtime?.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                                 }
-                                TextButton(enabled = loaded && !busy, onClick = {
-                                    persist(config.copy(moons = config.moons.filter { it.world != entry.world }), config.enabled && vpn.canStop)
-                                }) { Text(tr("Remove", "移除")) }
+                                Switch(
+                                    checked = selected,
+                                    enabled = loaded && !busy,
+                                    modifier = Modifier.testTag("zt_network_switch").semantics { contentDescription = switchLabel },
+                                    onCheckedChange = { setNetworkEnabled(row.id, it) },
+                                )
+                            }
+                            DropdownMenu(expanded = rowMenu == row.id, onDismissRequest = { rowMenu = null }) {
+                                DropdownMenuItem(text = { Text(tr("Copy network ID", "复制网络 ID")) }, onClick = {
+                                    rowMenu = null
+                                    copyId(row.id)
+                                })
+                                DropdownMenuItem(text = { Text(tr("Delete network", "删除网络")) }, enabled = !busy, onClick = {
+                                    rowMenu = null
+                                    removeNetwork = row.id
+                                })
                             }
                         }
-                        TextButton(
-                            enabled = loaded && !busy && config.moons.size < 32,
-                            onClick = { chooseMoon.launch(arrayOf("*/*")) },
-                        ) { Text(tr("Import .moon file", "导入 .moon 文件")) }
-                        OutlinedTextField(moonWorld, { moonWorld = it.take(20) }, label = { Text("World ID") },
-                            singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(moonSeed, { moonSeed = it.take(15) }, label = { Text("Seed") },
-                            singleLine = true, modifier = Modifier.fillMaxWidth())
-                        TextButton(enabled = loaded && !busy && moonWorld.isNotBlank() && moonSeed.isNotBlank(), onClick = {
-                            val moon = MoonSetting(moonWorld, moonSeed).normalized()
-                            if (moon == null) info = tr("Invalid World ID or Seed", "World ID 或 Seed 无效")
-                            else {
-                                persist(config.copy(moons = config.moons.filter { it.world != moon.world } + moon),
-                                    config.enabled && vpn.canStop)
-                                moonWorld = ""
-                                moonSeed = ""
+                    }
+                }
+                if (page == "detail") item {
+                    val row = savedNetworks.firstOrNull { it.id == detail } ?: return@item
+                    val runtime = currentNode?.takeIf { it.network == detail }
+                    val selected = vpnActive && config.enabled && config.network == detail
+                    val title = row.label.ifBlank { runtime?.name ?: detail }
+                    val enable = tr("Enable this network", "启用此网络")
+                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(title, style = MaterialTheme.typography.headlineSmall)
+                        if (title != detail) Text(detail, fontFamily = FontFamily.Monospace)
+                        GlassCard(Modifier.fillMaxWidth()) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(enable, style = MaterialTheme.typography.titleMedium)
+                                    NetworkStatusBadge(runtime, zh, connecting = selected && runtime == null)
+                                }
+                                Switch(
+                                    checked = selected,
+                                    onCheckedChange = { setNetworkEnabled(detail, it) },
+                                    enabled = loaded && !busy,
+                                    modifier = Modifier.testTag("rusttier_detail_switch").semantics { contentDescription = enable },
+                                )
                             }
-                        }) { Text(tr("Save Moon", "保存 Moon")) }
+                        }
+                        runtime?.node?.let { Text("Node ID: $it") }
+                        runtime?.ip?.let { Text(tr("Assigned IPv4: $it", "分配的 IPv4：$it")) }
+                        runtime?.mac?.let { Text("MAC: $it") }
+                        runtime?.mtu?.let { Text("MTU: $it") }
+                        runtime?.publicNetwork?.let {
+                            Text(if (it) tr("Type: Public", "类型：公开") else tr("Type: Private", "类型：私有"))
+                        }
+                        runtime?.broadcast?.let {
+                            Text(tr("Broadcast", "广播") + ": " + if (it) tr("On", "开启") else tr("Off", "关闭"))
+                        }
+                        runtime?.bridging?.let {
+                            Text(tr("Bridging", "桥接") + ": " + if (it) tr("Allowed", "允许") else tr("Not allowed", "不允许"))
+                        }
+                        runtime?.nameservers?.takeIf { it.isNotEmpty() }?.let { servers ->
+                            Text(tr("DNS servers", "DNS 服务器") + ": " + servers.joinToString())
+                        }
+                        runtime?.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        if (!runtime?.managedRoutes.isNullOrEmpty()) {
+                            HorizontalDivider()
+                            Text(tr("Managed routes", "控制器下发的路由"), style = MaterialTheme.typography.titleMedium)
+                            runtime?.managedRoutes?.distinct()?.forEach { Text(it) }
+                        }
+                        if (!runtime?.effectiveRoutes.isNullOrEmpty()) {
+                            Text(tr("Routes handled by meowz", "meowz 接管的路由"), style = MaterialTheme.typography.titleMedium)
+                            runtime?.effectiveRoutes?.forEach { Text(it) }
+                        }
+                        HorizontalDivider()
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(defaultRoute, { defaultRoute = it }, enabled = !busy)
+                            Text(tr("Route all IPv4 traffic through RustTier", "通过 RustTier 路由全部 IPv4 流量"))
+                        }
+                        dnsOptions()
+                        Text(tr("Advanced", "高级"), style = MaterialTheme.typography.titleMedium)
+                        OutlinedTextField(
+                            routes, { routes = it.take(8192) }, modifier = Modifier.fillMaxWidth(),
+                            label = { Text(tr("Limit IPv4 routes", "限制 IPv4 路由")) },
+                            supportingText = { Text(tr("Leave blank to follow the controller’s non-default IPv4 routes.", "留空则采用控制器下发的非默认 IPv4 路由。")) },
+                        )
+                        TextButton(enabled = !busy && dnsServers != null, onClick = {
+                            val selected = routes.split('\n', ',', ';').map(String::trim).filter(String::isNotEmpty)
+                            val candidate = config.changeNetworkRoutes(detail, selected, defaultRoute, dnsMode, dnsServers ?: emptyList())
+                            if (candidate == null) info = tr("Enter valid non-default IPv4 CIDRs", "请输入有效的非默认 IPv4 网段")
+                            else persist(candidate, config.enabled && config.network == detail && vpn.canStop)
+                        }) { Text(tr("Save", "保存")) }
+                        if (editingLabel) {
+                            OutlinedTextField(
+                                networkLabel, { networkLabel = it.take(80) }, singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text(stringResource(R.string.zt_network_label)) },
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = { editingLabel = false }) { Text(tr("Cancel", "取消")) }
+                                Button(enabled = !busy, onClick = {
+                                    val candidate = config.renameNetwork(detail, networkLabel)
+                                    if (candidate != null) persist(candidate, false) { editingLabel = false }
+                                    else info = tr("Invalid network label", "网络名称无效")
+                                }) { Text(stringResource(R.string.common_save)) }
+                            }
+                        } else {
+                            OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = !busy, onClick = {
+                                networkLabel = row.label
+                                editingLabel = true
+                            }) { Text(stringResource(R.string.zt_edit_label)) }
+                        }
+                        TextButton(onClick = { copyId(detail) }) { Text(tr("Copy network ID", "复制网络 ID")) }
+                        TextButton(enabled = !busy, onClick = { removeNetwork = detail }) { Text(tr("Delete network", "删除网络")) }
+                    }
+                }
+                if (page == "diagnostics") item {
+                    RustTierDiagnostics(currentNode, statusText(currentNode, zh))
+                }
+                if (page == "settings") item {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        RustTierSettings(canEditAppRules = loaded && !busy, openMoons = {
+                            page = "peers"
+                            info = ""
+                        }, openAppRules = ::openAppRules)
+                    }
+                }
+                if (page == "peers") item {
+                    GlassCard {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(stringResource(R.string.zt_moon_orbits), style = MaterialTheme.typography.titleMedium)
+                            for (entry in config.moons) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(entry.world)
+                                        Text(
+                                            if (entry.seed == null) tr("Imported file", "文件导入") else tr("Manual seed", "手动 Seed"),
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                        val roots = actual?.moons?.firstOrNull { it.world == entry.world }?.roots.orEmpty()
+                                        if (roots.isEmpty()) {
+                                            Text(tr("World not loaded", "尚未加载 World"), style = MaterialTheme.typography.bodySmall)
+                                        } else for (root in roots) {
+                                            Text(
+                                                root.address + " · " + if (root.recentRx) {
+                                                    tr("Recently received", "近期收到数据")
+                                                } else {
+                                                    tr("Loaded, no recent packets", "已加载，近期无接收")
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                            )
+                                        }
+                                    }
+                                    TextButton(enabled = loaded && !busy, onClick = {
+                                        persist(config.copy(moons = config.moons.filter { it.world != entry.world }), config.enabled && vpn.canStop)
+                                    }) { Text(tr("Remove", "移除")) }
+                                }
+                            }
+                            TextButton(
+                                enabled = loaded && !busy && config.moons.size < 32,
+                                onClick = { chooseMoon.launch(arrayOf("*/*")) },
+                            ) { Text(tr("Import .moon file", "导入 .moon 文件")) }
+                            if (showMoonForm) {
+                                OutlinedTextField(moonSeed, { moonSeed = it.take(15) }, label = { Text("Seed") },
+                                    singleLine = true, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(moonWorld, { moonWorld = it.take(20) }, label = { Text("World ID") },
+                                    supportingText = { Text(tr("Leave blank to use the seed ID.", "留空时使用 Seed ID。")) },
+                                    singleLine = true, modifier = Modifier.fillMaxWidth())
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(onClick = { showMoonForm = false }) { Text(tr("Cancel", "取消")) }
+                                    Button(enabled = loaded && !busy && moonSeed.isNotBlank() && config.moons.size < 32, onClick = {
+                                        val moon = MoonSetting(moonWorld.ifBlank { moonSeed }, moonSeed).normalized()
+                                        when {
+                                            moon == null -> info = tr("Invalid World ID or Seed", "World ID 或 Seed 无效")
+                                            config.moons.any { it.world == moon.world } ->
+                                                info = tr("Remove the existing entry before replacing that World ID", "请先移除同一 World ID，再重新添加")
+                                            else -> persist(config.copy(moons = config.moons + moon), config.enabled && vpn.canStop) {
+                                                moonWorld = ""
+                                                moonSeed = ""
+                                                showMoonForm = false
+                                            }
+                                        }
+                                    }) { Text(tr("Save Moon", "保存 Moon")) }
+                                }
+                            } else {
+                                OutlinedButton(enabled = loaded && !busy && config.moons.size < 32, onClick = {
+                                    showMoonForm = true
+                                }) { Text(tr("Add Moon by seed", "通过 Seed 添加 Moon")) }
+                            }
+                        }
+                    }
+                }
+                if (page == "peers") {
+                    val peers = currentNode?.peers.orEmpty()
+                    if (peers.isEmpty()) item {
+                        Text(tr("No peers yet", "暂无节点"), modifier = Modifier.padding(12.dp))
+                    }
+                    items(peers, key = { it.address }) { peer ->
+                        GlassCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp)) {
+                            val colors = MaterialTheme.meowzAndroid
+                            val tone = when (peer.role.lowercase()) {
+                                "planet" -> colors.accent
+                                "moon" -> colors.ginger
+                                else -> colors.mutedText
+                            }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(peer.address, Modifier.weight(1f), fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.titleSmall)
+                                RustTierStatusBadge(peer.role, tone)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                val activity = if (peer.seen) tr("Seen recently", "近期收到数据") else tr("No recent traffic", "近期无流量")
+                                Text(activity, color = colors.mutedText, style = MaterialTheme.typography.bodySmall)
+                                peer.latency?.let { Text("$it ms", style = MaterialTheme.typography.bodySmall) }
+                            }
+                        }
                     }
                 }
             }

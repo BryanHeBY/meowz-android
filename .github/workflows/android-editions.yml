@@ -6,6 +6,10 @@ on:
       - 'buildSrc/**'
       - 'core/**'
       - 'mobile/**'
+      - 'rusttier-perapp/**'
+      - 'rusttier-ui/**'
+      - 'rusttier-sdk-ui/**'
+      - 'gradle/meowz-android-bundle.properties'
       - 'tools/verify-android-edition.py'
       - 'tools/verify-meowz-release-link.sh'
       - 'tools/gradle-ci.sh'
@@ -15,6 +19,10 @@ on:
       - 'buildSrc/**'
       - 'core/**'
       - 'mobile/**'
+      - 'rusttier-perapp/**'
+      - 'rusttier-ui/**'
+      - 'rusttier-sdk-ui/**'
+      - 'gradle/meowz-android-bundle.properties'
       - 'tools/verify-android-edition.py'
       - 'tools/verify-meowz-release-link.sh'
       - 'tools/gradle-ci.sh'
@@ -70,7 +78,8 @@ jobs:
       - name: Test and build
         run: |
           bash tools/gradle-ci.sh -PTARGET_ABI=arm64 -PCARGO_PROFILE=debug \
-            :core:testDebugUnitTest :mobile:testDebugUnitTest :mobile:assembleDebug
+            :core:testDebugUnitTest :mobile:testDebugUnitTest :rusttier-perapp:testDebugUnitTest :rusttier-ui:testDebugUnitTest :rusttier-sdk-ui:testDebugUnitTest \
+            :mobile:assembleDebug
       - name: Verify packaged MeowZ release
         run: |
           python3 tools/verify-android-edition.py full \

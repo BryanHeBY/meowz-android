@@ -22,6 +22,7 @@ import io.github.bryanheby.meowz.android.preference.ExitIpPreference
 import io.github.bryanheby.meowz.android.preference.RouteModeStore
 import io.github.bryanheby.meowz.android.preference.ThemeModePreference
 import io.github.bryanheby.meowz.android.repo.ConfigValidator
+import io.github.bryanheby.meowz.android.bg.hostedAppCaptureIssues
 import io.github.bryanheby.meowz.android.repo.InstalledAppsRepository
 import io.github.bryanheby.meowz.android.repo.PerAppRepository
 import io.github.bryanheby.meowz.android.repo.ProfileRepository
@@ -44,6 +45,7 @@ import io.github.bryanheby.meowz.android.ui.screens.logs.LogsViewModel
 import io.github.bryanheby.meowz.android.ui.screens.overrideconfig.ConfigurationOverrideViewModel
 import io.github.bryanheby.meowz.android.ui.screens.perapp.PerAppProxyViewModel
 import io.github.bryanheby.meowz.android.ui.nav.Dest
+import io.github.bryanheby.meowz.android.ui.nav.MeowzRustTierHost
 import io.github.bryanheby.meowz.android.ui.screens.proxies.ProxyDetailViewModel
 import io.github.bryanheby.meowz.android.ui.screens.proxies.ProxyGroupsViewModel
 import io.github.bryanheby.meowz.android.ui.screens.providers.ProxyServersViewModel
@@ -125,6 +127,10 @@ object AppGraph {
             read = { StartOnBoot.isEnabled(appContext) },
             write = { StartOnBoot.setEnabled(appContext, it) },
         )
+    }
+
+    val rustTierHost: MeowzRustTierHost by lazy {
+        MeowzRustTierHost(appContext, vpn, scope)
     }
 
     fun init(context: Context) {
@@ -229,7 +235,9 @@ object AppGraph {
                 )
 
                 PerAppProxyViewModel::class.java ->
-                    PerAppProxyViewModel(perApp, installedApps, analytics)
+                    PerAppProxyViewModel(perApp, installedApps, analytics, vpn.hostedMode) { mode, packages ->
+                        hostedAppCaptureIssues(appContext, mode, packages)
+                    }
 
                 YamlEditorViewModel::class.java ->
                     YamlEditorViewModel(extras.createSavedStateHandle(), profiles, configValidator, analytics)

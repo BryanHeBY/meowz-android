@@ -2,6 +2,7 @@ package io.github.bryanheby.meowz.android.ui
 
 import android.provider.Settings
 import io.github.bryanheby.meowz.android.bg.ServiceNotification
+import org.rusttier.android.ui.RustTierAppScreen
 
 import android.app.Activity
 import android.content.Intent
@@ -9,6 +10,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -25,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -68,8 +74,14 @@ import io.github.bryanheby.meowz.android.bg.BaseService
 import io.github.bryanheby.meowz.android.traffic.TrafficGroup
 import io.github.bryanheby.meowz.android.ui.components.MeowzAndroidScaffold
 import io.github.bryanheby.meowz.android.ui.nav.Dest
+import io.github.bryanheby.meowz.android.ui.nav.ObserveMeowzRustTier
+import io.github.bryanheby.meowz.android.core.BuildConfig as CoreBuildConfig
+import io.github.bryanheby.meowz.android.ui.nav.RustTierUiDestination
 import io.github.bryanheby.meowz.android.ui.nav.TABS
 import io.github.bryanheby.meowz.android.ui.nav.trafficDrillDown
+import io.github.bryanheby.meowz.android.ui.theme.MeowzAndroidDarkColors
+import io.github.bryanheby.meowz.android.ui.theme.LocalMeowzAndroidColors
+import io.github.bryanheby.meowz.android.ui.theme.MeowzRustTierTheme
 import io.github.bryanheby.meowz.android.ui.screens.connections.ConnectionDetailScreen
 import io.github.bryanheby.meowz.android.ui.screens.connections.ConnectionDetailViewModel
 import io.github.bryanheby.meowz.android.ui.screens.connections.ConnectionsActions
@@ -91,6 +103,7 @@ import io.github.bryanheby.meowz.android.ui.screens.perapp.AppPickerMenu
 import io.github.bryanheby.meowz.android.ui.screens.overrideconfig.ConfigurationOverrideRoute
 import io.github.bryanheby.meowz.android.ui.screens.perapp.PerAppProxyScreen
 import io.github.bryanheby.meowz.android.ui.screens.perapp.PerAppProxyViewModel
+import io.github.bryanheby.meowz.android.ui.screens.proxies.AdaptiveMemberProbeAction
 import io.github.bryanheby.meowz.android.ui.screens.proxies.ProxyDetailScreen
 import io.github.bryanheby.meowz.android.ui.screens.proxies.ProxyDetailViewModel
 import io.github.bryanheby.meowz.android.ui.screens.proxies.ProxyGroupsScreen
@@ -223,6 +236,12 @@ private fun MeowzAndroidNavHost(
     }
     val scope = rememberCoroutineScope()
 
+
+    ObserveMeowzRustTier(AppGraph.rustTierHost)
+    LaunchedEffect(Unit) {
+        AppGraph.rustTierHost.uiMessages.collect { snackbarHost.showSnackbar(it) }
+    }
+
     NavHost(navController = navController, startDestination = Dest.Home) {
         composable<Dest.Home> {
             HomeRoute(
@@ -233,15 +252,64 @@ private fun MeowzAndroidNavHost(
                 },
                 onProxyServers = { navController.navigate(Dest.ProxyServers) },
                 onZeroTier = { ZeroTierUi.tab?.let { navController.navigateToTab(it.dest) } },
+                onOpenRustTier = if (CoreBuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+                    { navController.navigateToTab(RustTierUiDestination) }
+                } else null,
                 onRules = { navController.navigate(Dest.Rules()) },
                 onOpenTraffic = { route -> navController.navigate(route) },
                 bottomBar = { BottomBar(navController, onTab) },
             )
         }
+        composable<RustTierUiDestination> {
+            if (CoreBuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+                val darkTheme = LocalMeowzAndroidColors.current == MeowzAndroidDarkColors
+                val lifecycle = LocalLifecycleOwner.current.lifecycle
+                var peerPage by rememberSaveable { mutableStateOf(false) }
+                LaunchedEffect(Unit) { AppGraph.rustTierHost.onTabOpened() }
+                androidx.compose.runtime.DisposableEffect(lifecycle, peerPage) {
+                    fun sync() = AppGraph.rustTierHost.onForegroundChanged(
+                        visible = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+                        observePeers = peerPage && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+                    )
+                    val observer = androidx.lifecycle.LifecycleEventObserver { _, _ -> sync() }
+                    lifecycle.addObserver(observer)
+                    sync()
+                    onDispose {
+                        lifecycle.removeObserver(observer)
+                        AppGraph.rustTierHost.onForegroundChanged(visible = false, observePeers = false)
+                    }
+                }
+                Scaffold(
+                    modifier = Modifier.fillMaxSize().imePadding(),
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    bottomBar = { BottomBar(navController, onTab) },
+                    snackbarHost = { SnackbarHost(snackbarHost) },
+                ) { hostPadding ->
+                    Box(
+                        Modifier.fillMaxSize()
+                            .padding(hostPadding)
+                            .consumeWindowInsets(hostPadding),
+                    ) {
+                        MeowzRustTierTheme(darkTheme = darkTheme) {
+                            RustTierAppScreen(
+                                host = AppGraph.rustTierHost,
+                                showBrandHeader = true,
+                                applyStatusBarsPadding = true,
+                                handleTopLevelTabBack = false,
+                                onPeerPageChanged = { peerPage = it },
+                                preferencesPrefix = "rtui_",
+                            )
+                        }
+                    }
+                }
+            }
+        }
         composable<Dest.ProxyGroups> {
             ProxyGroupsRoute(
                 snackbarHost = snackbarHost,
-                onOpenNode = { node, testUrl -> navController.navigate(Dest.ProxyDetail(node, testUrl)) },
+                onOpenNode = { node, testUrl, adaptiveGroup ->
+                    navController.navigate(Dest.ProxyDetail(node, testUrl, adaptiveGroup))
+                },
                 bottomBar = { BottomBar(navController, onTab) },
             )
         }
@@ -358,7 +426,14 @@ private fun MeowzAndroidNavHost(
             }
         }
         composable<Dest.Logbook> { LogbookRoute(onBack = navController::popBackStack) }
-        composable<Dest.ProxyDetail> { ProxyDetailRoute(onBack = navController::popBackStack) }
+        composable<Dest.ProxyDetail> { entry ->
+            val route = entry.toRoute<Dest.ProxyDetail>()
+            val groupViewModel: ProxyGroupsViewModel? = if (route.adaptiveGroup == null) null else {
+                val owner = remember(entry) { navController.getBackStackEntry<Dest.ProxyGroups>() }
+                viewModel(viewModelStoreOwner = owner, factory = AppGraph.viewModelFactory)
+            }
+            ProxyDetailRoute(route, groupViewModel, onBack = navController::popBackStack)
+        }
     }
 
     // A link is answered on the Subscriptions page, where the new subscription
@@ -428,6 +503,7 @@ private fun HomeRoute(
     onOpenSubscriptions: () -> Unit,
     onProxyServers: () -> Unit,
     onZeroTier: () -> Unit,
+    onOpenRustTier: (() -> Unit)?,
     onRules: () -> Unit,
     onOpenTraffic: (Dest) -> Unit,
     bottomBar: @Composable () -> Unit,
@@ -452,12 +528,17 @@ private fun HomeRoute(
     val askForNotifications = rememberNotificationPermissionRequest()
     val scope = rememberCoroutineScope()
     val startRefused = stringResource(R.string.home_start_refused)
+    val noProxyProfile = stringResource(io.github.bryanheby.meowz.android.core.R.string.vpn_start_select_profile)
+    val permissionDeclined = stringResource(R.string.home_vpn_permission_declined)
+    val stopRefused = stringResource(R.string.home_vpn_stop_refused)
+    val serviceIssue by AppGraph.vpn.serviceIssue.collectAsStateWithLifecycle()
+    var localVpnIssue by rememberSaveable { mutableStateOf<String?>(null) }
     ControllerActionNotice(viewModel.routeModeFailed, R.string.home_route_mode_failed, snackbarHost)
     val forwardingFailed = ZeroTierUi.forwardingError?.let { stringResource(it) }
 
     fun startVpn() {
         if (!startVpnService(context)) {
-            scope.launch { snackbarHost.showSnackbar(startRefused) }
+            localVpnIssue = startRefused
             return
         }
         // After the start, never before: the VPN must not wait on this answer.
@@ -468,12 +549,20 @@ private fun HomeRoute(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) startVpn()
+        else localVpnIssue = permissionDeclined
     }
 
     fun connect() {
         viewModel.onConnectRequested()
-        val intent = android.net.VpnService.prepare(context)
-        if (intent == null) startVpn() else vpnPermission.launch(intent)
+        localVpnIssue = null
+        try {
+            val intent = android.net.VpnService.prepare(context)
+            if (intent == null) startVpn() else vpnPermission.launch(intent)
+        } catch (_: SecurityException) {
+            localVpnIssue = permissionDeclined
+        } catch (_: android.content.ActivityNotFoundException) {
+            localVpnIssue = permissionDeclined
+        }
     }
 
     // The :vpn process can be killed while backgrounded, leaving stale state.
@@ -490,7 +579,7 @@ private fun HomeRoute(
     }
 
     MeowzAndroidScaffold(
-        title = stringResource(if (io.github.bryanheby.meowz.android.BuildConfig.ZEROTIER) R.string.app_name else R.string.app_name_lite),
+        title = stringResource(if (io.github.bryanheby.meowz.android.BuildConfig.ZEROTIER || CoreBuildConfig.RUSTTIER_PRIVATE_TRIAL) R.string.app_name else R.string.app_name_lite),
         bottomBar = bottomBar,
         actions = {
             IconButton(
@@ -507,8 +596,25 @@ private fun HomeRoute(
         HomeScreen(
             state = state,
             contentPadding = padding,
+            vpnIssue = localVpnIssue ?: serviceIssue,
             onToggle = { checked ->
-                if (checked) connect() else viewModel.onDisconnect(context)
+                if (CoreBuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+                    localVpnIssue = null
+                    if (checked) {
+                        if (state.hasProfile) connect() else localVpnIssue = noProxyProfile
+                    } else if (!io.github.bryanheby.meowz.android.bg.VpnService.stopProxy(context)) {
+                        localVpnIssue = stopRefused
+                    }
+                } else if (checked) {
+                    connect()
+                } else {
+                    localVpnIssue = null
+                    try {
+                        viewModel.onDisconnect(context)
+                    } catch (_: SecurityException) {
+                        localVpnIssue = stopRefused
+                    }
+                }
             },
             onToggleProxyForwarding = { enabled ->
                 if (forwardingFailed != null) scope.launch {
@@ -525,6 +631,7 @@ private fun HomeRoute(
             onOpenSubscriptions = onOpenSubscriptions,
             onProxyServers = onProxyServers,
             onZeroTier = onZeroTier,
+            onOpenRustTier = onOpenRustTier,
             onRules = onRules,
             topTraffic = topTrafficState,
             appIcon = AppGraph.installedApps::icon,
@@ -608,8 +715,11 @@ private fun SubscriptionsRoute(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val content = context.readText(uri)
+            val name = uri.lastPathSegment?.substringAfterLast('/') ?: "config"
             if (content != null) {
-                viewModel.import(uri.lastPathSegment?.substringAfterLast('/') ?: "config", content)
+                viewModel.import(name, content)
+            } else {
+                snackbarHost.showSnackbar(String.format(importFailedFmt, name))
             }
         }
     }
@@ -756,7 +866,7 @@ private fun ControllerActionNotice(
 @Composable
 private fun ProxyGroupsRoute(
     snackbarHost: SnackbarHostState,
-    onOpenNode: (node: String, testUrl: String?) -> Unit,
+    onOpenNode: (node: String, testUrl: String?, adaptiveGroup: String?) -> Unit,
     bottomBar: @Composable () -> Unit,
 ) {
     val viewModel: ProxyGroupsViewModel = viewModel(factory = AppGraph.viewModelFactory)
@@ -769,11 +879,11 @@ private fun ProxyGroupsRoute(
 
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { viewModel.stopTests() }
     ControllerActionNotice(viewModel.selectionFailed, R.string.proxy_groups_select_failed, snackbarHost)
-    ControllerActionNotice(viewModel.testFailed, R.string.proxy_detail_failed, snackbarHost)
     var showTips by rememberSaveable { mutableStateOf(false) }
 
     MeowzAndroidScaffold(
         title = stringResource(R.string.proxy_groups_title),
+        opaqueTopBar = true,
         bottomBar = bottomBar,
         actions = {
             IconButton(onClick = { showTips = true }, modifier = Modifier.testTag("proxy_groups_tips")) {
@@ -787,14 +897,16 @@ private fun ProxyGroupsRoute(
             onToggleExpanded = viewModel::onToggleExpanded,
             onSelectNode = viewModel::onSelectNode,
             onTestGroup = viewModel::onTestGroup,
-            onTestNode = viewModel::onTestNode,
             deepTesting = deepTesting,
             deepCancelling = deepCancelling,
             deepResults = deepResults,
             deepError = deepError,
             onDeepCancel = viewModel::onCancelDeepTest,
             onDeepDismiss = viewModel::dismissDeepResult,
-            onDeepTest = viewModel::onDeepTest,
+            onDeepTest = { g, m, d, u, a -> viewModel.onDeepTest(g, m, d, u, a) },
+            onDeepTestMembers = { group, members, download, upload, apply ->
+                viewModel.onDeepTest(group, null, download, upload, apply, members)
+            },
             onRetry = viewModel::onRetry,
             onOpenNode = onOpenNode,
         )
@@ -804,7 +916,11 @@ private fun ProxyGroupsRoute(
 }
 
 @Composable
-private fun ProxyDetailRoute(onBack: () -> Unit) {
+private fun ProxyDetailRoute(
+    route: Dest.ProxyDetail,
+    groupViewModel: ProxyGroupsViewModel?,
+    onBack: () -> Unit,
+) {
     val viewModel: ProxyDetailViewModel = viewModel(factory = AppGraph.viewModelFactory)
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -813,8 +929,33 @@ private fun ProxyDetailRoute(onBack: () -> Unit) {
         ProxyDetailScreen(
             state = state, contentPadding = padding, onTest = viewModel::test,
             onRetryDescription = viewModel::retryDescription,
+            adaptiveAction = {
+                if (route.adaptiveGroup != null && groupViewModel != null) {
+                    AdaptiveMemberProbe(route.adaptiveGroup, route.name, state.connected, groupViewModel)
+                }
+            },
         )
     }
+}
+
+@Composable
+private fun AdaptiveMemberProbe(group: String, member: String, connected: Boolean, model: ProxyGroupsViewModel) {
+    val testing by model.deepTesting.collectAsStateWithLifecycle()
+    val cancelling by model.deepCancelling.collectAsStateWithLifecycle()
+    val results by model.deepResults.collectAsStateWithLifecycle()
+    val error by model.deepError.collectAsStateWithLifecycle()
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.stopTests() }
+    AdaptiveMemberProbeAction(
+        member = member,
+        enabled = connected,
+        testing = testing,
+        cancelling = cancelling,
+        results = results,
+        failed = error,
+        onDismissResult = model::dismissDeepResult,
+        onCancel = { model.onCancelDeepTest(group) },
+        onConfirm = { download, upload, apply -> model.onDeepTest(group, member, download, upload, apply) },
+    )
 }
 
 @Composable
@@ -913,12 +1054,14 @@ private fun SettingsRoute(
 ) {
     val viewModel: SettingsViewModel = viewModel(factory = AppGraph.viewModelFactory)
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val vpnLifecycle by AppGraph.vpn.lifecycle.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     val upToDateFmt = stringResource(R.string.settings_update_latest)
     val checkFailedFmt = stringResource(R.string.settings_update_failed)
     val notificationFailed = stringResource(R.string.settings_vpn_notification_failed)
+    val bootFailed = stringResource(R.string.settings_boot_save_failed)
     val noApp = stringResource(R.string.settings_update_no_app)
 
     LaunchedEffect(viewModel) {
@@ -927,6 +1070,7 @@ private fun SettingsRoute(
                 is SettingsEvent.UpToDate -> String.format(upToDateFmt, event.version)
                 is SettingsEvent.UpdateCheckFailed -> String.format(checkFailedFmt, event.reason)
                 SettingsEvent.NotificationPreferenceFailed -> notificationFailed
+                SettingsEvent.BootPreferenceFailed -> bootFailed
             }
             snackbarHost.showSnackbar(message)
         }
@@ -936,6 +1080,7 @@ private fun SettingsRoute(
         SettingsScreen(
             state = state,
             contentPadding = padding,
+            tunAddresses = vpnLifecycle.tunAddresses,
             onPerAppProxy = onPerAppProxy,
             onShowExitIpChange = viewModel::onShowExitIpChange,
             onConfigurationOverride = onConfigurationOverride,
@@ -970,6 +1115,7 @@ private fun SettingsRoute(
 private fun PerAppProxyRoute(snackbarHost: SnackbarHostState, onBack: () -> Unit) {
     val viewModel: PerAppProxyViewModel = viewModel(factory = AppGraph.viewModelFactory)
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.onResume() }
     val context = LocalContext.current
     val clipboardText = rememberClipboardText()
 

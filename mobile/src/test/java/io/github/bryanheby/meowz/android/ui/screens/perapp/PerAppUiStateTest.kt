@@ -46,6 +46,29 @@ class PerAppUiStateTest {
     }
 
     @Test
+    fun savedAppMissingFromThePickerRemainsVisibleAndCanBeDeselected() {
+        val missing = "example.synthetic.removed"
+        val selected = setOf(missing, browser.packageName)
+        val draft = state.copy(selected = selected, retainSavedSelections = true)
+        assertEquals(listOf(missing, store.packageName, browser.packageName), draft.visibleApps.map { it.packageName })
+        assertEquals(setOf(browser.packageName), updateVisibleSelection(
+            selected,
+            draft.copy(query = missing).visibleApps,
+            AppSelectionAction.Deselect,
+        ))
+        assertEquals(selected, draft.selected)
+        assertEquals(listOf(browser), draft.copy(query = "browser").visibleApps)
+    }
+
+    @Test
+    fun anOrdinaryRowWinsOverTheSavedFallback() {
+        val selected = setOf(browser.packageName)
+        val draft = state.copy(selected = selected, retainSavedSelections = true)
+        assertEquals(listOf(store, browser), draft.visibleApps)
+        assertEquals(AppSelectionInspection("allow", selected), draft.inspection)
+    }
+
+    @Test
     fun selectAllStillAvoidsNewSystemPackagesAndDeselectClearsVisibleOnly() {
         val selected = setOf(services.packageName)
         val visible = listOf(store, browser)

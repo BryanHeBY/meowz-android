@@ -55,7 +55,10 @@ jobs:
           cache-read-only: ${{ github.event.repository.default_branch != github.ref_name }}
 
       - name: Unit tests
-        run: bash tools/gradle-ci.sh :core:testDebugUnitTest :mobile:testDebugUnitTest -PTARGET_ABI=x86_64 -PCARGO_PROFILE=debug
+        run: |
+          bash tools/gradle-ci.sh \
+            :core:testDebugUnitTest :mobile:testDebugUnitTest :rusttier-perapp:testDebugUnitTest :rusttier-ui:testDebugUnitTest :rusttier-sdk-ui:testDebugUnitTest \
+            -PTARGET_ABI=x86_64 -PCARGO_PROFILE=debug
 
       - name: Upload test reports
         if: failure()
@@ -65,6 +68,9 @@ jobs:
           path: |
             core/build/reports/tests/
             mobile/build/reports/tests/
+            rusttier-perapp/build/reports/tests/
+            rusttier-ui/build/reports/tests/
+            rusttier-sdk-ui/build/reports/tests/
 
   android-instrumented-test:
     if: inputs.unit_only != true

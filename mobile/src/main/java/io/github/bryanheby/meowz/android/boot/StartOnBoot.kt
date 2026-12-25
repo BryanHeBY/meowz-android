@@ -3,6 +3,7 @@ package io.github.bryanheby.meowz.android.boot
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import io.github.madeye.meow.boot.BootReceiver as RegisteredBootReceiver
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,16 +17,17 @@ import kotlinx.coroutines.flow.asStateFlow
  * wakes the app. Android keeps the state with the package, across updates.
  */
 object StartOnBoot {
-    private fun receiver(context: Context) = ComponentName(context, RegisteredBootReceiver::class.java)
+    private fun receiver(context: Context, rustTier: Boolean) =
+        ComponentName(context, if (rustTier) RustTierBootReceiver::class.java else RegisteredBootReceiver::class.java)
 
     /** Off until the switch first turns it on (the manifest's default). */
-    fun isEnabled(context: Context): Boolean =
-        context.packageManager.getComponentEnabledSetting(receiver(context)) ==
+    fun isEnabled(context: Context, rustTier: Boolean = false): Boolean =
+        context.packageManager.getComponentEnabledSetting(receiver(context, rustTier)) ==
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED
 
-    fun setEnabled(context: Context, enabled: Boolean) {
+    fun setEnabled(context: Context, enabled: Boolean, rustTier: Boolean = false) {
         context.packageManager.setComponentEnabledSetting(
-            receiver(context),
+            receiver(context, rustTier),
             // DISABLED, not DEFAULT: off stays off whatever a later manifest
             // declares.
             if (enabled) {
@@ -34,10 +36,15 @@ object StartOnBoot {
                 PackageManager.COMPONENT_ENABLED_STATE_DISABLED
             },
             // The user is in Settings; without it Android kills the app.
-            PackageManager.DONT_KILL_APP,
+            bootComponentWriteFlags(Build.VERSION.SDK_INT),
         )
     }
 }
+
+/** Persist the OS receiver switch before publishing a successful save on Android 11+. */
+internal fun bootComponentWriteFlags(apiLevel: Int): Int =
+    PackageManager.DONT_KILL_APP or
+        if (apiLevel >= Build.VERSION_CODES.R) PackageManager.SYNCHRONOUS else 0
 
 /**
  * [StartOnBoot] as a flow for Settings. Only Settings writes the state, so

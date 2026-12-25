@@ -101,22 +101,24 @@ jobs:
           python3 - "$RUNNER_TEMP/unsigned/build-info.json" <<'PY'
           import json
           import os
-          import re
           import sys
           from pathlib import Path
 
+          sys.path.insert(0, "tools")
+          from prepare_meowz_headers import PIN, read_pin
+
+          kernel_tag, kernel_digest = read_pin(PIN)
           bundle = json.loads(Path("core/build/meowz/android-bundle/manifest.json").read_text())
-          config = Path("core/build.gradle.kts").read_text()
-          def pin(name, pattern):
-              return re.search(rf'{name}\.set\("({pattern})"\)', config)[1]
+          if bundle.get("kernel_version") != kernel_tag.removeprefix("v"):
+              raise SystemExit(f"The prepared MeowZ bundle does not match {kernel_tag}")
 
           metadata = {
               "source": os.environ["SOURCE"],
               "versionName": os.environ["VERSION"],
               "versionCode": int(os.environ["VERSION_CODE"]),
               "kernel": {
-                  "tag": pin("releaseTag", r"v[0-9.]+"),
-                  "zipSha256": pin("archiveSha256", r"[a-f0-9]{64}"),
+                  "tag": kernel_tag,
+                  "zipSha256": kernel_digest,
                   "manifest": bundle,
               },
               "apks": {

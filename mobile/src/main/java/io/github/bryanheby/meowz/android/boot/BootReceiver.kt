@@ -9,7 +9,9 @@ import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import io.github.bryanheby.meowz.android.Core
+import io.github.bryanheby.meowz.android.MainActivity
 import io.github.bryanheby.meowz.android.R
+import io.github.bryanheby.meowz.android.core.BuildConfig as CoreBuildConfig
 import io.github.bryanheby.meowz.android.bg.VpnService
 import io.github.bryanheby.meowz.android.tile.StartRoute
 import io.github.bryanheby.meowz.android.tile.TileConnectActivity
@@ -22,30 +24,18 @@ import timber.log.Timber
 import io.github.bryanheby.meowz.android.core.R as CoreR
 
 /**
- * Settings' "Start on boot": connects the VPN once the device has booted.
- * The manifest declares this receiver disabled and the switch enables it
- * ([StartOnBoot]), so with the switch off a boot never wakes the app.
- *
- * The start is the Home switch's ([VpnService.start]), so the engine comes up
- * the way the user left it: the selected profile, the route mode, the node
- * picks the engine restores from its selector cache, per-app routing and
- * Built-in DNS. With meowz-android set as Android's always-on VPN the system starts it
- * too; whichever start arrives second finds the service running and is
- * ignored.
- *
- * Only BOOT_COMPLETED, which Android sends after the first unlock: the
- * profiles are in credential-encrypted storage, unreadable before that.
- *
- * Declared in `:vpn`, as the Quick Settings tile is, so a boot only starts the
- * lean process the service runs in. `App` skips the UI graph there, so
- * nothing here may touch `AppGraph`.
+ * Boot runs after first unlock in :vpn. The old component retains the proxy
+ * opt-in across upgrades. The second component wakes the same process for
+ * RT-only and defers to the old component when both are enabled.
  */
 open class BootReceiver : BroadcastReceiver() {
+    protected open val rustTierOnlyReceiver = false
 
     override fun onReceive(context: Context, intent: Intent) {
         // Not exported, so only the system can reach it; the check keeps the
         // start to boot should another action join the filter.
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        if (rustTierOnlyReceiver && StartOnBoot.isEnabled(context)) return
         val pending = goAsync()
         val app = context.applicationContext
         scope.launch {
@@ -62,37 +52,28 @@ open class BootReceiver : BroadcastReceiver() {
     }
 
     private fun start(context: Context) {
-        // Room, so off the main thread.
-        val hasProfile = Core.currentProfile != null
-        val hasConsent = android.net.VpnService.prepare(context) == null
-        when (bootStart(hasProfile, hasConsent)) {
-            BootStart.Connect -> if (!startVpn(context)) notifyConnect(context)
-            BootStart.AskToConnect -> notifyConnect(context)
-            BootStart.Skip -> Timber.i("BootReceiver: no profile selected; not connecting")
+        val wantsProxy = StartOnBoot.isEnabled(context)
+        val proxy = wantsProxy && Core.currentProfile != null
+        val wantsRustTier = CoreBuildConfig.RUSTTIER_PRIVATE_TRIAL && StartOnBoot.isEnabled(context, rustTier = true)
+        val targets = BootTargets(proxy, wantsRustTier && VpnService.hasRustTierBootNetwork(context))
+        val needsRustTierSetup = wantsRustTier && !targets.rustTier
+        android.util.Log.i("MeowzBoot", "proxyEnabled=$wantsProxy proxyReady=${targets.proxy} " +
+            "rustTierEnabled=$wantsRustTier rustTierReady=${targets.rustTier}")
+        if (targets.any) {
+            val accepted = android.net.VpnService.prepare(context) == null
+            val started = when (bootStart(targets.any, accepted)) {
+                BootStart.Connect -> VpnService.startOnBoot(context, targets.proxy, targets.rustTier)
+                BootStart.AskToConnect, BootStart.Skip -> false
+            }
+            if (!started) {
+                notifyConnect(context, targets, configureRustTier = false)
+                return
+            }
         }
+        if (needsRustTierSetup) notifyConnect(context, BootTargets(false, false), configureRustTier = true)
     }
 
-    /**
-     * [VpnService.start] from the background. Android exempts a
-     * BOOT_COMPLETED receiver from the foreground-service start limit, and
-     * `systemExempted` is not among the types Android 15 keeps from starting
-     * at boot, so a refusal is not expected; if one comes, the notification
-     * finishes the start in an Activity.
-     */
-    private fun startVpn(context: Context): Boolean = try {
-        VpnService.start(context)
-    } catch (e: IllegalStateException) {
-        Timber.w(e, "BootReceiver: start refused")
-        false
-    }
-
-    /**
-     * Tells the user the VPN did not come up and offers the start
-     * [TileConnectActivity] finishes in front: the consent dialog when
-     * another VPN app has taken it (Android keeps one consent at a time), or
-     * a start the system would not take from the background.
-     */
-    private fun notifyConnect(context: Context) {
+    private fun notifyConnect(context: Context, targets: BootTargets, configureRustTier: Boolean) {
         val manager = NotificationManagerCompat.from(context)
         // Covers a POST_NOTIFICATIONS refusal on Android 13+ too.
         if (!manager.areNotificationsEnabled()) {
@@ -101,20 +82,27 @@ open class BootReceiver : BroadcastReceiver() {
         }
         manager.createNotificationChannel(
             NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_DEFAULT)
-                .setName(context.getString(R.string.settings_start_on_boot))
+                .setName(context.getString(R.string.settings_boot_notification_channel))
                 .setShowBadge(false)
                 .build(),
         )
         val connect = PendingIntent.getActivity(
             context,
             0,
-            Intent(context, TileConnectActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            PendingIntent.FLAG_IMMUTABLE,
+            (if (configureRustTier) Intent(context, MainActivity::class.java)
+            else Intent(context, TileConnectActivity::class.java)
+                .putExtra(TileConnectActivity.BOOT_START, true)
+                .putExtra(TileConnectActivity.BOOT_PROXY, targets.proxy)
+                .putExtra(TileConnectActivity.BOOT_RUST_TIER, targets.rustTier))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(CoreR.drawable.ic_stat_meowz_android)
             .setContentTitle(context.getString(R.string.boot_connect_title))
-            .setContentText(context.getString(R.string.boot_connect_text))
+            .setContentText(context.getString(
+                if (configureRustTier) R.string.boot_rusttier_setup else R.string.boot_connect_text,
+            ))
             .setCategory(NotificationCompat.CATEGORY_ERROR)
             .setContentIntent(connect)
             .setAutoCancel(true)
@@ -133,6 +121,14 @@ open class BootReceiver : BroadcastReceiver() {
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
+}
+
+class RustTierBootReceiver : BootReceiver() {
+    override val rustTierOnlyReceiver = true
+}
+
+private data class BootTargets(val proxy: Boolean, val rustTier: Boolean) {
+    val any get() = proxy || rustTier
 }
 
 /** What a boot does with the VPN. */

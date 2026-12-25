@@ -48,6 +48,7 @@ data class HomeUiState(
     val proxyForwarding: Boolean = true,
     val overlayForwarding: Boolean = false,
     val forwardingChangePending: Boolean = false,
+    val proxyRecovering: Boolean = false,
 ) {
     val isConnected: Boolean get() = state == BaseService.State.Connected
 
@@ -84,9 +85,12 @@ class HomeViewModel(
     val routeModeFailed = _routeModeFailed.asSharedFlow()
     private val modeSwitch = Mutex()
     private val forwardingChangePending = MutableStateFlow(false)
+    private data class Channels(val proxy: Boolean, val overlay: Boolean, val pending: Boolean, val recovering: Boolean)
     private val channels = combine(
-        vpn.proxyForwarding, vpn.overlayForwarding, forwardingChangePending,
-    ) { meow, overlay, pending -> Triple(meow, overlay, pending) }
+        vpn.proxyForwarding, vpn.overlayForwarding, forwardingChangePending, vpn.hostedMode,
+    ) { meow, overlay, pending, hosted ->
+        Channels(hosted?.actualProxy ?: meow, hosted?.actualRustTier ?: overlay, pending, hosted?.recoveringProxy == true)
+    }
 
     private val configuredMode = combine(
         savedMode,
@@ -108,9 +112,10 @@ class HomeViewModel(
             profileLoaded = true,
             routeMode = runtime?.value?.routeMode ?: configured,
             routeModeStatus = runtime?.status ?: lifecycle.controllerStatus,
-            proxyForwarding = channel.first,
-            overlayForwarding = channel.second,
-            forwardingChangePending = channel.third,
+            proxyForwarding = channel.proxy,
+            overlayForwarding = channel.overlay,
+            forwardingChangePending = channel.pending,
+            proxyRecovering = channel.recovering,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), HomeUiState())
 

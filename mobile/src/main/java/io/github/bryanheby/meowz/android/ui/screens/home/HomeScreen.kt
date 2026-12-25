@@ -76,6 +76,7 @@ import io.github.bryanheby.meowz.android.ui.theme.meowzAndroid
 fun HomeScreen(
     state: HomeUiState,
     contentPadding: PaddingValues,
+    vpnIssue: String?,
     onToggle: (Boolean) -> Unit,
     onToggleProxyForwarding: (Boolean) -> Unit,
     onSelectRouteMode: (RouteMode) -> Unit,
@@ -93,6 +94,7 @@ fun HomeScreen(
     onOpenTraffic: (TrafficGroup) -> Unit,
     onOpenTrafficRow: (TrafficGroup, TrafficRow) -> Unit,
     modifier: Modifier = Modifier,
+    onOpenRustTier: (() -> Unit)? = null,
 ) {
     val offlineHint = stringResource(R.string.settings_engine_offline)
 
@@ -118,7 +120,21 @@ fun HomeScreen(
                 onRetryRouteMode = onRetryRouteMode,
             )
         }
-        ZeroTierUi.addHomeSummary(this, onZeroTier)
+        if (vpnIssue != null) {
+            item {
+                Text(
+                    vpnIssue,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.testTag("home_vpn_issue"),
+                )
+            }
+        }
+        if (onOpenRustTier != null) {
+            item { LegacyRustTierSummary(onOpen = onOpenRustTier) }
+        } else {
+            ZeroTierUi.addHomeSummary(this, onZeroTier)
+        }
 
         // The switch stays disabled until a profile is selected, and the list
         // to pick one from is on the Subscriptions page, so point there.
@@ -183,10 +199,16 @@ private fun StatusCard(
 ) {
     val colors = MaterialTheme.meowzAndroid
     val proxyStateKnown = state.state != BaseService.State.Idle
-    val proxyAppearsOn = state.isConnected || state.state == BaseService.State.Stopping
+    val proxyAppearsOn = if (io.github.bryanheby.meowz.android.core.BuildConfig.RUSTTIER_PRIVATE_TRIAL)
+        state.isConnected && state.proxyForwarding else state.isConnected || state.state == BaseService.State.Stopping
+    val recovering = state.isConnected && state.proxyRecovering
     val label = stringResource(
         when (state.state) {
-            BaseService.State.Connected -> R.string.home_connected
+            BaseService.State.Connected -> when {
+                recovering -> R.string.home_connecting
+                proxyAppearsOn -> R.string.home_connected
+                else -> R.string.home_disconnected
+            }
             BaseService.State.Connecting -> R.string.home_connecting
             BaseService.State.Stopping -> R.string.home_disconnecting
             BaseService.State.Stopped -> R.string.home_disconnected
@@ -194,7 +216,11 @@ private fun StatusCard(
         },
     )
     val tint = when (state.state) {
-        BaseService.State.Connected -> colors.connected
+        BaseService.State.Connected -> when {
+            recovering -> colors.warning
+            proxyAppearsOn -> colors.connected
+            else -> colors.mutedText
+        }
         BaseService.State.Connecting, BaseService.State.Stopping -> colors.warning
         else -> colors.mutedText
     }
@@ -208,7 +234,7 @@ private fun StatusCard(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = if (proxyAppearsOn || !proxyStateKnown) {
+                    imageVector = if (proxyAppearsOn || recovering || !proxyStateKnown) {
                         Icons.Filled.VpnKey
                     } else {
                         Icons.Filled.VpnKeyOff
@@ -232,7 +258,7 @@ private fun StatusCard(
                 )
             }
             Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                if (state.isBusy) {
+                if (state.isBusy || recovering) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(20.dp).testTag("vpn_transition_progress"),
                         color = colors.mutedText,
@@ -243,14 +269,15 @@ private fun StatusCard(
             if (proxyStateKnown) {
                 val toggleLabel = stringResource(R.string.home_vpn_toggle)
                 Switch(
-                    checked = proxyAppearsOn,
+                    // A pending repair keeps the user's intent visible and cancellable.
+                    checked = proxyAppearsOn || recovering,
                     onCheckedChange = onToggle,
                     enabled = !state.isBusy && (state.hasProfile || state.isConnected),
                     modifier = Modifier
                         .testTag("vpn_switch")
                         .semantics {
                             contentDescription = toggleLabel
-                            if (state.isBusy) stateDescription = label
+                            if (state.isBusy || recovering) stateDescription = label
                         },
                 )
             } else {

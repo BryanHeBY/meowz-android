@@ -99,7 +99,9 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val link = pendingLink
-            val installLink = remember(link) { link?.let(InstallConfigLink::parse) }
+            val installLink = remember(link) {
+                link?.let { InstallConfigLink.parseExternal(it, BuildConfig.INSTALL_CONFIG_SCHEME_SUFFIX) }
+            }
             MeowzAndroidTheme(darkTheme = dark) {
                 MeowzAndroidApp(
                     autoConnect = autoConnect,

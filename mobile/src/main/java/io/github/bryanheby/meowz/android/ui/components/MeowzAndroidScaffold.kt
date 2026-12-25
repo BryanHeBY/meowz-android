@@ -31,6 +31,7 @@ fun MeowzAndroidScaffold(
     navigationIcon: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
     bottomBar: @Composable () -> Unit = {},
+    opaqueTopBar: Boolean = false,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     Box(
@@ -50,8 +51,8 @@ fun MeowzAndroidScaffold(
                     navigationIcon = navigationIcon,
                     actions = actions,
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color.Transparent,
-                        scrolledContainerColor = Color.Transparent,
+                        containerColor = if (opaqueTopBar) MaterialTheme.colorScheme.background else Color.Transparent,
+                        scrolledContainerColor = if (opaqueTopBar) MaterialTheme.colorScheme.background else Color.Transparent,
                     ),
                 )
             },

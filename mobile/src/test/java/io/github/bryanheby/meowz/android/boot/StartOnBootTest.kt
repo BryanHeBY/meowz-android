@@ -1,5 +1,6 @@
 package io.github.bryanheby.meowz.android.boot
 
+import android.content.pm.PackageManager
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
@@ -66,6 +67,24 @@ class StartOnBootTest {
             (0 until nodes.length).map { (nodes.item(it) as Element).androidAttr("name") }
         }
         assertEquals(listOf("android.intent.action.BOOT_COMPLETED"), actions)
+    }
+
+    @Test
+    fun `the RustTier receiver also defaults to off and uses the VPN process`() {
+        val receiver = elements(File("src/main/AndroidManifest.xml"), "receiver")
+            .single { it.androidAttr("name") == "io.github.bryanheby.meowz.android.boot.RustTierBootReceiver" }
+        assertEquals("false", receiver.androidAttr("enabled"))
+        assertEquals("false", receiver.androidAttr("exported"))
+        assertEquals(":vpn", receiver.androidAttr("process"))
+        val action = receiver.getElementsByTagName("action").item(0) as Element
+        assertEquals("android.intent.action.BOOT_COMPLETED", action.androidAttr("name"))
+    }
+
+    @Test
+    fun `startup settings request a durable package-manager write on Android 11 and later`() {
+        assertEquals(PackageManager.DONT_KILL_APP, bootComponentWriteFlags(29))
+        assertEquals(PackageManager.DONT_KILL_APP or PackageManager.SYNCHRONOUS, bootComponentWriteFlags(30))
+        assertEquals(PackageManager.DONT_KILL_APP or PackageManager.SYNCHRONOUS, bootComponentWriteFlags(36))
     }
 
     @Test

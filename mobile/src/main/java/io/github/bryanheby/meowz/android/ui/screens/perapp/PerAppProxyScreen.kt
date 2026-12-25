@@ -16,18 +16,25 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -37,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import io.github.bryanheby.meowz.android.R
+import io.github.bryanheby.meowz.android.bg.HostedAppCaptureIssue
 import io.github.bryanheby.meowz.android.repo.InstalledApp
 import io.github.bryanheby.meowz.android.repo.PerAppMode
 import io.github.bryanheby.meowz.android.ui.theme.meowzAndroid
@@ -72,7 +80,19 @@ fun PerAppProxyScreen(
         }
 
         Spacer(Modifier.height(8.dp))
-        Text(
+        val policyApplied = stringResource(R.string.perapp_currently_applied)
+        val issueCount = state.selectedAppIssues.size
+        if (issueCount > 0) {
+            Text(
+                text = stringResource(
+                    R.string.perapp_status,
+                    pluralStringResource(R.plurals.perapp_selected, state.selected.size, state.selected.size),
+                    pluralStringResource(R.plurals.perapp_rule_attention, issueCount, "MeowZ", issueCount),
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        } else Text(
             text = if (state.selected.isEmpty()) {
                 stringResource(R.string.perapp_disabled_hint)
             } else {
@@ -83,7 +103,7 @@ fun PerAppProxyScreen(
                         state.selected.size,
                         state.selected.size,
                     ),
-                    stringResource(R.string.perapp_restart_required),
+                    if (state.currentPolicyApplied) policyApplied else stringResource(R.string.perapp_restart_required),
                 )
             },
             style = MaterialTheme.typography.bodySmall,
@@ -162,6 +182,7 @@ internal fun AppPicker(
                     onToggle = { onToggleApp(app.packageName) },
                     iconLoader = iconLoader,
                     enabled = editing,
+                    issue = state.selectedAppIssues[app.packageName],
                 )
             }
         }
@@ -175,6 +196,7 @@ private fun AppRow(
     onToggle: () -> Unit,
     iconLoader: suspend (String) -> android.graphics.drawable.Drawable?,
     enabled: Boolean,
+    issue: HostedAppCaptureIssue?,
 ) {
     // Loaded per row: resolving every installed app's icon up front costs
     // hundreds of PackageManager round trips.
@@ -209,7 +231,7 @@ private fun AppRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
+            if (app.label != app.packageName) Text(
                 text = app.packageName,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.meowzAndroid.mutedText,
@@ -217,8 +239,36 @@ private fun AppRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        if (issue != null) AppRuleWarning(app.label, issue)
         Checkbox(checked = checked, onCheckedChange = { onToggle() }, enabled = enabled)
     }
+}
+
+@Composable
+private fun AppRuleWarning(label: String, issue: HostedAppCaptureIssue) {
+    var open by remember(issue) { mutableStateOf(false) }
+    IconButton(onClick = { open = true }) {
+        Icon(
+            Icons.Filled.Warning,
+            contentDescription = stringResource(R.string.perapp_rule_view_issue, label),
+            tint = MaterialTheme.colorScheme.error,
+        )
+    }
+    if (open) AlertDialog(
+        onDismissRequest = { open = false },
+        title = { Text(label) },
+        text = {
+            Text(stringResource(when (issue) {
+                HostedAppCaptureIssue.ConfirmedUninstalled -> R.string.perapp_rule_uninstalled
+                HostedAppCaptureIssue.MissingOrInvisible -> R.string.perapp_rule_missing_or_hidden
+                HostedAppCaptureIssue.SharedPolicyConflict -> R.string.perapp_rule_shared_conflict
+                HostedAppCaptureIssue.UnverifiedUid, HostedAppCaptureIssue.SelfSelection -> R.string.perapp_rule_unverified
+            }))
+        },
+        confirmButton = {
+            TextButton(onClick = { open = false }) { Text(stringResource(android.R.string.ok)) }
+        },
+    )
 }
 
 private const val ICON_PX = 96

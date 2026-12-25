@@ -11,11 +11,21 @@ plugins {
 setupApp()
 
 val withZeroTier = zerotierEnabled
+val privateRustTierTrial = providers.gradleProperty("RUSTTIER_PRIVATE_TRIAL").orElse("false").get().toBooleanStrict()
+require(!privateRustTierTrial || !withZeroTier) { "The private RustTier trial requires -PZEROTIER=false" }
+val coexistTest = providers.gradleProperty("MEOWZ_COEXIST_TEST").orElse("false").map {
+    it.toBooleanStrictOrNull() ?: throw GradleException("MEOWZ_COEXIST_TEST must be true or false")
+}.get()
+check(!coexistTest || withZeroTier) { "MEOWZ_COEXIST_TEST requires the Full edition" }
+val parallelTrial = providers.gradleProperty("MEOWZ_PARALLEL_TRIAL").orElse("false").map {
+    it.toBooleanStrictOrNull() ?: throw GradleException("MEOWZ_PARALLEL_TRIAL must be true or false")
+}.get()
+check(!parallelTrial || coexistTest) { "MEOWZ_PARALLEL_TRIAL requires MEOWZ_COEXIST_TEST" }
 
 // google-services.json is a CI secret that is not exposed to fork PRs. Apply the
 // Firebase plugins only when it exists so fork/CI builds still configure; the
 // Firebase SDKs no-op at runtime without a google_app_id.
-if (withZeroTier && file("google-services.json").exists()) {
+if (!coexistTest && withZeroTier && file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
     apply(plugin = "com.google.firebase.crashlytics")
 } else {
@@ -49,17 +59,47 @@ android {
 
     defaultConfig {
         buildConfigField("boolean", "ZEROTIER", withZeroTier.toString())
+        buildConfigField("String", "INSTALL_CONFIG_SCHEME_SUFFIX", "\"\"")
         applicationId = "io.github.bryanheby.meowz"
-        if (!withZeroTier) {
+        if (privateRustTierTrial) {
+            val trialCode = providers.gradleProperty("MEOWZ_TRIAL_VERSION_CODE").orNull?.toIntOrNull()
+            require(trialCode != null && trialCode > maxOf(requireNotNull(versionCode), 1000029) &&
+                trialCode <= 2_100_000_000) { "Set -PMEOWZ_TRIAL_VERSION_CODE to a new code above the stock build" }
+            versionCode = trialCode
+            versionName = "1.0.0"
+        } else if (!withZeroTier) {
             applicationIdSuffix = ".lite"
             versionNameSuffix = "-lite"
         }
-        manifestPlaceholders["appLabel"] = if (withZeroTier) "@string/app_name" else "@string/app_name_lite"
+        manifestPlaceholders["appLabel"] =
+            if (withZeroTier || privateRustTierTrial) "@string/app_name" else "@string/app_name_lite"
+        manifestPlaceholders["allowBackup"] = (!privateRustTierTrial).toString()
+        manifestPlaceholders["subscriptionClashScheme"] = "clash"
+        manifestPlaceholders["subscriptionClashMetaScheme"] = "clashmeta"
         manifestPlaceholders["analyticsEnabled"] = "false"
         targetAndroidAbi?.let { ndk.abiFilters += it }
     }
 
-    packaging.jniLibs.keepDebugSymbols += "**/libmeowz_ffi.so"
+    if (coexistTest) {
+        buildTypes.named("debug") {
+            val schemeSuffix = if (parallelTrial) "-reasons" else "-test"
+            applicationIdSuffix = if (parallelTrial) ".speedreasons" else ".testbuild"
+            versionNameSuffix = if (parallelTrial) "-speed-reasons" else "-test"
+            buildConfigField("String", "INSTALL_CONFIG_SCHEME_SUFFIX", "\"$schemeSuffix\"")
+            manifestPlaceholders["appLabel"] = if (parallelTrial) "MeowZ Speed Reasons" else "MeowZ Test"
+            manifestPlaceholders["allowBackup"] = "false"
+            manifestPlaceholders["subscriptionClashScheme"] = "clash$schemeSuffix"
+            manifestPlaceholders["subscriptionClashMetaScheme"] = "clashmeta$schemeSuffix"
+        }
+    }
+
+    if (privateRustTierTrial) {
+        signingConfigs.getByName("debug").storeFile =
+            File(providers.gradleProperty("MEOWZ_TRIAL_KEYSTORE").get())
+    }
+
+    packaging.jniLibs.keepDebugSymbols +=
+        setOf("**/libmeowz_ffi.so", "**/libmeowz_android_ffi.so", "**/libRustTierOneJNI.so")
 
     // Only the locales the app translates. Without this, AndroidX drags in ~70
     // locales' worth of strings the app can never select. A values-xx directory
@@ -71,10 +111,10 @@ android {
         generateLocaleConfig = true
     }
 
-    val keystorePath = prop("KEYSTORE_PATH")
+    val keystorePath = if (privateRustTierTrial) null else prop("KEYSTORE_PATH")
     val keystoreFile = keystorePath?.let { File(it) }
 
-    if (keystoreFile != null && keystoreFile.exists()) {
+    if (!coexistTest && keystoreFile != null && keystoreFile.exists()) {
         signingConfigs {
             create("release") {
                 storeFile = keystoreFile
@@ -94,7 +134,14 @@ android {
     }
 }
 
+androidComponents.beforeVariants { variant ->
+    if (coexistTest && variant.buildType != "debug") variant.enable = false
+}
+
 dependencies {
+    implementation(project(":rusttier-ui"))
+    implementation(project(":rusttier-sdk-ui"))
+
     coreLibraryDesugaring(libs.desugar)
 
     implementation(platform(libs.compose.bom))
@@ -127,4 +174,5 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     androidTestImplementation(libs.compose.ui.test.junit4)
+    androidTestImplementation(libs.okhttp.mockwebserver)
 }

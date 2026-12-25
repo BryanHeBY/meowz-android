@@ -156,4 +156,7 @@ private fun FaultKind.label(): Int = when (this) {
     FaultKind.TUN_EXIT -> R.string.fault_diagnostics_tun
     FaultKind.NETWORK_CHANGE -> R.string.fault_diagnostics_network
     FaultKind.PROXY_GROUP_REFRESH -> R.string.fault_diagnostics_groups
+    FaultKind.PROXY_QUEUE_RETIRED -> R.string.fault_diagnostics_proxy_queue_retired
+    FaultKind.PROXY_QUEUE_RECOVERY -> R.string.fault_diagnostics_proxy_queue_recovery
+    FaultKind.TUN_TRANSITION_FAILED -> R.string.fault_diagnostics_tun_transition
 }

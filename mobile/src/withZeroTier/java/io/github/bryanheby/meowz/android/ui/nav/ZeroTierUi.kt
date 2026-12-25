@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +24,7 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 import io.github.bryanheby.meowz.android.R
 import io.github.bryanheby.meowz.android.ui.screens.home.HomeUiState
+import io.github.bryanheby.meowz.android.ui.screens.zerotier.RustTierIcon
 import io.github.bryanheby.meowz.android.ui.screens.zerotier.ZeroTierRoute
 import io.github.bryanheby.meowz.android.ui.screens.zerotier.ZeroTierSummary
 import io.github.bryanheby.meowz.android.ui.theme.meowzAndroid
@@ -38,7 +37,7 @@ internal data object ZeroTierDestination : Dest
 
 internal object ZeroTierUi {
     val tab: TabDestination? =
-        TabDestination(ZeroTierDestination, R.string.tab_zerotier, Icons.Filled.Hub, "tab_zerotier")
+        TabDestination(ZeroTierDestination, R.string.tab_zerotier, RustTierIcon, "tab_zerotier")
 
     @get:StringRes
     val forwardingError: Int?

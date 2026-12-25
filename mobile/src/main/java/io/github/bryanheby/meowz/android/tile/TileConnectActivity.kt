@@ -7,6 +7,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import io.github.bryanheby.meowz.android.R
 import timber.log.Timber
+import io.github.bryanheby.meowz.android.boot.StartOnBoot
+import io.github.bryanheby.meowz.android.bg.VpnService as MeowzVpnService
 
 /**
  * Finishes a start that needs an Activity in front: the VPN consent dialog,
@@ -44,7 +46,11 @@ class TileConnectActivity : ComponentActivity() {
 
     private fun start() {
         val started = try {
-            startVpnService()
+            if (intent.getBooleanExtra(BOOT_START, false)) {
+                val proxy = intent.getBooleanExtra(BOOT_PROXY, false) && StartOnBoot.isEnabled(this)
+                val rt = intent.getBooleanExtra(BOOT_RUST_TIER, false) && StartOnBoot.isEnabled(this, rustTier = true)
+                MeowzVpnService.startOnBoot(this, proxy, rt)
+            } else startVpnService()
         } catch (e: IllegalStateException) {
             Timber.w(e, "startVpnService refused")
             false
@@ -53,5 +59,11 @@ class TileConnectActivity : ComponentActivity() {
         if (!started) {
             Toast.makeText(applicationContext, R.string.home_start_refused, Toast.LENGTH_LONG).show()
         }
+    }
+
+    internal companion object {
+        const val BOOT_START = "startFromBootNotification"
+        const val BOOT_PROXY = "bootNotificationProxy"
+        const val BOOT_RUST_TIER = "bootNotificationRustTier"
     }
 }

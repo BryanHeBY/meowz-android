@@ -8,6 +8,8 @@ import android.service.quicksettings.TileService
 import androidx.core.service.quicksettings.PendingIntentActivityWrapper
 import androidx.core.service.quicksettings.TileServiceCompat
 import io.github.bryanheby.meowz.android.Core
+import io.github.bryanheby.meowz.android.R
+import io.github.bryanheby.meowz.android.core.BuildConfig
 import io.github.bryanheby.meowz.android.MainActivity
 import io.github.bryanheby.meowz.android.bg.BaseService
 import io.github.bryanheby.meowz.android.bg.VpnService
@@ -74,11 +76,13 @@ open class VpnTileService : TileService() {
         val tile = qsTile ?: return
         val look = tileLook(state)
         tile.state = look.tileState
+        tile.label = getString(if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && tileTap(state) == TileTap.Stop)
+            R.string.tile_stop_shared_vpn else R.string.tile_label)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) tile.subtitle = getString(look.subtitle)
         tile.updateTile()
     }
 
-    /** The Home switch's stop path, see `VpnStateRepository.requestStop`. */
+    /** The tile disconnects the shared VPN, including its RustTier session. */
     private fun stop() {
         sendBroadcast(Intent(Action.CLOSE).setPackage(packageName))
     }

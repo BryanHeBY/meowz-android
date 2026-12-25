@@ -28,7 +28,7 @@ fun MeowzAndroidTheme(
     val colors = if (darkTheme) MeowzAndroidDarkColors else MeowzAndroidLightColors
     CompositionLocalProvider(LocalMeowzAndroidColors provides colors) {
         MaterialTheme(
-            colorScheme = if (darkTheme) darkScheme(colors) else lightScheme(colors),
+            colorScheme = meowzColorScheme(darkTheme),
             typography = MeowzAndroidTypography,
             shapes = MeowzAndroidShapes,
             content = content,
@@ -41,6 +41,9 @@ val MaterialTheme.meowzAndroid: MeowzAndroidColors
     @Composable
     @ReadOnlyComposable
     get() = LocalMeowzAndroidColors.current
+
+internal fun meowzColorScheme(dark: Boolean): ColorScheme =
+    if (dark) darkScheme(MeowzAndroidDarkColors) else lightScheme(MeowzAndroidLightColors)
 
 private fun lightScheme(c: MeowzAndroidColors): ColorScheme = lightColorScheme(
     primary = c.accent,
