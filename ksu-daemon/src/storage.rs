@@ -1,0 +1,1227 @@
+//! Hardened SSOT storage under `/data/local/meowz/` with symlink refusal
+//! (`O_NOFOLLOW`), atomic temp -> fsync -> rename -> dir fsync writes, and
+//! optimistic locking for settings and configuration overrides.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use anyhow::{anyhow, Context, Result};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+
+use crate::config_patch::{ConfigurationOverride, OverrideSection, TunAddressPlan};
+use crate::protocol::{
+    KsuDailyTotalsDto, KsuDailyTrafficResponse, KsuDiagnosticsResponse, KsuDnsSavedResponse,
+    KsuFaultEventDto, KsuProfileDto, KsuProxyMode, KsuSettingsDto, KsuSettingsPatch,
+    KsuSubscriptionUserInfoDto,
+};
+
+const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_DIAGNOSTICS_EVENTS: usize = 200;
+const DAILY_RETENTION_DAYS: i64 = 90;
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone)]
+pub struct DaemonConfig {
+    pub allow_app_manage: bool,
+    pub allowed_app_packages: Vec<String>,
+    pub allowed_app_uids: Vec<u32>,
+    pub enforce_selinux: bool,
+    pub socket_path: String,
+    pub firewall_backend: String,
+    pub bypass_ifaces: Vec<String>,
+    pub route_table: u32,
+    pub route_rule_priority: u32,
+    pub bypass_mark: u32,
+    pub intercept_mark: u32,
+}
+
+impl Default for DaemonConfig {
+    fn default() -> Self {
+        Self {
+            allow_app_manage: true,
+            allowed_app_packages: vec!["io.github.bryanheby.meowz.ksu".into()],
+            allowed_app_uids: Vec::new(),
+            enforce_selinux: cfg!(target_os = "android"),
+            socket_path: "/dev/meowz/meowz.sock".into(),
+            firewall_backend: "auto".into(),
+            bypass_ifaces: vec![
+                "rt*".into(),
+                "tun*".into(),
+                "wg*".into(),
+                "rmnet_ims*".into(),
+            ],
+            route_table: 251,
+            route_rule_priority: 9600,
+            bypass_mark: 0x0010_0000,
+            intercept_mark: 0x0020_0000,
+        }
+    }
+}
+
+impl DaemonConfig {
+    pub fn load(path: &Path) -> Result<Self> {
+        let mut cfg = Self::default();
+        if !path.exists() {
+            return Ok(cfg);
+        }
+        let raw = read_text_nofollow(path)?;
+        cfg.parse_toml(&raw)?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn parse_toml(&mut self, raw: &str) -> Result<()> {
+        for (idx, raw_line) in raw.lines().enumerate() {
+            let line = strip_toml_comment(raw_line).trim();
+            if line.is_empty() || line.starts_with('[') {
+                continue;
+            }
+            let (key, value) = line
+                .split_once('=')
+                .ok_or_else(|| anyhow!("daemon.toml:{}: expected key = value", idx + 1))?;
+            let key = key.trim();
+            let value = value.trim();
+            match key {
+                "allow_app_manage" => self.allow_app_manage = parse_toml_bool(value, key)?,
+                "enforce_selinux" => self.enforce_selinux = parse_toml_bool(value, key)?,
+                "allowed_app_packages" => {
+                    self.allowed_app_packages = parse_toml_string_array(value, key)?;
+                }
+                "allowed_app_uids" => {
+                    self.allowed_app_uids = parse_toml_u32_array(value, key)?;
+                }
+                "socket_path" => self.socket_path = parse_toml_string(value, key)?,
+                "firewall_backend" => self.firewall_backend = parse_toml_string(value, key)?,
+                "bypass_ifaces" => self.bypass_ifaces = parse_toml_string_array(value, key)?,
+                "route_table" => self.route_table = parse_toml_u32(value, key)?,
+                "route_rule_priority" => self.route_rule_priority = parse_toml_u32(value, key)?,
+                "bypass_mark" => self.bypass_mark = parse_toml_u32(value, key)?,
+                "intercept_mark" => self.intercept_mark = parse_toml_u32(value, key)?,
+                _ => {
+                    tracing::warn!("daemon.toml:{}: ignoring unknown key '{}'", idx + 1, key);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.socket_path.trim().is_empty() || !self.socket_path.starts_with('/') {
+            anyhow::bail!("daemon.toml: socket_path must be an absolute path");
+        }
+        if self.route_table == 0 || self.route_rule_priority == 0 {
+            anyhow::bail!("daemon.toml: route_table and route_rule_priority must be non-zero");
+        }
+        if self.bypass_mark == 0 || self.intercept_mark == 0 {
+            anyhow::bail!("daemon.toml: bypass_mark and intercept_mark must be non-zero");
+        }
+        if (self.bypass_mark & self.intercept_mark) != 0 {
+            anyhow::bail!("daemon.toml: bypass_mark and intercept_mark must be disjoint");
+        }
+        match self.firewall_backend.as_str() {
+            "auto" | "nft_first" | "iptables_first" | "iptables" | "nftables" => {}
+            other => anyhow::bail!("daemon.toml: invalid firewall_backend '{other}'"),
+        }
+        Ok(())
+    }
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_quotes = false;
+            }
+        } else if ch == '"' {
+            in_quotes = true;
+        } else if ch == '#' {
+            return &line[..idx];
+        }
+    }
+    line
+}
+
+fn parse_toml_bool(v: &str, key: &str) -> Result<bool> {
+    match v {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => anyhow::bail!("daemon.toml: invalid boolean for {key}: {v}"),
+    }
+}
+
+fn parse_toml_u32(v: &str, key: &str) -> Result<u32> {
+    let cleaned = v.replace('_', "");
+    if let Some(hex) = cleaned
+        .strip_prefix("0x")
+        .or_else(|| cleaned.strip_prefix("0X"))
+    {
+        u32::from_str_radix(hex, 16)
+            .with_context(|| format!("daemon.toml: invalid hex u32 for {key}: {v}"))
+    } else {
+        cleaned
+            .parse::<u32>()
+            .with_context(|| format!("daemon.toml: invalid u32 for {key}: {v}"))
+    }
+}
+
+fn parse_toml_string(v: &str, key: &str) -> Result<String> {
+    serde_json::from_str::<String>(v)
+        .with_context(|| format!("daemon.toml: invalid string for {key}: {v}"))
+}
+
+fn parse_toml_string_array(v: &str, key: &str) -> Result<Vec<String>> {
+    serde_json::from_str::<Vec<String>>(v)
+        .with_context(|| format!("daemon.toml: invalid string array for {key}: {v}"))
+}
+
+fn parse_toml_u32_array(v: &str, key: &str) -> Result<Vec<u32>> {
+    let inner = v
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .ok_or_else(|| anyhow!("daemon.toml: expected array for {key}: {v}"))?
+        .trim();
+    if inner.is_empty() {
+        return Ok(Vec::new());
+    }
+    inner
+        .split(',')
+        .map(|item| parse_toml_u32(item.trim(), key))
+        .collect()
+}
+
+#[derive(Debug)]
+pub enum StoreError {
+    RevisionConflict {
+        expected: u64,
+        current: u64,
+        message: String,
+    },
+    NotFound(String),
+    InvalidInput(String),
+    Io(anyhow::Error),
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RevisionConflict { message, .. }
+            | Self::NotFound(message)
+            | Self::InvalidInput(message) => f.write_str(message),
+            Self::Io(err) => write!(f, "{err:#}"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<anyhow::Error> for StoreError {
+    fn from(value: anyhow::Error) -> Self {
+        Self::Io(value)
+    }
+}
+
+impl From<io::Error> for StoreError {
+    fn from(value: io::Error) -> Self {
+        Self::Io(value.into())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredSettings {
+    pub revision: u64,
+    pub settings: KsuSettingsDto,
+}
+
+impl Default for StoredSettings {
+    fn default() -> Self {
+        Self {
+            revision: 1,
+            settings: KsuSettingsDto::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileMeta {
+    id: i64,
+    name: String,
+    url: String,
+    selected: bool,
+    last_updated: i64,
+    tx: u64,
+    rx: u64,
+    selected_proxy: String,
+    #[serde(default)]
+    user_info: KsuSubscriptionUserInfoDto,
+    #[serde(default = "default_true")]
+    auto_update: bool,
+    #[serde(default = "default_interval_hours")]
+    update_interval_hours: u32,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+const fn default_interval_hours() -> u32 {
+    24
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfilesIndex {
+    next_id: i64,
+    profiles: Vec<ProfileMeta>,
+}
+
+impl ProfilesIndex {
+    fn ensure_next_id(&mut self) {
+        let max_existing = self.profiles.iter().map(|p| p.id).max().unwrap_or(0);
+        if self.next_id <= max_existing {
+            self.next_id = max_existing + 1;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DailyTrafficStore {
+    days: BTreeMap<String, KsuDailyTotalsDto>,
+}
+
+pub struct Store {
+    data_dir: PathBuf,
+    home_dir: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl Store {
+    pub fn open(data_dir: impl AsRef<Path>) -> Result<Self> {
+        let data_dir = data_dir.as_ref().to_path_buf();
+        ensure_private_dir(&data_dir)?;
+        for sub in [
+            "config",
+            "state",
+            "state/overrides",
+            "state/overrides/profiles",
+            "profiles",
+            "home",
+            "logs",
+        ] {
+            ensure_private_dir(&data_dir.join(sub))?;
+        }
+        let home_dir = data_dir.join("home");
+        Ok(Self {
+            data_dir,
+            home_dir,
+            lock: Mutex::new(()),
+        })
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn home_dir(&self) -> &Path {
+        &self.home_dir
+    }
+
+    pub fn config_path(&self) -> PathBuf {
+        self.data_dir.join("config/daemon.toml")
+    }
+
+    fn settings_path(&self) -> PathBuf {
+        self.data_dir.join("state/settings.json")
+    }
+
+    fn profiles_index_path(&self) -> PathBuf {
+        self.data_dir.join("state/profiles.json")
+    }
+
+    fn profile_yaml_path(&self, id: i64) -> PathBuf {
+        self.data_dir.join(format!("profiles/{id}.yaml"))
+    }
+
+    fn profile_backup_path(&self, id: i64) -> PathBuf {
+        self.data_dir.join(format!("profiles/{id}.backup.yaml"))
+    }
+
+    fn profile_applied_path(&self, id: i64) -> PathBuf {
+        self.data_dir.join(format!("profiles/{id}.applied.yaml"))
+    }
+
+    fn override_path(&self, profile_id: Option<i64>) -> PathBuf {
+        match profile_id {
+            None => self.data_dir.join("state/overrides/global.json"),
+            Some(id) => self
+                .data_dir
+                .join(format!("state/overrides/profiles/{id}.json")),
+        }
+    }
+
+    fn dns_path(&self) -> PathBuf {
+        self.data_dir.join("state/dns.json")
+    }
+
+    fn daily_traffic_path(&self) -> PathBuf {
+        self.data_dir.join("state/daily_traffic.json")
+    }
+
+    fn diagnostics_path(&self) -> PathBuf {
+        self.data_dir.join("state/diagnostics.json")
+    }
+
+    // -------------------------------------------------------------------------
+    // Settings (optimistic lock)
+    // -------------------------------------------------------------------------
+
+    pub fn load_settings(&self) -> Result<StoredSettings> {
+        let _guard = self.lock.lock();
+        self.load_settings_unlocked()
+    }
+
+    fn load_settings_unlocked(&self) -> Result<StoredSettings> {
+        let path = self.settings_path();
+        if !path.exists() {
+            return Ok(StoredSettings::default());
+        }
+        let text = read_text_nofollow(&path)?;
+        let mut stored: StoredSettings =
+            serde_json::from_str(&text).context("parse state/settings.json")?;
+        if stored.revision == 0 {
+            stored.revision = 1;
+        }
+        Ok(stored)
+    }
+
+    pub fn patch_settings(
+        &self,
+        patch: KsuSettingsPatch,
+    ) -> Result<(StoredSettings, KsuSettingsDto), StoreError> {
+        let _guard = self.lock.lock();
+        let mut stored = self.load_settings_unlocked()?;
+        if let Some(expected) = patch.expected_revision {
+            if expected != stored.revision {
+                return Err(StoreError::RevisionConflict {
+                    expected,
+                    current: stored.revision,
+                    message: format!(
+                        "Settings revision conflict: expected {expected}, current {}",
+                        stored.revision
+                    ),
+                });
+            }
+        }
+        let previous = stored.settings.clone();
+        let mut next = stored.settings.clone();
+
+        if let Some(mode_wire) = patch.mode {
+            next.mode = KsuProxyMode::parse_wire(&mode_wire).ok_or_else(|| {
+                StoreError::InvalidInput(format!("Unknown proxy mode: {mode_wire}"))
+            })?;
+        }
+        if let Some(auto_set) = patch.system_proxy_auto_set {
+            next.system_proxy_auto_set = auto_set;
+        }
+        if let Some(port) = patch.mixed_port {
+            if !(1..=65535).contains(&port) {
+                return Err(StoreError::InvalidInput(format!(
+                    "mixedPort must be between 1 and 65535 (got {port})"
+                )));
+            }
+            next.mixed_port = port as u16;
+        }
+        if let Some(port) = patch.tproxy_port {
+            if !(1..=65535).contains(&port) {
+                return Err(StoreError::InvalidInput(format!(
+                    "tproxyPort must be between 1 and 65535 (got {port})"
+                )));
+            }
+            next.tproxy_port = port as u16;
+        }
+        if next.mixed_port == next.tproxy_port {
+            return Err(StoreError::InvalidInput(
+                "mixedPort and tproxyPort must be distinct".into(),
+            ));
+        }
+        if let Some(allow_lan) = patch.allow_lan {
+            next.allow_lan = allow_lan;
+        }
+        if patch.clear_route_mode == Some(true) {
+            next.route_mode = None;
+        } else if let Some(route_mode) = patch.route_mode {
+            let normalized = route_mode.trim().to_ascii_lowercase();
+            match normalized.as_str() {
+                "rule" | "global" | "direct" => next.route_mode = Some(normalized),
+                _ => {
+                    return Err(StoreError::InvalidInput(format!(
+                        "Invalid routeMode: {route_mode}"
+                    )));
+                }
+            }
+        }
+        if let Some(per_app) = patch.per_app {
+            let mode = per_app.mode.trim().to_ascii_lowercase();
+            if mode != "proxy" && mode != "bypass" {
+                return Err(StoreError::InvalidInput(format!(
+                    "Invalid perApp.mode: {}",
+                    per_app.mode
+                )));
+            }
+            let mut pkgs = per_app.packages;
+            pkgs.retain(|p| !p.trim().is_empty());
+            pkgs.sort();
+            pkgs.dedup();
+            next.per_app = crate::protocol::KsuPerAppDto {
+                mode,
+                packages: pkgs,
+            };
+        }
+        if let Some(plan) = patch.tun_address_plan {
+            TunAddressPlan::parse(&plan.ipv4_subnet, &plan.ipv6_subnet)
+                .map_err(|e| StoreError::InvalidInput(format!("Invalid tunAddressPlan: {e}")))?;
+            next.tun_address_plan = Some(plan);
+        }
+        if let Some(start_on_boot) = patch.start_on_boot {
+            next.start_on_boot = start_on_boot;
+        }
+
+        stored.revision += 1;
+        stored.settings = next;
+        write_json_atomic(&self.settings_path(), &stored)?;
+        Ok((stored, previous))
+    }
+
+    // -------------------------------------------------------------------------
+    // Profiles
+    // -------------------------------------------------------------------------
+
+    fn load_profiles_index_unlocked(&self) -> Result<ProfilesIndex> {
+        let path = self.profiles_index_path();
+        if !path.exists() {
+            return Ok(ProfilesIndex {
+                next_id: 1,
+                profiles: Vec::new(),
+            });
+        }
+        let text = read_text_nofollow(&path)?;
+        let mut idx: ProfilesIndex =
+            serde_json::from_str(&text).context("parse state/profiles.json")?;
+        idx.ensure_next_id();
+        Ok(idx)
+    }
+
+    fn save_profiles_index_unlocked(&self, idx: &ProfilesIndex) -> Result<()> {
+        write_json_atomic(&self.profiles_index_path(), idx)
+    }
+
+    fn hydrate_profile_unlocked(&self, meta: &ProfileMeta) -> KsuProfileDto {
+        let yaml_content = read_text_nofollow(&self.profile_yaml_path(meta.id)).unwrap_or_default();
+        let yaml_backup =
+            read_text_nofollow(&self.profile_backup_path(meta.id)).unwrap_or_default();
+        let applied_yaml =
+            read_text_nofollow(&self.profile_applied_path(meta.id)).unwrap_or_default();
+        KsuProfileDto {
+            id: meta.id,
+            name: meta.name.clone(),
+            url: meta.url.clone(),
+            yaml_content,
+            selected: meta.selected,
+            last_updated: meta.last_updated,
+            tx: meta.tx,
+            rx: meta.rx,
+            selected_proxy: meta.selected_proxy.clone(),
+            yaml_backup,
+            user_info: meta.user_info.clone(),
+            auto_update: meta.auto_update,
+            update_interval_hours: meta.update_interval_hours,
+            applied_yaml,
+        }
+    }
+
+    pub fn list_profiles(&self) -> Result<Vec<KsuProfileDto>> {
+        let _guard = self.lock.lock();
+        let idx = self.load_profiles_index_unlocked()?;
+        Ok(idx
+            .profiles
+            .iter()
+            .map(|m| self.hydrate_profile_unlocked(m))
+            .collect())
+    }
+
+    pub fn get_profile(&self, id: i64) -> Result<Option<KsuProfileDto>> {
+        let _guard = self.lock.lock();
+        let idx = self.load_profiles_index_unlocked()?;
+        Ok(idx
+            .profiles
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| self.hydrate_profile_unlocked(m)))
+    }
+
+    pub fn get_selected_profile(&self) -> Result<Option<KsuProfileDto>> {
+        let _guard = self.lock.lock();
+        let idx = self.load_profiles_index_unlocked()?;
+        Ok(idx
+            .profiles
+            .iter()
+            .find(|m| m.selected)
+            .or_else(|| idx.profiles.first())
+            .map(|m| self.hydrate_profile_unlocked(m)))
+    }
+
+    pub fn add_profile(
+        &self,
+        name: String,
+        url: String,
+        yaml_content: String,
+        user_info: KsuSubscriptionUserInfoDto,
+        auto_update: bool,
+        update_interval_hours: u32,
+    ) -> Result<KsuProfileDto, StoreError> {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return Err(StoreError::InvalidInput(
+                "Profile name must not be empty".into(),
+            ));
+        }
+        let _guard = self.lock.lock();
+        let mut idx = self.load_profiles_index_unlocked()?;
+        idx.ensure_next_id();
+        let id = idx.next_id;
+        idx.next_id += 1;
+        let selected = idx.profiles.is_empty();
+        write_text_atomic(&self.profile_yaml_path(id), &yaml_content)?;
+        let meta = ProfileMeta {
+            id,
+            name,
+            url,
+            selected,
+            last_updated: now_millis(),
+            tx: 0,
+            rx: 0,
+            selected_proxy: String::new(),
+            user_info,
+            auto_update,
+            update_interval_hours: update_interval_hours.max(1),
+        };
+        let dto = self.hydrate_profile_unlocked(&meta);
+        idx.profiles.push(meta);
+        self.save_profiles_index_unlocked(&idx)?;
+        Ok(dto)
+    }
+
+    pub fn update_profile_meta(
+        &self,
+        id: i64,
+        name: String,
+        url: String,
+    ) -> Result<KsuProfileDto, StoreError> {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return Err(StoreError::InvalidInput(
+                "Profile name must not be empty".into(),
+            ));
+        }
+        let _guard = self.lock.lock();
+        let mut idx = self.load_profiles_index_unlocked()?;
+        let meta = idx
+            .profiles
+            .iter_mut()
+            .find(|m| m.id == id)
+            .ok_or_else(|| StoreError::NotFound(format!("Profile {id} not found")))?;
+        meta.name = name;
+        meta.url = url;
+        let dto = self.hydrate_profile_unlocked(meta);
+        self.save_profiles_index_unlocked(&idx)?;
+        Ok(dto)
+    }
+
+    pub fn set_profile_auto_update(
+        &self,
+        id: i64,
+        enabled: bool,
+        interval_hours: u32,
+    ) -> Result<KsuProfileDto, StoreError> {
+        let _guard = self.lock.lock();
+        let mut idx = self.load_profiles_index_unlocked()?;
+        let meta = idx
+            .profiles
+            .iter_mut()
+            .find(|m| m.id == id)
+            .ok_or_else(|| StoreError::NotFound(format!("Profile {id} not found")))?;
+        meta.auto_update = enabled;
+        meta.update_interval_hours = interval_hours.max(1);
+        let dto = self.hydrate_profile_unlocked(meta);
+        self.save_profiles_index_unlocked(&idx)?;
+        Ok(dto)
+    }
+
+    pub fn select_profile(&self, id: i64) -> Result<KsuProfileDto, StoreError> {
+        let _guard = self.lock.lock();
+        let mut idx = self.load_profiles_index_unlocked()?;
+        if !idx.profiles.iter().any(|m| m.id == id) {
+            return Err(StoreError::NotFound(format!("Profile {id} not found")));
+        }
+        let mut selected_dto = None;
+        for meta in &mut idx.profiles {
+            meta.selected = meta.id == id;
+            if meta.selected {
+                selected_dto = Some(self.hydrate_profile_unlocked(meta));
+            }
+        }
+        self.save_profiles_index_unlocked(&idx)?;
+        Ok(selected_dto.expect("matched profile exists"))
+    }
+
+    pub fn duplicate_profile(
+        &self,
+        id: i64,
+        name: String,
+    ) -> Result<Option<KsuProfileDto>, StoreError> {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return Err(StoreError::InvalidInput(
+                "Profile name must not be empty".into(),
+            ));
+        }
+        let _guard = self.lock.lock();
+        let mut idx = self.load_profiles_index_unlocked()?;
+        let Some(src) = idx.profiles.iter().find(|m| m.id == id).cloned() else {
+            return Ok(None);
+        };
+        let src_yaml = read_text_nofollow(&self.profile_yaml_path(id)).unwrap_or_default();
+        idx.ensure_next_id();
+        let new_id = idx.next_id;
+        idx.next_id += 1;
+        write_text_atomic(&self.profile_yaml_path(new_id), &src_yaml)?;
+        let meta = ProfileMeta {
+            id: new_id,
+            name,
+            url: src.url,
+            selected: false,
+            last_updated: now_millis(),
+            tx: 0,
+            rx: 0,
+            selected_proxy: src.selected_proxy,
+            user_info: src.user_info,
+            auto_update: src.auto_update,
+            update_interval_hours: src.update_interval_hours,
+        };
+        let dto = self.hydrate_profile_unlocked(&meta);
+        idx.profiles.push(meta);
+        self.save_profiles_index_unlocked(&idx)?;
+        Ok(Some(dto))
+    }
+
+    pub fn update_profile_yaml(
+        &self,
+        id: i64,
+        yaml_content: &str,
+    ) -> Result<KsuProfileDto, StoreError> {
+        let _guard = self.lock.lock();
+        let mut idx = self.load_profiles_index_unlocked()?;
+        let meta = idx
+            .profiles
+            .iter_mut()
+            .find(|m| m.id == id)
+            .ok_or_else(|| StoreError::NotFound(format!("Profile {id} not found")))?;
+        let current_yaml = read_text_nofollow(&self.profile_yaml_path(id)).unwrap_or_default();
+        let backup_path = self.profile_backup_path(id);
+        if !backup_path.exists() && !current_yaml.is_empty() {
+            write_text_atomic(&backup_path, &current_yaml)?;
+        }
+        write_text_atomic(&self.profile_yaml_path(id), yaml_content)?;
+        meta.last_updated = now_millis();
+        let dto = self.hydrate_profile_unlocked(meta);
+        self.save_profiles_index_unlocked(&idx)?;
+        Ok(dto)
+    }
+
+    pub fn apply_refreshed_profile(
+        &self,
+        id: i64,
+        yaml_content: &str,
+        user_info: Option<KsuSubscriptionUserInfoDto>,
+        only_if_unedited: bool,
+    ) -> Result<(String, Option<KsuProfileDto>), StoreError> {
+        let _guard = self.lock.lock();
+        let mut idx = self.load_profiles_index_unlocked()?;
+        let Some(meta) = idx.profiles.iter_mut().find(|m| m.id == id) else {
+            return Ok(("Removed".into(), None));
+        };
+        if only_if_unedited && self.profile_backup_path(id).exists() {
+            return Ok(("Skipped".into(), Some(self.hydrate_profile_unlocked(meta))));
+        }
+        write_text_atomic(&self.profile_yaml_path(id), yaml_content)?;
+        let _ = fs::remove_file(self.profile_backup_path(id));
+        if let Some(info) = user_info {
+            meta.user_info = info;
+        }
+        meta.last_updated = now_millis();
+        let dto = self.hydrate_profile_unlocked(meta);
+        self.save_profiles_index_unlocked(&idx)?;
+        Ok(("Updated".into(), Some(dto)))
+    }
+
+    pub fn revert_profile_yaml(&self, id: i64) -> Result<KsuProfileDto, StoreError> {
+        let _guard = self.lock.lock();
+        let idx = self.load_profiles_index_unlocked()?;
+        let meta = idx
+            .profiles
+            .iter()
+            .find(|m| m.id == id)
+            .ok_or_else(|| StoreError::NotFound(format!("Profile {id} not found")))?;
+        let backup_path = self.profile_backup_path(id);
+        if backup_path.exists() {
+            let backup = read_text_nofollow(&backup_path)?;
+            write_text_atomic(&self.profile_yaml_path(id), &backup)?;
+            let _ = fs::remove_file(&backup_path);
+        }
+        Ok(self.hydrate_profile_unlocked(meta))
+    }
+
+    pub fn save_applied_yaml(&self, id: i64, applied_yaml: &str) -> Result<()> {
+        let _guard = self.lock.lock();
+        write_text_atomic(&self.profile_applied_path(id), applied_yaml)
+    }
+
+    pub fn save_selected_proxy(&self, id: i64, proxy_name: String) -> Result<(), StoreError> {
+        let _guard = self.lock.lock();
+        let mut idx = self.load_profiles_index_unlocked()?;
+        let meta = idx
+            .profiles
+            .iter_mut()
+            .find(|m| m.id == id)
+            .ok_or_else(|| StoreError::NotFound(format!("Profile {id} not found")))?;
+        meta.selected_proxy = proxy_name;
+        self.save_profiles_index_unlocked(&idx)?;
+        Ok(())
+    }
+
+    pub fn delete_profile(&self, id: i64) -> Result<(), StoreError> {
+        let _guard = self.lock.lock();
+        let mut idx = self.load_profiles_index_unlocked()?;
+        let before = idx.profiles.len();
+        idx.profiles.retain(|m| m.id != id);
+        if idx.profiles.len() == before {
+            return Err(StoreError::NotFound(format!("Profile {id} not found")));
+        }
+        if !idx.profiles.iter().any(|m| m.selected) {
+            if let Some(first) = idx.profiles.first_mut() {
+                first.selected = true;
+            }
+        }
+        self.save_profiles_index_unlocked(&idx)?;
+        let _ = fs::remove_file(self.profile_yaml_path(id));
+        let _ = fs::remove_file(self.profile_backup_path(id));
+        let _ = fs::remove_file(self.profile_applied_path(id));
+        let _ = fs::remove_file(self.override_path(Some(id)));
+        Ok(())
+    }
+
+    pub fn add_profile_traffic(&self, id: i64, tx_delta: u64, rx_delta: u64) -> Result<()> {
+        if tx_delta == 0 && rx_delta == 0 {
+            return Ok(());
+        }
+        let _guard = self.lock.lock();
+        let mut idx = self.load_profiles_index_unlocked()?;
+        if let Some(meta) = idx.profiles.iter_mut().find(|m| m.id == id) {
+            meta.tx = meta.tx.saturating_add(tx_delta);
+            meta.rx = meta.rx.saturating_add(rx_delta);
+            self.save_profiles_index_unlocked(&idx)?;
+        }
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Overrides (optimistic section lock)
+    // -------------------------------------------------------------------------
+
+    pub fn load_override_json(&self, profile_id: Option<i64>) -> Result<Option<String>> {
+        let _guard = self.lock.lock();
+        let path = self.override_path(profile_id);
+        if !path.exists() {
+            return Ok(None);
+        }
+        Ok(Some(read_text_nofollow(&path)?))
+    }
+
+    pub fn load_override(&self, profile_id: Option<i64>) -> Result<ConfigurationOverride> {
+        let raw = self.load_override_json(profile_id)?;
+        match raw.as_deref() {
+            None | Some("") => Ok(ConfigurationOverride::default()),
+            Some(text) => ConfigurationOverride::decode(text),
+        }
+    }
+
+    pub fn save_override_section(
+        &self,
+        profile_id: Option<i64>,
+        section: OverrideSection,
+        expected_json: &str,
+        candidate_json: &str,
+    ) -> Result<String, StoreError> {
+        let expected = if expected_json.trim().is_empty() {
+            ConfigurationOverride::default()
+        } else {
+            ConfigurationOverride::decode(expected_json)
+                .map_err(|e| StoreError::InvalidInput(format!("Invalid expected override: {e}")))?
+        };
+        let candidate = if candidate_json.trim().is_empty() {
+            ConfigurationOverride::default()
+        } else {
+            ConfigurationOverride::decode(candidate_json)
+                .map_err(|e| StoreError::InvalidInput(format!("Invalid candidate override: {e}")))?
+        };
+
+        let _guard = self.lock.lock();
+        let path = self.override_path(profile_id);
+        let current = if path.exists() {
+            let text = read_text_nofollow(&path)?;
+            if text.trim().is_empty() {
+                ConfigurationOverride::default()
+            } else {
+                ConfigurationOverride::decode(&text)?
+            }
+        } else {
+            ConfigurationOverride::default()
+        };
+
+        if !section.matches(&current, &expected) {
+            return Err(StoreError::RevisionConflict {
+                expected: 0,
+                current: 0,
+                message: format!("Override section {section:?} was modified concurrently"),
+            });
+        }
+        let merged = section.patch(&current, &candidate);
+        let encoded = merged
+            .encode()
+            .map_err(|e| StoreError::InvalidInput(format!("Cannot encode override: {e}")))?;
+        write_text_atomic(&path, &encoded)?;
+        Ok(encoded)
+    }
+
+    // -------------------------------------------------------------------------
+    // DNS settings
+    // -------------------------------------------------------------------------
+
+    pub fn load_dns(&self) -> Result<KsuDnsSavedResponse> {
+        let _guard = self.lock.lock();
+        let path = self.dns_path();
+        if !path.exists() {
+            return Ok(KsuDnsSavedResponse::default());
+        }
+        let text = read_text_nofollow(&path)?;
+        Ok(serde_json::from_str(&text).unwrap_or(KsuDnsSavedResponse {
+            settings_json: String::new(),
+            invalid: true,
+        }))
+    }
+
+    pub fn save_dns(&self, settings_json: String, invalid: bool) -> Result<()> {
+        let _guard = self.lock.lock();
+        let payload = KsuDnsSavedResponse {
+            settings_json,
+            invalid,
+        };
+        write_json_atomic(&self.dns_path(), &payload)
+    }
+
+    // -------------------------------------------------------------------------
+    // Daily traffic history
+    // -------------------------------------------------------------------------
+
+    pub fn add_daily_traffic(&self, tx_delta: u64, rx_delta: u64) -> Result<()> {
+        if tx_delta == 0 && rx_delta == 0 {
+            return Ok(());
+        }
+        let _guard = self.lock.lock();
+        let mut store = self.load_daily_traffic_unlocked();
+        let now = OffsetDateTime::now_utc().date();
+        let key = format!(
+            "{:04}-{:02}-{:02}",
+            now.year(),
+            u8::from(now.month()),
+            now.day()
+        );
+        let entry = store.days.entry(key).or_default();
+        entry.tx = entry.tx.saturating_add(tx_delta);
+        entry.rx = entry.rx.saturating_add(rx_delta);
+        let cutoff = now - time::Duration::days(DAILY_RETENTION_DAYS);
+        let cutoff_key = format!(
+            "{:04}-{:02}-{:02}",
+            cutoff.year(),
+            u8::from(cutoff.month()),
+            cutoff.day()
+        );
+        store
+            .days
+            .retain(|day, _| day.as_str() >= cutoff_key.as_str());
+        write_json_atomic(&self.daily_traffic_path(), &store)
+    }
+
+    pub fn read_daily_traffic(&self) -> KsuDailyTrafficResponse {
+        let _guard = self.lock.lock();
+        let store = self.load_daily_traffic_unlocked();
+        let now = OffsetDateTime::now_utc().date();
+        let today_key = format!(
+            "{:04}-{:02}-{:02}",
+            now.year(),
+            u8::from(now.month()),
+            now.day()
+        );
+        let month_prefix = format!("{:04}-{:02}-", now.year(), u8::from(now.month()));
+        let today = store.days.get(&today_key).cloned().unwrap_or_default();
+        let mut this_month = KsuDailyTotalsDto::default();
+        for (day, totals) in &store.days {
+            if day.starts_with(&month_prefix) {
+                this_month.tx = this_month.tx.saturating_add(totals.tx);
+                this_month.rx = this_month.rx.saturating_add(totals.rx);
+            }
+        }
+        KsuDailyTrafficResponse { today, this_month }
+    }
+
+    fn load_daily_traffic_unlocked(&self) -> DailyTrafficStore {
+        let path = self.daily_traffic_path();
+        if !path.exists() {
+            return DailyTrafficStore::default();
+        }
+        read_text_nofollow(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    // -------------------------------------------------------------------------
+    // Fault diagnostics
+    // -------------------------------------------------------------------------
+
+    pub fn record_fault(&self, kind: &str, code: i32) {
+        let event = KsuFaultEventDto {
+            time: now_millis(),
+            process: "DAEMON".into(),
+            kind: kind.into(),
+            code,
+            pid: std::process::id() as i32,
+        };
+        let _guard = self.lock.lock();
+        let mut resp = self.load_diagnostics_unlocked();
+        resp.events.push(event);
+        if resp.events.len() > MAX_DIAGNOSTICS_EVENTS {
+            let excess = resp.events.len() - MAX_DIAGNOSTICS_EVENTS;
+            resp.events.drain(..excess);
+        }
+        let _ = write_json_atomic(&self.diagnostics_path(), &resp);
+    }
+
+    pub fn read_diagnostics(&self) -> KsuDiagnosticsResponse {
+        let _guard = self.lock.lock();
+        self.load_diagnostics_unlocked()
+    }
+
+    pub fn clear_diagnostics(&self) -> Result<()> {
+        let _guard = self.lock.lock();
+        write_json_atomic(&self.diagnostics_path(), &KsuDiagnosticsResponse::default())
+    }
+
+    fn load_diagnostics_unlocked(&self) -> KsuDiagnosticsResponse {
+        let path = self.diagnostics_path();
+        if !path.exists() {
+            return KsuDiagnosticsResponse::default();
+        }
+        read_text_nofollow(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+}
+
+pub fn now_millis() -> i64 {
+    (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+}
+
+pub fn ensure_private_dir(path: &Path) -> Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            anyhow::bail!("Refusing symlink directory: {}", path.display());
+        }
+        if !meta.is_dir() {
+            anyhow::bail!("Expected directory at {}", path.display());
+        }
+    } else {
+        fs::create_dir_all(path).with_context(|| format!("create directory {}", path.display()))?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+pub fn read_text_nofollow(path: &Path) -> Result<String> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts
+        .open(path)
+        .with_context(|| format!("open {}", path.display()))?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        anyhow::bail!("Not a regular file: {}", path.display());
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        anyhow::bail!("File exceeds maximum size: {}", path.display());
+    }
+    let mut out = String::new();
+    file.take(MAX_FILE_BYTES + 1).read_to_string(&mut out)?;
+    Ok(out)
+}
+
+pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let text = serde_json::to_string_pretty(value)?;
+    write_text_atomic(path, &text)
+}
+
+pub fn write_text_atomic(path: &Path, contents: &str) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow!("path has no parent: {}", path.display()))?;
+    ensure_private_dir(parent)?;
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            anyhow::bail!("Refusing to overwrite symlink: {}", path.display());
+        }
+    }
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("state");
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        opts.custom_flags(libc::O_NOFOLLOW);
+        let _ = fs::remove_file(&tmp_path);
+        let mut file = opts
+            .open(&tmp_path)
+            .with_context(|| format!("create temp {}", tmp_path.display()))?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+    }
+    #[cfg(not(unix))]
+    {
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| format!("rename into {}", path.display()));
+    }
+    if let Ok(dir) = File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::KsuTunPlanDto;
+
+    #[test]
+    fn daemon_toml_parses_hex_and_arrays() {
+        let mut cfg = DaemonConfig::default();
+        cfg.parse_toml(
+            r#"
+            # comment
+            allow_app_manage = false
+            allowed_app_packages = ["com.example.ksu"]
+            allowed_app_uids = [10234, 10235]
+            enforce_selinux = false
+            socket_path = "/tmp/test.sock"
+            firewall_backend = "iptables"
+            bypass_ifaces = ["rt*", "wg*"]
+            route_table = 252
+            route_rule_priority = 9700
+            bypass_mark = 0x00400000
+            intercept_mark = 0x0080_0000
+            "#,
+        )
+        .unwrap();
+        cfg.validate().unwrap();
+        assert!(!cfg.allow_app_manage);
+        assert_eq!(cfg.allowed_app_uids, vec![10234, 10235]);
+        assert_eq!(cfg.firewall_backend, "iptables");
+        assert_eq!(cfg.bypass_mark, 0x0040_0000);
+        assert_eq!(cfg.intercept_mark, 0x0080_0000);
+    }
+
+    #[test]
+    fn settings_optimistic_lock_rejects_stale_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let initial = store.load_settings().unwrap();
+        assert_eq!(initial.revision, 1);
+
+        let (updated, _) = store
+            .patch_settings(KsuSettingsPatch {
+                expected_revision: Some(1),
+                mode: Some("system_proxy".into()),
+                tun_address_plan: Some(KsuTunPlanDto {
+                    ipv4_subnet: "10.90.0.0/24".into(),
+                    ipv6_subnet: "fd7b::/126".into(),
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(updated.revision, 2);
+        assert_eq!(updated.settings.mode, KsuProxyMode::SystemProxy);
+
+        let err = store
+            .patch_settings(KsuSettingsPatch {
+                expected_revision: Some(1),
+                mode: Some("tun".into()),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(err, StoreError::RevisionConflict { .. }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_and_write_refuse_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        let link = dir.path().join("link.txt");
+        fs::write(&target, "secret").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(read_text_nofollow(&link).is_err());
+        assert!(write_text_atomic(&link, "overwrite").is_err());
+    }
+}

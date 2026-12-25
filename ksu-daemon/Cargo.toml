@@ -1,0 +1,78 @@
+[package]
+name = "meowz-daemon"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+publish = false
+description = "Root KernelSU daemon and CLI for MeowZ Android"
+
+[lib]
+name = "ksu_daemon"
+path = "src/lib.rs"
+
+[[bin]]
+name = "meowz-daemon"
+path = "src/main.rs"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"
+opt-level = "z"
+
+[profile.release.package.smoltcp]
+opt-level = 3
+
+[profile.release.package.quiche]
+opt-level = 3
+
+[profile.release.package.shadowsocks]
+opt-level = 3
+
+[dependencies]
+meowz = { path = "../../MeowZ/crates/meowz", default-features = false, features = ["embedded-full"] }
+meowz-common = { path = "../../MeowZ/crates/meowz-common", features = ["logbook", "traffic-ledger"] }
+meowz-config = { path = "../../MeowZ/crates/meowz-config", default-features = false }
+meowz-dns = { path = "../../MeowZ/crates/meowz-dns", default-features = false }
+meowz-proxy = { path = "../../MeowZ/crates/meowz-proxy", default-features = false }
+meowz-tunnel = { path = "../../MeowZ/crates/meowz-tunnel", default-features = false }
+meowz-listener = { path = "../../MeowZ/crates/meowz-listener", default-features = false, features = ["listener-tproxy", "listener-tun-embedded", "listener-mixed"] }
+meowz-api = { path = "../../MeowZ/crates/meowz-api", default-features = false, features = ["probe", "embedded-runtime"] }
+
+anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws"] }
+clap = { version = "4", features = ["derive", "env"] }
+dashmap = "6"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+indexmap = { version = "2.14", features = ["serde"] }
+ipnet = "2"
+libc = "0.2"
+maxminddb = { version = "0.27", features = ["mmap"] }
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde-saphyr = { version = "=2.0.0", default-features = false, features = ["serialize", "deserialize"] }
+socket2 = { version = "0.5", features = ["all"] }
+time = { version = "0.3", features = ["formatting", "parsing"] }
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt", "compat"] }
+tower = { version = "0.5", features = ["util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+netlink-packet-core = "0.9"
+netlink-packet-route = "0.33"
+netlink-sys = "0.8"
+
+[dev-dependencies]
+futures-util = "0.3"
+tempfile = "3"
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }

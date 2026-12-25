@@ -1,0 +1,1457 @@
+//! Engine lifecycle manager coordinating MeowZ core, mode-specific data
+//! planes (`tproxy` / `tun` / `system_proxy`), dynamic `trusted_local_router()`
+//! mounting, live DNS updates, bounded probes, and subscription auto-updates.
+
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::AtomicU32;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, Context, Result};
+use dashmap::DashMap;
+use meowz_api::embedded_runtime::{
+    commit_dns_candidate, dns_state_summary, prepare_dns_candidate, DnsCommitContext,
+    DnsPrepareParams, DnsRuntimeError,
+};
+use meowz_api::probe::{run_probe as core_run_probe, ProbeError, ProbeKind, ProbeRequest};
+use meowz_api::ApiServer;
+use meowz_common::{HostResolverLease, TunnelMode};
+use meowz_config::proxy_provider::ProxyProvider;
+use meowz_config::proxy_provider_refresh::ProxyProviderRefreshSupervisor;
+use meowz_config::raw::RawConfig;
+use meowz_config::rule_provider::RuleProvider;
+use meowz_config::rule_provider_refresh::RefreshSupervisor;
+use meowz_listener::mixed::MixedListener;
+use meowz_listener::tproxy::{
+    bind_tcp_with_options, TProxyListener, TproxyFirewall, BLOCK_UDP_443, DNS_HIJACK,
+};
+use meowz_listener::tun::embedded::{self as tun_embedded, Forwarding as TunForwarding};
+use meowz_listener::tun::{TunListenerConfig, TunRouteScope, TunStack};
+use meowz_tunnel::Tunnel;
+use parking_lot::{Mutex, RwLock};
+use serde_json::{json, Value};
+use tokio::sync::broadcast;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+use tracing::{error, info, warn};
+use uuid::Uuid;
+
+use crate::android_net::{
+    backend_name, build_per_app_policy, build_tproxy_firewall_plan, firewall_pref_from_str,
+    probe_capabilities, AndroidMarkProtector, AndroidOwnerLookup, KernelTunDevice, KernelTunGuard,
+    PackageUidCache, SystemProxyGuard,
+};
+use crate::config_patch::{
+    check_fallback_geoip, load_prepared_fallback_geoip, prepare_runtime_yaml, DnsIssue,
+    DnsUpstreams, TunAddressPlan,
+};
+use crate::protocol::{
+    ByteTotalsDto, KsuActualPortsDto, KsuCapabilitiesDto, KsuDnsApplyResponse, KsuProbeRequest,
+    KsuProxyMode, KsuRuntimeDto, KsuServiceState, KsuSessionStatsDto, KsuSettingsDto,
+    KsuSettingsPatch, KsuStatusResponse, KsuSubscriptionUserInfoDto, KsuTrafficSummaryDto,
+    KsuTunAddressesDto, DAEMON_VERSION, ENGINE_VERSION,
+};
+use crate::storage::{now_millis, DaemonConfig, Store, StoreError};
+
+const PROVIDER_STARTUP_WINDOW: Duration = Duration::from_secs(3);
+
+#[derive(Clone)]
+struct RuntimeSnapshot {
+    state: KsuServiceState,
+    run_id: Option<String>,
+    profile_id: Option<i64>,
+    profile_name: String,
+    desired_mode: KsuProxyMode,
+    actual_mode: Option<KsuProxyMode>,
+    actual_firewall_v4: Option<String>,
+    actual_firewall_v6: Option<String>,
+    actual_ports: KsuActualPortsDto,
+    system_proxy_applied: bool,
+    tun_addresses: Option<KsuTunAddressesDto>,
+    last_error: Option<String>,
+    last_error_code: Option<String>,
+    started_at: i64,
+    traffic: KsuTrafficSummaryDto,
+    session_stats: Option<KsuSessionStatsDto>,
+}
+
+impl RuntimeSnapshot {
+    fn from_settings(settings: &KsuSettingsDto) -> Self {
+        Self {
+            state: KsuServiceState::Stopped,
+            run_id: None,
+            profile_id: None,
+            profile_name: String::new(),
+            desired_mode: settings.mode,
+            actual_mode: None,
+            actual_firewall_v4: None,
+            actual_firewall_v6: None,
+            actual_ports: KsuActualPortsDto {
+                mixed_port: settings.mixed_port,
+                tproxy_port: settings.tproxy_port,
+            },
+            system_proxy_applied: false,
+            tun_addresses: None,
+            last_error: None,
+            last_error_code: None,
+            started_at: 0,
+            traffic: KsuTrafficSummaryDto::default(),
+            session_stats: None,
+        }
+    }
+
+    fn to_dto(&self) -> KsuRuntimeDto {
+        KsuRuntimeDto {
+            state: self.state,
+            run_id: self.run_id.clone(),
+            profile_id: self.profile_id,
+            profile_name: self.profile_name.clone(),
+            desired_mode: self.desired_mode,
+            actual_mode: self.actual_mode,
+            actual_firewall_v4: self.actual_firewall_v4.clone(),
+            actual_firewall_v6: self.actual_firewall_v6.clone(),
+            actual_ports: self.actual_ports.clone(),
+            system_proxy_applied: self.system_proxy_applied,
+            tun_addresses: self.tun_addresses.clone(),
+            last_error: self.last_error.clone(),
+            last_error_code: self.last_error_code.clone(),
+        }
+    }
+}
+
+enum ProbeSlot {
+    Cancelled(Instant),
+    Running(CancellationToken),
+}
+
+struct RunningHandle {
+    profile_id: i64,
+    actual_mode: KsuProxyMode,
+    use_v6: bool,
+    tunnel: Tunnel,
+    raw: Arc<RwLock<RawConfig>>,
+    proxy_providers: Arc<DashMap<String, Arc<ProxyProvider>>>,
+    rule_providers: Arc<RwLock<HashMap<String, Arc<RuleProvider>>>>,
+    _proxy_refresh: Arc<ProxyProviderRefreshSupervisor>,
+    _rule_refresh: Arc<RefreshSupervisor>,
+    _resolver_lease: HostResolverLease,
+    _forwarding_flags: Arc<AtomicU32>,
+    effective_flags: crate::config_patch::EffectiveRuntimeFlags,
+    fallback_geoip: Arc<Mutex<Option<meowz_config::PreparedFallbackGeoIp>>>,
+    require_geoip: bool,
+    dns_proxy_checks: meowz_config::DnsProxyChecks,
+    dns_revision: Mutex<u64>,
+    network_generation: u64,
+    tproxy_firewall: Option<TproxyFirewall>,
+    tun_guard: Option<KernelTunGuard>,
+    system_proxy_guard: Option<SystemProxyGuard>,
+    api_shutdown: CancellationToken,
+    stop_token: CancellationToken,
+    tasks: JoinSet<()>,
+    last_tx: u64,
+    last_rx: u64,
+}
+
+pub struct EngineManager {
+    pub store: Arc<Store>,
+    pub daemon_cfg: Arc<DaemonConfig>,
+    pub packages: Arc<PackageUidCache>,
+    pub active_clash_router: Arc<RwLock<Option<axum::Router>>>,
+    lifecycle_lock: tokio::sync::Mutex<()>,
+    runtime_state: Arc<RwLock<RuntimeSnapshot>>,
+    running: Arc<tokio::sync::Mutex<Option<RunningHandle>>>,
+    capabilities: Arc<RwLock<KsuCapabilitiesDto>>,
+    probes: Arc<Mutex<HashMap<i64, ProbeSlot>>>,
+}
+
+impl EngineManager {
+    pub fn new(
+        store: Arc<Store>,
+        daemon_cfg: Arc<DaemonConfig>,
+        packages: Arc<PackageUidCache>,
+    ) -> Arc<Self> {
+        let settings = store.load_settings().unwrap_or_default().settings;
+        let (_, caps_dto) = probe_capabilities(&daemon_cfg);
+        Arc::new(Self {
+            store,
+            daemon_cfg,
+            packages,
+            active_clash_router: Arc::new(RwLock::new(None)),
+            lifecycle_lock: tokio::sync::Mutex::new(()),
+            runtime_state: Arc::new(RwLock::new(RuntimeSnapshot::from_settings(&settings))),
+            running: Arc::new(tokio::sync::Mutex::new(None)),
+            capabilities: Arc::new(RwLock::new(caps_dto)),
+            probes: Arc::new(Mutex::new(HashMap::new())),
+        })
+    }
+
+    pub fn refresh_capabilities(&self) -> KsuCapabilitiesDto {
+        let (_, caps_dto) = probe_capabilities(&self.daemon_cfg);
+        *self.capabilities.write() = caps_dto.clone();
+        caps_dto
+    }
+
+    pub fn status(&self) -> KsuStatusResponse {
+        let stored = self.store.load_settings().unwrap_or_default();
+        let snap = self.runtime_state.read().clone();
+        let caps = self.capabilities.read().clone();
+        KsuStatusResponse {
+            daemon_version: DAEMON_VERSION.into(),
+            engine_version: ENGINE_VERSION.into(),
+            pid: Some(std::process::id() as i32),
+            allow_app_manage: self.daemon_cfg.allow_app_manage,
+            revision: stored.revision,
+            runtime: snap.to_dto(),
+            capabilities: caps,
+            settings: stored.settings,
+            traffic: snap.traffic,
+            session_stats: snap.session_stats,
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.runtime_state.read().state == KsuServiceState::Connected
+    }
+
+    pub async fn running_profile_id(&self) -> Option<i64> {
+        self.running.lock().await.as_ref().map(|h| h.profile_id)
+    }
+
+    pub async fn start(self: &Arc<Self>, profile_id: Option<i64>) -> Result<KsuStatusResponse> {
+        let _guard = self.lifecycle_lock.lock().await;
+        self.start_locked(profile_id).await
+    }
+
+    pub async fn stop(self: &Arc<Self>) -> KsuStatusResponse {
+        let _guard = self.lifecycle_lock.lock().await;
+        self.stop_locked().await
+    }
+
+    pub async fn restart(self: &Arc<Self>, profile_id: Option<i64>) -> Result<KsuStatusResponse> {
+        let _guard = self.lifecycle_lock.lock().await;
+        let current_profile = self.running.lock().await.as_ref().map(|h| h.profile_id);
+        self.stop_locked().await;
+        self.start_locked(profile_id.or(current_profile)).await
+    }
+
+    pub async fn reload(self: &Arc<Self>) -> Result<KsuStatusResponse> {
+        let _guard = self.lifecycle_lock.lock().await;
+        let current_profile = self.running.lock().await.as_ref().map(|h| h.profile_id);
+        if current_profile.is_some() {
+            self.stop_locked().await;
+            self.start_locked(current_profile).await
+        } else {
+            Ok(self.status())
+        }
+    }
+
+    pub async fn apply_settings_patch(
+        self: &Arc<Self>,
+        patch: KsuSettingsPatch,
+    ) -> std::result::Result<KsuStatusResponse, StoreError> {
+        let _guard = self.lifecycle_lock.lock().await;
+        let (updated, prev) = self.store.patch_settings(patch)?;
+        let next = &updated.settings;
+        {
+            let mut snap = self.runtime_state.write();
+            snap.desired_mode = next.mode;
+            if self.running.try_lock().is_ok_and(|g| g.is_none()) {
+                snap.actual_ports = KsuActualPortsDto {
+                    mixed_port: next.mixed_port,
+                    tproxy_port: next.tproxy_port,
+                };
+            }
+        }
+        let running_profile = self.running.lock().await.as_ref().map(|h| h.profile_id);
+        if let Some(pid) = running_profile {
+            let restart_needed = prev.mode != next.mode
+                || prev.mixed_port != next.mixed_port
+                || prev.tproxy_port != next.tproxy_port
+                || prev.allow_lan != next.allow_lan
+                || prev.system_proxy_auto_set != next.system_proxy_auto_set
+                || prev.tun_address_plan != next.tun_address_plan
+                || (prev.per_app != next.per_app && next.mode == KsuProxyMode::Tun);
+            if restart_needed {
+                self.stop_locked().await;
+                if let Err(err) = self.start_locked(Some(pid)).await {
+                    warn!("restart after settings change failed: {err:#}");
+                }
+            } else {
+                let mut guard = self.running.lock().await;
+                if let Some(handle) = guard.as_mut() {
+                    if prev.route_mode != next.route_mode {
+                        let mode = parse_tunnel_mode(next.route_mode.as_deref());
+                        handle.tunnel.set_mode(mode);
+                    }
+                    if prev.per_app != next.per_app {
+                        let (uid_filter, bypass_pred) =
+                            build_per_app_policy(&next.per_app, &self.packages);
+                        handle.tunnel.set_direct_bypass_predicate(bypass_pred);
+                        if handle.actual_mode == KsuProxyMode::Tproxy {
+                            if let Some(fw) = handle.tproxy_firewall.as_mut() {
+                                let plan = build_tproxy_firewall_plan(
+                                    &self.daemon_cfg,
+                                    next.tproxy_port,
+                                    handle.use_v6,
+                                    &handle.effective_flags,
+                                    uid_filter,
+                                );
+                                if let Err(err) = fw.update(plan) {
+                                    warn!("live TPROXY firewall update failed: {err}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(self.status())
+    }
+
+    async fn start_locked(self: &Arc<Self>, profile_id: Option<i64>) -> Result<KsuStatusResponse> {
+        let existing_profile = self.running.lock().await.as_ref().map(|h| h.profile_id);
+        if let Some(existing) = existing_profile {
+            if profile_id.is_none() || profile_id == Some(existing) {
+                return Ok(self.status());
+            }
+            self.stop_locked().await;
+        }
+
+        let stored = self.store.load_settings()?;
+        let settings = stored.settings;
+        let profile = match profile_id {
+            Some(id) => self
+                .store
+                .get_profile(id)?
+                .ok_or_else(|| anyhow!("Profile {id} not found"))?,
+            None => self
+                .store
+                .get_selected_profile()?
+                .ok_or_else(|| anyhow!("No profile selected"))?,
+        };
+
+        let run_id = Uuid::new_v4().to_string();
+        {
+            let mut snap = self.runtime_state.write();
+            snap.state = KsuServiceState::Connecting;
+            snap.run_id = Some(run_id.clone());
+            snap.profile_id = Some(profile.id);
+            snap.profile_name = profile.name.clone();
+            snap.desired_mode = settings.mode;
+            snap.actual_mode = None;
+            snap.actual_firewall_v4 = None;
+            snap.actual_firewall_v6 = None;
+            snap.tun_addresses = None;
+            snap.system_proxy_applied = false;
+            snap.last_error = None;
+            snap.last_error_code = None;
+        }
+
+        let result = self.boot_engine(&profile, &settings).await;
+        match result {
+            Ok(handle) => {
+                let actual_mode = handle.actual_mode;
+                let fw_v4 = handle
+                    .tproxy_firewall
+                    .as_ref()
+                    .and_then(|f| f.active_backends().0)
+                    .map(|b| backend_name(b).to_owned());
+                let fw_v6 = handle
+                    .tproxy_firewall
+                    .as_ref()
+                    .and_then(|f| f.active_backends().1)
+                    .map(|b| backend_name(b).to_owned());
+                let system_proxy_applied = handle
+                    .system_proxy_guard
+                    .as_ref()
+                    .is_some_and(SystemProxyGuard::is_active);
+                let tun_addresses = (actual_mode == KsuProxyMode::Tun).then(|| {
+                    let plan = settings
+                        .tun_address_plan
+                        .as_ref()
+                        .and_then(|p| TunAddressPlan::parse(&p.ipv4_subnet, &p.ipv6_subnet).ok())
+                        .unwrap_or_default();
+                    KsuTunAddressesDto {
+                        ipv4_cidr: plan.ipv4_cidr(),
+                        ipv6_cidr: handle.use_v6.then(|| plan.ipv6_cidr()),
+                    }
+                });
+                let started_at = now_millis();
+                *self.running.lock().await = Some(handle);
+                {
+                    let mut snap = self.runtime_state.write();
+                    snap.state = KsuServiceState::Connected;
+                    snap.actual_mode = Some(actual_mode);
+                    snap.actual_firewall_v4 = fw_v4;
+                    snap.actual_firewall_v6 = fw_v6;
+                    snap.actual_ports = KsuActualPortsDto {
+                        mixed_port: settings.mixed_port,
+                        tproxy_port: settings.tproxy_port,
+                    };
+                    snap.system_proxy_applied = system_proxy_applied;
+                    snap.tun_addresses = tun_addresses;
+                    snap.started_at = started_at;
+                    snap.traffic = KsuTrafficSummaryDto::default();
+                    snap.session_stats = Some(KsuSessionStatsDto {
+                        started_at,
+                        wifi_ethernet: ByteTotalsDto::default(),
+                        cellular: ByteTotalsDto::default(),
+                        other: ByteTotalsDto::default(),
+                    });
+                }
+                Ok(self.status())
+            }
+            Err(err) => {
+                let message = format!("{err:#}");
+                error!("failed to start engine: {message}");
+                self.store.record_fault("TUN_TRANSITION_FAILED", 1);
+                {
+                    let mut snap = self.runtime_state.write();
+                    snap.state = KsuServiceState::Stopped;
+                    snap.actual_mode = None;
+                    snap.actual_firewall_v4 = None;
+                    snap.actual_firewall_v6 = None;
+                    snap.tun_addresses = None;
+                    snap.system_proxy_applied = false;
+                    snap.last_error = Some(message);
+                    snap.last_error_code = Some("start_failed".into());
+                }
+                Err(err)
+            }
+        }
+    }
+
+    async fn boot_engine(
+        self: &Arc<Self>,
+        profile: &crate::protocol::KsuProfileDto,
+        settings: &KsuSettingsDto,
+    ) -> Result<RunningHandle> {
+        let global_ov = self.store.load_override(None)?;
+        let profile_ov = self.store.load_override(Some(profile.id))?;
+        let effective_ov = profile_ov.with_inherited(&global_ov);
+
+        let dns_saved = self.store.load_dns()?;
+        let (dns_mode, dns_owner) =
+            if dns_saved.invalid || dns_saved.settings_json.trim().is_empty() {
+                (DnsUpstreams::Inherit, None)
+            } else {
+                DnsUpstreams::decode_scoped(&dns_saved.settings_json)
+                    .unwrap_or((DnsUpstreams::Inherit, None))
+            };
+        if let Err(err) = dns_mode.require_scope(dns_owner, profile.id) {
+            warn!("saved DNS scope mismatch ({err}); falling back to inherit");
+        }
+        let effective_dns_mode = if dns_mode.require_scope(dns_owner, profile.id).is_ok() {
+            dns_mode
+        } else {
+            DnsUpstreams::Inherit
+        };
+
+        let (effective_yaml, effective_flags) = prepare_runtime_yaml(
+            &profile.yaml_content,
+            &effective_ov,
+            &effective_dns_mode,
+            settings,
+        )?;
+        let raw_cfg = meowz_config::parse_raw_yaml(&effective_yaml)
+            .context("parse effective runtime YAML")?;
+
+        let home = self.store.home_dir().to_path_buf();
+        let prepared_geoip = if effective_flags.require_geoip {
+            Some(load_prepared_fallback_geoip(&home).context("load required Country.mmdb")?)
+        } else {
+            None
+        };
+
+        meowz_common::set_home_dir(home.clone());
+        let protector = AndroidMarkProtector {
+            bypass_mark: self.daemon_cfg.bypass_mark,
+        };
+        #[cfg(target_os = "android")]
+        meowz_common::set_socket_protector(Arc::new(protector));
+        #[cfg(not(target_os = "android"))]
+        protector.assert_disjoint_from_netd();
+        let protect_fn = protector.as_protect_fn();
+
+        meowz_common::logbook::apply(meowz_config::raw::RawLogbook::enabled(
+            raw_cfg.logbook.as_ref(),
+        ));
+        meowz_common::traffic_ledger::apply(
+            meowz_config::raw::RawTrafficLedger::enabled(raw_cfg.traffic_ledger.as_ref()),
+            meowz_config::raw::RawTrafficLedger::options(raw_cfg.traffic_ledger.as_ref()),
+        );
+        let keepalive = meowz_config::resolve_outbound_tcp_keepalive(&raw_cfg)?;
+        meowz_common::dial::set_tcp_concurrent(meowz_config::effective_tcp_concurrent(
+            raw_cfg.tcp_concurrent,
+        ));
+        meowz_common::set_outbound_tcp_keepalive(keepalive);
+        meowz_proxy::health::set_unified_delay(raw_cfg.unified_delay.unwrap_or(false));
+        meowz_common::enable_inbound_process_info();
+
+        let owner_lookup = Arc::new(AndroidOwnerLookup::new(Arc::clone(&self.packages)));
+        let config = match meowz_config::build_embedded_config_with_dns(
+            raw_cfg,
+            &home,
+            PROVIDER_STARTUP_WINDOW,
+            effective_flags.dns_proxy_checks,
+            prepared_geoip.as_ref(),
+        )
+        .await
+        {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                cleanup_globals_after_failed_boot();
+                return Err(err).context("build engine configuration");
+            }
+        };
+
+        let mut tunnel = Tunnel::new_with_connection_owner(
+            Arc::clone(&config.dns.resolver_slot),
+            Some(owner_lookup),
+        );
+        tunnel.set_dns_proxy_checks(effective_flags.dns_proxy_checks);
+
+        let host_hook: Option<Arc<dyn meowz_common::HostResolver>> =
+            if config.dns.enabled || cfg!(target_os = "android") {
+                Some(Arc::new(
+                    meowz_dns::ResolverHostHook::new_with_proxy_resolver(
+                        Arc::clone(&config.dns.resolver),
+                        config.dns.proxy_resolver.clone(),
+                    ),
+                ))
+            } else {
+                None
+            };
+        let resolver_lease = match HostResolverLease::claim_optional(host_hook) {
+            Ok(lease) => lease,
+            Err(err) => {
+                cleanup_globals_after_failed_boot();
+                return Err(err.into());
+            }
+        };
+        tunnel.set_host_resolver_publisher(resolver_lease.publisher());
+        tunnel.set_selection_backing(Arc::clone(&config.selection));
+        tunnel.set_dialer_registry(config.provider_dialer_registry.clone());
+        tunnel.set_dns_outbound_cell(Arc::clone(&config.provider_dns_cell));
+        tunnel.set_mode(config.general.mode);
+        tunnel.set_connection_notes(config.general.connection_notes);
+        tunnel.set_tcp_idle_timeout(config.general.tcp_idle_timeout);
+        tunnel.set_process_lookup_mode(config.general.find_process_mode);
+
+        let (uid_filter, bypass_pred) = build_per_app_policy(&settings.per_app, &self.packages);
+        tunnel.set_direct_bypass_predicate(bypass_pred);
+
+        tunnel.update_routing(
+            config.proxies,
+            config.rules,
+            config.sub_rules,
+            config.dialer_registry,
+        );
+        tunnel.spawn_background_tasks();
+        {
+            let _lane = meowz_api::routes::CONFIG_MUTATION.lock().await;
+            meowz_api::routes::publish_respect_rules(&config.dns, &tunnel);
+        }
+        tunnel.reconcile_health_checks(&meowz_config::extract_health_check_specs(
+            config.raw.proxy_groups.as_deref().unwrap_or(&[]),
+        ));
+
+        let raw = Arc::new(RwLock::new(config.raw));
+        let proxy_providers = Arc::new(
+            config
+                .proxy_providers
+                .into_iter()
+                .collect::<DashMap<_, _>>(),
+        );
+        let rule_providers = Arc::new(RwLock::new(config.rule_providers));
+        let proxy_refresh = Arc::new(ProxyProviderRefreshSupervisor::default());
+        let rule_refresh = Arc::new(RefreshSupervisor::default());
+        rule_refresh.reconcile(&rule_providers);
+        proxy_refresh.reconcile(&proxy_providers, raw.read().proxy_providers.as_ref());
+        config.dropped_providers.record();
+
+        let (log_tx, _) = broadcast::channel(256);
+        let api_shutdown = CancellationToken::new();
+        let api_server = ApiServer::new(
+            tunnel.clone(),
+            None,
+            None,
+            config.api.cors.clone(),
+            None,
+            Arc::clone(&raw),
+            log_tx,
+            Arc::clone(&proxy_providers),
+            Arc::clone(&rule_providers),
+            Arc::clone(&rule_refresh),
+            Arc::clone(&proxy_refresh),
+            Vec::new(),
+            None,
+            Arc::default(),
+            config.provider_dialer_registry.clone(),
+            None,
+        )
+        .with_managed_effective_config()
+        .with_shutdown_token(api_shutdown.clone());
+
+        let mut flag_bits = 0u32;
+        if effective_flags.dns_hijacking {
+            flag_bits |= DNS_HIJACK;
+        }
+        if effective_flags.block_udp_443 {
+            flag_bits |= BLOCK_UDP_443;
+        }
+        let forwarding_flags = Arc::new(AtomicU32::new(flag_bits));
+
+        let stop_token = CancellationToken::new();
+        let mut tasks = JoinSet::new();
+        let mut tproxy_firewall = None;
+        let mut tun_guard = None;
+        let mut system_proxy_guard = None;
+        let mut use_v6 = effective_flags.ipv6_enabled;
+
+        let setup_res: Result<()> = match settings.mode {
+            KsuProxyMode::Tproxy => {
+                let (caps, caps_dto) = probe_capabilities(&self.daemon_cfg);
+                *self.capabilities.write() = caps_dto;
+                use_v6 = effective_flags.ipv6_enabled && caps.v6.is_some();
+                let addr_v4 =
+                    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), settings.tproxy_port);
+                let tcp_v4 = bind_tcp_with_options(addr_v4, true, true, Some(&protect_fn))
+                    .with_context(|| format!("bind TPROXY IPv4 socket {addr_v4}"))?;
+                let listener_v4 = TProxyListener::new(
+                    tunnel.clone(),
+                    addr_v4,
+                    false,
+                    None,
+                    "ksu-tproxy-v4".into(),
+                )
+                .with_firewall(false)
+                .with_transparent(true)
+                .with_udp(true, Duration::from_secs(60))
+                .with_forwarding_flags(Arc::clone(&forwarding_flags))
+                .with_v6_only(true)
+                .with_socket_protect(protect_fn.clone())
+                .prepare(addr_v4)
+                .await
+                .map_err(|e| anyhow!("prepare TPROXY IPv4 listener: {e}"))?;
+
+                let mut v6_pair = None;
+                if use_v6 {
+                    let addr_v6 =
+                        SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), settings.tproxy_port);
+                    match bind_tcp_with_options(addr_v6, true, true, Some(&protect_fn)) {
+                        Ok(tcp_v6) => {
+                            let listener_v6 = TProxyListener::new(
+                                tunnel.clone(),
+                                addr_v6,
+                                false,
+                                None,
+                                "ksu-tproxy-v6".into(),
+                            )
+                            .with_firewall(false)
+                            .with_transparent(true)
+                            .with_udp(true, Duration::from_secs(60))
+                            .with_forwarding_flags(Arc::clone(&forwarding_flags))
+                            .with_v6_only(true)
+                            .with_socket_protect(protect_fn.clone())
+                            .prepare(addr_v6)
+                            .await
+                            .map_err(|e| anyhow!("prepare TPROXY IPv6 listener: {e}"))?;
+                            v6_pair = Some((listener_v6, tcp_v6));
+                        }
+                        Err(err) => {
+                            warn!("IPv6 TPROXY listener unavailable: {err}");
+                            use_v6 = false;
+                        }
+                    }
+                }
+
+                let plan = build_tproxy_firewall_plan(
+                    &self.daemon_cfg,
+                    settings.tproxy_port,
+                    use_v6,
+                    &effective_flags,
+                    uid_filter,
+                );
+                let pref = firewall_pref_from_str(&self.daemon_cfg.firewall_backend);
+                tproxy_firewall = Some(
+                    TproxyFirewall::apply(plan, pref)
+                        .context("apply dual-backend TPROXY firewall")?,
+                );
+
+                spawn_scoped_tproxy(&mut tasks, listener_v4, tcp_v4, stop_token.clone());
+                if let Some((l6, t6)) = v6_pair {
+                    spawn_scoped_tproxy(&mut tasks, l6, t6, stop_token.clone());
+                }
+                if settings.mixed_port > 0 {
+                    spawn_scoped_mixed(&mut tasks, tunnel.clone(), settings, stop_token.clone())
+                        .await?;
+                }
+                Ok(())
+            }
+            KsuProxyMode::Tun => {
+                let tun_plan = settings
+                    .tun_address_plan
+                    .as_ref()
+                    .and_then(|p| TunAddressPlan::parse(&p.ipv4_subnet, &p.ipv6_subnet).ok())
+                    .unwrap_or_default();
+                let device = KernelTunDevice::open().context("open /dev/tun")?;
+                let guard = KernelTunGuard::setup(
+                    device.name(),
+                    &tun_plan,
+                    use_v6,
+                    &self.daemon_cfg,
+                    &effective_flags,
+                    &uid_filter,
+                )
+                .context("configure Kernel TUN routing")?;
+                tun_guard = Some(guard);
+
+                let tun_cfg = TunListenerConfig {
+                    device: Some(device.name().to_owned()),
+                    mtu: KernelTunDevice::mtu(),
+                    inet4_address: tun_plan.inet4_net(),
+                    inet6_address: use_v6.then(|| tun_plan.inet6_net()),
+                    auto_route: false,
+                    route_scope: TunRouteScope::Global,
+                    outbound_interface: None,
+                    dns_hijack: effective_flags.dns_hijacking,
+                    udp_timeout: Duration::from_secs(60),
+                    max_connections: 256,
+                    stack: TunStack::Lwip,
+                };
+                let forwarding = TunForwarding {
+                    stub: Some(IpAddr::V4(tun_plan.ipv4_dns)),
+                    flags: Arc::clone(&forwarding_flags),
+                    wire_dns: None,
+                };
+                let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+                let tun_stop = stop_token.clone();
+                let tun_tunnel = tunnel.clone();
+                tasks.spawn(async move {
+                    if let Err(err) = tun_embedded::run_with_scope(
+                        tun_tunnel,
+                        tun_cfg,
+                        forwarding,
+                        device,
+                        tun_stop.cancelled_owned(),
+                        ready_tx,
+                        None,
+                    )
+                    .await
+                    {
+                        warn!("Kernel TUN forwarding exited: {err}");
+                    }
+                });
+                let _ = tokio::time::timeout(Duration::from_secs(5), ready_rx).await;
+                if settings.mixed_port > 0 {
+                    spawn_scoped_mixed(&mut tasks, tunnel.clone(), settings, stop_token.clone())
+                        .await?;
+                }
+                Ok(())
+            }
+            KsuProxyMode::SystemProxy => {
+                spawn_scoped_mixed(&mut tasks, tunnel.clone(), settings, stop_token.clone())
+                    .await?;
+                if settings.system_proxy_auto_set {
+                    system_proxy_guard = Some(
+                        SystemProxyGuard::enable(settings.mixed_port)
+                            .context("enable Android global http_proxy")?,
+                    );
+                }
+                Ok(())
+            }
+        };
+
+        if let Err(err) = setup_res {
+            api_shutdown.cancel();
+            stop_token.cancel();
+            drop(tproxy_firewall);
+            drop(tun_guard);
+            drop(system_proxy_guard);
+            tasks.shutdown().await;
+            tunnel.statistics().close_all_connections();
+            tunnel.close_all_udp_sessions();
+            drop(resolver_lease);
+            cleanup_globals_after_failed_boot();
+            return Err(err);
+        }
+
+        // Mount Clash router AFTER listeners bind successfully.
+        *self.active_clash_router.write() = Some(api_server.trusted_local_router());
+        let _ = self.store.save_applied_yaml(profile.id, &effective_yaml);
+        meowz_common::logbook::engine_started("KernelSU daemon configuration");
+        meowz_config::proxy_provider::spawn_deferred_initial_fetches(&proxy_providers);
+
+        // Periodic traffic sampler updating runtime snapshot & daily totals.
+        {
+            let mgr = Arc::clone(self);
+            let sampler_tunnel = tunnel.clone();
+            let sampler_stop = stop_token.clone();
+            let pid = profile.id;
+            tasks.spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(2));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let mut prev_tx = 0u64;
+                let mut prev_rx = 0u64;
+                let mut last_at = Instant::now();
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = sampler_stop.cancelled() => break,
+                        _ = tick.tick() => {
+                            let (_, _, tx_raw, rx_raw) =
+                                sampler_tunnel.statistics().traffic_snapshot();
+                            let tx = u64::try_from(tx_raw).unwrap_or(0);
+                            let rx = u64::try_from(rx_raw).unwrap_or(0);
+                            let dt = last_at.elapsed().as_secs_f64().max(0.1);
+                            last_at = Instant::now();
+                            let dtx = tx.saturating_sub(prev_tx);
+                            let drx = rx.saturating_sub(prev_rx);
+                            prev_tx = tx;
+                            prev_rx = rx;
+                            {
+                                let mut rt = mgr.runtime_state.write();
+                                rt.traffic = KsuTrafficSummaryDto {
+                                    tx_rate: (dtx as f64 / dt) as u64,
+                                    rx_rate: (drx as f64 / dt) as u64,
+                                    tx_total: tx,
+                                    rx_total: rx,
+                                };
+                                if let Some(ss) = rt.session_stats.as_mut() {
+                                    ss.wifi_ethernet = ByteTotalsDto { upload: tx, download: rx };
+                                }
+                            }
+                            if dtx > 0 || drx > 0 {
+                                let _ = mgr.store.add_daily_traffic(dtx, drx);
+                                let _ = mgr.store.add_profile_traffic(pid, dtx, drx);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        info!(
+            "MeowZ engine started (mode={}, profile='{}')",
+            settings.mode.as_wire(),
+            profile.name
+        );
+
+        let require_geoip = effective_flags.require_geoip;
+        let dns_proxy_checks = effective_flags.dns_proxy_checks;
+        Ok(RunningHandle {
+            profile_id: profile.id,
+            actual_mode: settings.mode,
+            use_v6,
+            tunnel,
+            raw,
+            proxy_providers,
+            rule_providers,
+            _proxy_refresh: proxy_refresh,
+            _rule_refresh: rule_refresh,
+            _resolver_lease: resolver_lease,
+            _forwarding_flags: forwarding_flags,
+            effective_flags,
+            fallback_geoip: Arc::new(Mutex::new(prepared_geoip)),
+            require_geoip,
+            dns_proxy_checks,
+            dns_revision: Mutex::new(1),
+            network_generation: 1,
+            tproxy_firewall,
+            tun_guard,
+            system_proxy_guard,
+            api_shutdown,
+            stop_token,
+            tasks,
+            last_tx: 0,
+            last_rx: 0,
+        })
+    }
+
+    async fn stop_locked(self: &Arc<Self>) -> KsuStatusResponse {
+        let Some(mut handle) = self.running.lock().await.take() else {
+            return self.status();
+        };
+        self.runtime_state.write().state = KsuServiceState::Stopping;
+        // 1. Detach router and cancel streaming handlers/TrafficFeed immediately.
+        *self.active_clash_router.write() = None;
+        handle.api_shutdown.cancel();
+
+        // 2. Remove OS traffic-diversion guards first.
+        if let Some(mut fw) = handle.tproxy_firewall.take() {
+            let _ = fw.teardown();
+        }
+        if let Some(mut tun) = handle.tun_guard.take() {
+            let _ = tun.teardown();
+        }
+        if let Some(mut sp) = handle.system_proxy_guard.take() {
+            sp.disable();
+        }
+
+        // 3. Cancel listener & sampler tasks and await exit.
+        handle.stop_token.cancel();
+        handle.tasks.shutdown().await;
+
+        // 4. Close remaining tunnel connections and flush final counters.
+        handle.tunnel.statistics().sample_traffic();
+        let (_, _, tx_raw, rx_raw) = handle.tunnel.statistics().traffic_snapshot();
+        let tx_total = u64::try_from(tx_raw).unwrap_or(0);
+        let rx_total = u64::try_from(rx_raw).unwrap_or(0);
+        let dtx = tx_total.saturating_sub(handle.last_tx);
+        let drx = rx_total.saturating_sub(handle.last_rx);
+        handle.last_tx = tx_total;
+        handle.last_rx = rx_total;
+        if dtx > 0 || drx > 0 {
+            let _ = self.store.add_daily_traffic(dtx, drx);
+            let _ = self.store.add_profile_traffic(handle.profile_id, dtx, drx);
+        }
+        handle.tunnel.statistics().close_all_connections();
+        handle.tunnel.close_all_udp_sessions();
+
+        // 5. Drop handle to release HostResolverLease, HealthCheckSupervisor, refresh supervisors.
+        drop(handle);
+
+        // 6. Uninstall global state cleanly so a subsequent start() works identically.
+        meowz_common::logbook::engine_stopped(meowz_common::logbook::Stop::Requested("ksu-daemon"));
+        meowz_common::traffic_ledger::uninstall();
+        meowz_common::logbook::uninstall();
+        #[cfg(target_os = "android")]
+        meowz_common::clear_socket_protector();
+
+        {
+            let mut snap = self.runtime_state.write();
+            snap.state = KsuServiceState::Stopped;
+            snap.actual_mode = None;
+            snap.actual_firewall_v4 = None;
+            snap.actual_firewall_v6 = None;
+            snap.tun_addresses = None;
+            snap.system_proxy_applied = false;
+            snap.traffic.tx_rate = 0;
+            snap.traffic.rx_rate = 0;
+        }
+        self.status()
+    }
+
+    // -------------------------------------------------------------------------
+    // Live DNS & validation
+    // -------------------------------------------------------------------------
+
+    pub async fn validate_config(
+        &self,
+        yaml: &str,
+        dns_settings_json: &str,
+        dns_wire_override_json: &str,
+    ) -> Option<String> {
+        let global_ov = self.store.load_override(None).unwrap_or_default();
+        let mut effective_ov = global_ov;
+        if !dns_wire_override_json.trim().is_empty() {
+            if let Ok(wire_val) = serde_json::from_str::<Value>(dns_wire_override_json) {
+                if let Ok(override_json) = serde_json::to_string(&json!({
+                    "version": 1,
+                    "ipv6": "INHERIT",
+                    "appQuic": "INHERIT",
+                    "nameserverPolicy": wire_val.get("nameserverPolicy"),
+                    "dnsIpv6": wire_val.get("ipv6"),
+                    "dnsFallback": wire_val.get("fallback"),
+                    "dnsBootstrap": wire_val.get("bootstrap"),
+                })) {
+                    if let Ok(parsed) =
+                        crate::config_patch::ConfigurationOverride::decode(&override_json)
+                    {
+                        effective_ov = parsed;
+                    }
+                }
+            }
+        }
+        let dns_mode = if dns_settings_json.trim().is_empty() {
+            DnsUpstreams::Inherit
+        } else {
+            match DnsUpstreams::decode_scoped(dns_settings_json) {
+                Ok((m, _)) => m,
+                Err(e) => return Some(format!("{e:#}")),
+            }
+        };
+        let settings = self.store.load_settings().unwrap_or_default().settings;
+        let (effective_yaml, flags) =
+            match prepare_runtime_yaml(yaml, &effective_ov, &dns_mode, &settings) {
+                Ok(v) => v,
+                Err(e) => return Some(format!("{e:#}")),
+            };
+        let raw = match meowz_config::parse_raw_yaml(&effective_yaml) {
+            Ok(r) => r,
+            Err(e) => return Some(format!("{e:#}")),
+        };
+        let prepared_geoip = if flags.require_geoip {
+            match load_prepared_fallback_geoip(self.store.home_dir()) {
+                Ok(g) => Some(g),
+                Err(e) => return Some(format!("{e:#}")),
+            }
+        } else {
+            None
+        };
+        match meowz_config::build_embedded_config_with_dns(
+            raw,
+            self.store.home_dir(),
+            Duration::from_secs(2),
+            flags.dns_proxy_checks,
+            prepared_geoip.as_ref(),
+        )
+        .await
+        {
+            Ok(_) => None,
+            Err(e) => Some(format!("{e:#}")),
+        }
+    }
+
+    pub async fn validate_structure(&self, yaml: &str) -> Option<String> {
+        match crate::config_patch::strip_profile_map(yaml)
+            .and_then(|m| crate::config_patch::serialize_yaml_mapping(&m))
+            .and_then(|s| meowz_config::parse_raw_yaml(&s))
+        {
+            Ok(_) => None,
+            Err(e) => Some(format!("{e:#}")),
+        }
+    }
+
+    pub async fn apply_dns(
+        &self,
+        settings_json: &str,
+        selected_profile_id: i64,
+    ) -> KsuDnsApplyResponse {
+        let (mode, owner) = match DnsUpstreams::decode_scoped(settings_json) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                return KsuDnsApplyResponse {
+                    issue: Some(DnsIssue::InvalidSettings.as_wire().into()),
+                };
+            }
+        };
+        if let Err(err) = mode.require_scope(owner, selected_profile_id) {
+            let issue = err
+                .downcast_ref::<DnsIssue>()
+                .copied()
+                .unwrap_or(DnsIssue::ProfileUnavailable);
+            return KsuDnsApplyResponse {
+                issue: Some(issue.as_wire().into()),
+            };
+        }
+        let Some(profile) = self.store.get_profile(selected_profile_id).ok().flatten() else {
+            return KsuDnsApplyResponse {
+                issue: Some(DnsIssue::ProfileUnavailable.as_wire().into()),
+            };
+        };
+
+        let mut guard = self.running.lock().await;
+        if let Some(handle) = guard.as_mut() {
+            if handle.profile_id == selected_profile_id {
+                let global_ov = self.store.load_override(None).unwrap_or_default();
+                let profile_ov = self
+                    .store
+                    .load_override(Some(selected_profile_id))
+                    .unwrap_or_default();
+                let eff_ov = profile_ov.with_inherited(&global_ov);
+                let policy = match eff_ov.dns_wire_override() {
+                    Ok(p) => p,
+                    Err(_) => {
+                        return KsuDnsApplyResponse {
+                            issue: Some(DnsIssue::InvalidSettings.as_wire().into()),
+                        };
+                    }
+                };
+                let profile_dns = crate::config_patch::strip_profile_map(&profile.yaml_content)
+                    .ok()
+                    .and_then(|mut m| m.shift_remove("dns"));
+                let dns_map =
+                    match crate::config_patch::engine_dns_block(profile_dns, &mode, &policy) {
+                        Ok(m) => m,
+                        Err(_) => {
+                            return KsuDnsApplyResponse {
+                                issue: Some(DnsIssue::ResolverRejected.as_wire().into()),
+                            };
+                        }
+                    };
+                let dns_yaml_str = match crate::config_patch::serialize_yaml_mapping(&dns_map) {
+                    Ok(s) => s,
+                    Err(_) => {
+                        return KsuDnsApplyResponse {
+                            issue: Some(DnsIssue::ResolverRejected.as_wire().into()),
+                        };
+                    }
+                };
+                let raw_dns = match meowz_config::parse_dns_yaml(&dns_yaml_str) {
+                    Ok(d) => d,
+                    Err(_) => {
+                        return KsuDnsApplyResponse {
+                            issue: Some(DnsIssue::ResolverRejected.as_wire().into()),
+                        };
+                    }
+                };
+                let expected_rev = *handle.dns_revision.lock();
+                let geoip_snap = handle.fallback_geoip.lock().clone();
+                let candidate = match prepare_dns_candidate(
+                    DnsPrepareParams {
+                        tunnel: &handle.tunnel,
+                        raw: &handle.raw,
+                        rule_providers: &handle.rule_providers,
+                        resources: self.store.home_dir(),
+                        fallback_geoip: geoip_snap.as_ref(),
+                        require_geoip: handle.require_geoip || policy.uses_prepared_geoip(),
+                        proxy_checks: if mode.requires_profile() {
+                            meowz_config::DnsProxyChecks::Primary
+                        } else {
+                            meowz_config::DnsProxyChecks::None
+                        },
+                        expected_revision: expected_rev,
+                        network_generation: handle.network_generation,
+                        attached: true,
+                        dns_yaml: raw_dns,
+                    },
+                    || Ok((handle.network_generation, true)),
+                )
+                .await
+                {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let issue = match e {
+                            DnsRuntimeError::GeoIpUnavailable(_) => DnsIssue::GeoIpUnavailable,
+                            DnsRuntimeError::ProxyUnavailable(_)
+                            | DnsRuntimeError::ProxyUdpUnsupported(_) => DnsIssue::ProxyUnavailable,
+                            DnsRuntimeError::Expired(_) | DnsRuntimeError::RequiresReattach(_) => {
+                                DnsIssue::ProfileChanged
+                            }
+                            _ => DnsIssue::ResolverRejected,
+                        };
+                        return KsuDnsApplyResponse {
+                            issue: Some(issue.as_wire().into()),
+                        };
+                    }
+                };
+                let store = Arc::clone(&self.store);
+                let json_to_save = settings_json.to_owned();
+                let retire = || {};
+                let publish_host = |next: &meowz_config::DnsConfig| {
+                    let hook = Arc::new(meowz_dns::ResolverHostHook::new_with_proxy_resolver(
+                        Arc::clone(&next.resolver),
+                        next.proxy_resolver.clone(),
+                    ));
+                    handle.tunnel.publish_host_resolver(Some(hook));
+                };
+                let commit_res = commit_dns_candidate(
+                    DnsCommitContext {
+                        tunnel: &handle.tunnel,
+                        raw: &handle.raw,
+                        fallback_geoip: &handle.fallback_geoip,
+                        require_geoip: handle.require_geoip || policy.uses_prepared_geoip(),
+                        attached: true,
+                        current_revision: expected_rev,
+                        network_generation: handle.network_generation,
+                        retire_queries: &retire,
+                        publish_host_resolver: &publish_host,
+                    },
+                    &candidate,
+                    || store.save_dns(json_to_save, false).is_ok(),
+                );
+                return match commit_res {
+                    Ok(next_rev) => {
+                        *handle.dns_revision.lock() = next_rev;
+                        handle.dns_proxy_checks = if mode.requires_profile() {
+                            meowz_config::DnsProxyChecks::Primary
+                        } else {
+                            meowz_config::DnsProxyChecks::None
+                        };
+                        KsuDnsApplyResponse { issue: None }
+                    }
+                    Err(DnsRuntimeError::PersistFailed) => KsuDnsApplyResponse {
+                        issue: Some(DnsIssue::SaveFailed.as_wire().into()),
+                    },
+                    Err(_) => KsuDnsApplyResponse {
+                        issue: Some(DnsIssue::ProfileChanged.as_wire().into()),
+                    },
+                };
+            }
+        }
+        drop(guard);
+
+        match self.store.save_dns(settings_json.to_owned(), false) {
+            Ok(()) => KsuDnsApplyResponse { issue: None },
+            Err(_) => KsuDnsApplyResponse {
+                issue: Some(DnsIssue::SaveFailed.as_wire().into()),
+            },
+        }
+    }
+
+    pub async fn dns_status(&self) -> Option<String> {
+        let selected_id = self
+            .store
+            .get_selected_profile()
+            .ok()
+            .flatten()
+            .map(|p| p.id);
+        let guard = self.running.lock().await;
+        let handle = guard.as_ref()?;
+        let raw = handle.raw.read();
+        let resolver = handle.tunnel.resolver();
+        let rev = *handle.dns_revision.lock();
+        let summary =
+            dns_state_summary(&raw, &resolver, true, rev, handle.network_generation, true);
+        let upstreams = summary.get("upstreams");
+        let list_field = |key: &str| -> Vec<String> {
+            upstreams
+                .and_then(|u| u.get(key))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            item.get("endpoint")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let status = json!({
+            "mode": summary.get("mode").and_then(Value::as_str),
+            "missingMain": false,
+            "primary": list_field("primary"),
+            "fallback": list_field("fallback"),
+            "direct": list_field("direct"),
+            "node": list_field("proxy"),
+            "bootstrap": list_field("default"),
+            "policyEntries": raw.dns.as_ref().and_then(|d| d.nameserver_policy.as_ref()).map_or(0, |m| m.len()),
+            "runningProfileId": handle.profile_id,
+            "selectedProfileId": selected_id,
+            "applicability": "GLOBAL",
+        });
+        Some(status.to_string())
+    }
+
+    pub fn fallback_geoip_available(&self) -> bool {
+        check_fallback_geoip(self.store.home_dir())
+    }
+
+    // -------------------------------------------------------------------------
+    // Bounded probes
+    // -------------------------------------------------------------------------
+
+    pub async fn run_probe(&self, req: KsuProbeRequest) -> String {
+        let kind = match req.kind.as_str() {
+            "http-get" => ProbeKind::HttpGet,
+            "udp-latency" => ProbeKind::UdpLatency,
+            "nat" => ProbeKind::Nat,
+            "download" => ProbeKind::Download,
+            "upload" => ProbeKind::Upload,
+            _ => {
+                return ProbeError::new("bad-request", format!("unknown probe kind: {}", req.kind))
+                    .to_json()
+                    .to_string();
+            }
+        };
+        let probe_req = ProbeRequest {
+            kind,
+            proxy: (!req.proxy.is_empty()).then_some(req.proxy),
+            provider: None,
+            url: (kind == ProbeKind::HttpGet).then_some(req.arg),
+            timeout_ms: 15_000,
+        };
+        let cancel = {
+            let mut jobs = self.probes.lock();
+            jobs.retain(|_, slot| match slot {
+                ProbeSlot::Cancelled(at) => at.elapsed() < Duration::from_secs(300),
+                ProbeSlot::Running(_) => true,
+            });
+            match jobs.entry(req.id) {
+                Entry::Occupied(entry) => {
+                    if matches!(entry.get(), ProbeSlot::Cancelled(_)) {
+                        entry.remove();
+                        return ProbeError::new("cancelled", "the probe was cancelled")
+                            .to_json()
+                            .to_string();
+                    }
+                    return ProbeError::new("bad-request", "duplicate proxy probe ID")
+                        .to_json()
+                        .to_string();
+                }
+                Entry::Vacant(entry) => {
+                    let token = CancellationToken::new();
+                    entry.insert(ProbeSlot::Running(token.clone()));
+                    token
+                }
+            }
+        };
+
+        let (tunnel, proxies) = {
+            let guard = self.running.lock().await;
+            let Some(handle) = guard.as_ref() else {
+                self.probes.lock().remove(&req.id);
+                return ProbeError::new("engine-stopped", "the engine is not running")
+                    .to_json()
+                    .to_string();
+            };
+            (handle.tunnel.clone(), Arc::clone(&handle.proxy_providers))
+        };
+
+        let out = match core_run_probe(&tunnel, &proxies, &probe_req, cancel).await {
+            Ok(val) => val.to_string(),
+            Err(err) => err.to_json().to_string(),
+        };
+        self.probes.lock().remove(&req.id);
+        out
+    }
+
+    pub fn cancel_probe(&self, id: i64) {
+        let mut jobs = self.probes.lock();
+        jobs.retain(|_, slot| match slot {
+            ProbeSlot::Cancelled(at) => at.elapsed() < Duration::from_secs(300),
+            ProbeSlot::Running(_) => true,
+        });
+        match jobs.entry(id) {
+            Entry::Occupied(entry) => {
+                if let ProbeSlot::Running(token) = entry.get() {
+                    token.cancel();
+                }
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(ProbeSlot::Cancelled(Instant::now()));
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Subscription fetch & background auto-update
+    // -------------------------------------------------------------------------
+
+    pub async fn fetch_subscription(
+        &self,
+        url: &str,
+    ) -> Result<(String, KsuSubscriptionUserInfoDto)> {
+        let headers = vec![(
+            "User-Agent".to_owned(),
+            format!("MeowZ-KSU/{ENGINE_VERSION}"),
+        )];
+        let resp = meowz_config::internal_http::fetch_response(url, None, &headers)
+            .await
+            .with_context(|| format!("fetch subscription {url}"))?;
+        let user_info = resp
+            .header(meowz_config::subscription_userinfo::HEADER)
+            .and_then(meowz_config::subscription_userinfo::SubscriptionUserinfo::parse)
+            .map(|u| KsuSubscriptionUserInfoDto {
+                upload: u.upload,
+                download: u.download,
+                total: u.total,
+                expire: u.expire,
+            })
+            .unwrap_or_default();
+        let yaml =
+            String::from_utf8(resp.body).context("subscription payload is not valid UTF-8")?;
+        Ok((yaml, user_info))
+    }
+
+    pub fn spawn_auto_updater(self: &Arc<Self>, shutdown: CancellationToken) {
+        let mgr = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(15 * 60));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            ticker.tick().await;
+            loop {
+                tokio::select! {
+                    biased;
+                    () = shutdown.cancelled() => break,
+                    _ = ticker.tick() => {
+                        let Ok(profiles) = mgr.store.list_profiles() else { continue };
+                        let now = now_millis();
+                        for profile in profiles {
+                            if !profile.auto_update || profile.url.trim().is_empty() {
+                                continue;
+                            }
+                            let interval_ms = i64::from(profile.update_interval_hours.max(1)) * 3_600_000;
+                            if now.saturating_sub(profile.last_updated) < interval_ms {
+                                continue;
+                            }
+                            match mgr.fetch_subscription(&profile.url).await {
+                                Ok((yaml, info)) => {
+                                    let _ = mgr.store.apply_refreshed_profile(
+                                        profile.id,
+                                        &yaml,
+                                        Some(info),
+                                        true,
+                                    );
+                                }
+                                Err(err) => {
+                                    warn!("auto-update failed for profile {}: {err:#}", profile.id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+fn cleanup_globals_after_failed_boot() {
+    meowz_common::traffic_ledger::uninstall();
+    meowz_common::logbook::uninstall();
+    #[cfg(target_os = "android")]
+    meowz_common::clear_socket_protector();
+}
+
+fn parse_tunnel_mode(raw: Option<&str>) -> TunnelMode {
+    match raw.map(str::to_ascii_lowercase).as_deref() {
+        Some("global") => TunnelMode::Global,
+        Some("direct") => TunnelMode::Direct,
+        _ => TunnelMode::Rule,
+    }
+}
+
+fn spawn_scoped_tproxy(
+    tasks: &mut JoinSet<()>,
+    listener: TProxyListener,
+    tcp: tokio::net::TcpListener,
+    stop: CancellationToken,
+) {
+    tasks.spawn(async move {
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => {}
+            res = listener.run_on_scoped(tcp) => {
+                if let Err(err) = res {
+                    warn!("TPROXY listener exited: {err}");
+                }
+            }
+        }
+    });
+}
+
+async fn spawn_scoped_mixed(
+    tasks: &mut JoinSet<()>,
+    tunnel: Tunnel,
+    settings: &KsuSettingsDto,
+    stop: CancellationToken,
+) -> Result<()> {
+    let bind_ip = if settings.allow_lan {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+    } else {
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    };
+    let addr = SocketAddr::new(bind_ip, settings.mixed_port);
+    let tcp = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("bind mixed listener {addr}"))?;
+    let listener = MixedListener::new(tunnel, addr, "ksu-mixed".into());
+    tasks.spawn(async move {
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => {}
+            res = listener.run_on_scoped(tcp) => {
+                if let Err(err) = res {
+                    warn!("Mixed listener exited: {err}");
+                }
+            }
+        }
+    });
+    Ok(())
+}

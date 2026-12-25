@@ -10,6 +10,7 @@ buildSrc/.kotlin/
 
 # Rust
 core/src/main/rust/meowz-android-ffi/target/
+ksu-daemon/target/
 
 # Android
 *.apk

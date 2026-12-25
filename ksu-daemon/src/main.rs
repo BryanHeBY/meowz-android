@@ -1,0 +1,152 @@
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
+use tracing_subscriber::EnvFilter;
+
+use ksu_daemon::android_net::{cleanup_all_network_state, PackageUidCache};
+use ksu_daemon::cli::{run_cli, CliArgs};
+use ksu_daemon::http_api::build_router;
+use ksu_daemon::peer_auth::{PeerAuthConfig, PeerAuthUnixListener, PeerIdentity};
+use ksu_daemon::runtime::EngineManager;
+use ksu_daemon::storage::{DaemonConfig, Store};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "meowz-daemon",
+    version,
+    about = "MeowZ KernelSU root daemon and CLI"
+)]
+struct Args {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    Serve {
+        #[arg(long, default_value = "/data/local/meowz", env = "MEOWZ_DATA_DIR")]
+        data_dir: PathBuf,
+        #[arg(long, env = "MEOWZ_SOCKET")]
+        socket: Option<PathBuf>,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        no_selinux_check: bool,
+    },
+    Cli(CliArgs),
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+
+    let args = Args::parse();
+    match args.command {
+        Command::Cli(cli_args) => run_cli(cli_args).await,
+        Command::Serve {
+            data_dir,
+            socket,
+            config,
+            no_selinux_check,
+        } => run_serve(data_dir, socket, config, no_selinux_check).await,
+    }
+}
+
+async fn run_serve(
+    data_dir: PathBuf,
+    socket_override: Option<PathBuf>,
+    config_override: Option<PathBuf>,
+    no_selinux_check: bool,
+) -> Result<()> {
+    let store = Arc::new(Store::open(&data_dir)?);
+    let cfg_path = config_override.unwrap_or_else(|| store.config_path());
+    let mut cfg = DaemonConfig::load(&cfg_path)?;
+    if let Some(sock) = socket_override {
+        cfg.socket_path = sock.to_string_lossy().into_owned();
+    }
+    if no_selinux_check {
+        cfg.enforce_selinux = false;
+    }
+    cfg.validate()?;
+    let cfg = Arc::new(cfg);
+
+    // Recover from any unclean prior exit before starting listeners or rules.
+    cleanup_all_network_state(&cfg);
+
+    let packages = Arc::new(PackageUidCache::android_default());
+    let engine = EngineManager::new(Arc::clone(&store), Arc::clone(&cfg), Arc::clone(&packages));
+
+    let allowed_uids: HashSet<u32> = cfg.allowed_app_uids.iter().copied().collect();
+    let auth = PeerAuthConfig {
+        allow_app_manage: cfg.allow_app_manage,
+        enforce_selinux: cfg.enforce_selinux,
+        allowed_packages: Arc::new(cfg.allowed_app_packages.clone()),
+        allowed_uids: Arc::new(parking_lot::RwLock::new(allowed_uids)),
+        extra_root_uids: Arc::new(HashSet::new()),
+        package_cache: Arc::clone(&packages),
+    };
+
+    let socket_path = PathBuf::from(&cfg.socket_path);
+    let listener = PeerAuthUnixListener::bind(&socket_path, auth.clone())?;
+    let router = build_router(Arc::clone(&engine), auth);
+
+    let shutdown = CancellationToken::new();
+    engine.spawn_auto_updater(shutdown.clone());
+
+    if store
+        .load_settings()
+        .is_ok_and(|s| s.settings.start_on_boot)
+    {
+        let start_engine = Arc::clone(&engine);
+        tokio::spawn(async move {
+            if let Err(err) = start_engine.start(None).await {
+                warn!("start-on-boot engine launch failed: {err:#}");
+            }
+        });
+    }
+
+    info!("meowz-daemon listening on {}", socket_path.display());
+
+    let shutdown_signal = {
+        let shutdown = shutdown.clone();
+        async move {
+            wait_for_shutdown().await;
+            shutdown.cancel();
+        }
+    };
+
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<PeerIdentity>(),
+    )
+    .with_graceful_shutdown(shutdown_signal)
+    .await?;
+
+    shutdown.cancel();
+    engine.stop().await;
+    cleanup_all_network_state(&cfg);
+    let _ = std::fs::remove_file(&socket_path);
+    Ok(())
+}
+
+async fn wait_for_shutdown() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut term = signal(SignalKind::terminate()).expect("install SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
