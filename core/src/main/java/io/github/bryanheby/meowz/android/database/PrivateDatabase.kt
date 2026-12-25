@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import io.github.bryanheby.meowz.android.Core
 import java.io.File
 
-@Database(entities = [ClashProfile::class, DailyTraffic::class], version = 6)
+@Database(entities = [ClashProfile::class, DailyTraffic::class], version = 7)
 abstract class PrivateDatabase : RoomDatabase() {
     companion object {
         // Every shipped schema step must have a migration here; the SQL
@@ -61,14 +61,22 @@ abstract class PrivateDatabase : RoomDatabase() {
             }
         }
 
+        @VisibleForTesting
+        internal val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE clash_profile ADD COLUMN applied_yaml TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         private val instance by lazy {
             // Keep the original SQLite name on an unmigrated install. SQLite
             // opens its WAL together with the database even across a restart.
             val legacy = Core.deviceStorage.getDatabasePath("mihomo.db")
             val current = Core.deviceStorage.getDatabasePath("meow.db")
             Room.databaseBuilder(Core.deviceStorage, PrivateDatabase::class.java, profileDatabaseName(legacy, current))
+                .enableMultiInstanceInvalidation()
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 // Only reached when no migration path exists (e.g. a downgrade).
                 .fallbackToDestructiveMigration()
                 .build()

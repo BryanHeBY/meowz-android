@@ -24,6 +24,7 @@ data class ClashProfile(
     @ColumnInfo(name = "auto_update", defaultValue = "1") var autoUpdate: Boolean = true,
     @ColumnInfo(name = "update_interval_hours", defaultValue = "24")
     var updateIntervalHours: Int = AutoUpdateSchedule.DEFAULT_INTERVAL_HOURS,
+    @ColumnInfo(name = "applied_yaml", defaultValue = "''") val appliedYaml: String = "",
 )
 
 @Dao
@@ -34,15 +35,21 @@ interface ProfileDao {
     @Query("SELECT * FROM clash_profile WHERE selected = 1 LIMIT 1")
     fun getSelected(): ClashProfile?
 
+    @Query("UPDATE clash_profile SET applied_yaml = :yaml WHERE id = :id AND selected = 1 " +
+        "AND url <> '' AND yaml_content = :yaml AND applied_yaml <> :yaml")
+    fun recordAppliedYaml(id: Long, yaml: String): Int
+
+    @Query("UPDATE clash_profile SET yaml_content = applied_yaml, yaml_backup = applied_yaml " +
+        "WHERE id = :id AND selected = 1 AND url = :url AND url <> '' AND yaml_content = :refused " +
+        "AND applied_yaml = :expected AND applied_yaml <> '' AND applied_yaml <> yaml_content")
+    fun restoreAppliedYaml(id: Long, url: String, refused: String, expected: String): Int
+
     /**
      * Observable variants for the Compose UI, so a subscription edit propagates
      * to the home screen without an explicit "profile changed" signal.
      *
-     * Room's invalidation tracker is per-process. That is safe today because
-     * every write happens in the UI process and `:vpn` only reads; if the
-     * service ever starts writing (e.g. [updateTraffic]), the database must be
-     * built with `enableMultiInstanceInvalidation()` or these flows will go
-     * stale without any visible error.
+     * Multi-instance invalidation also publishes the VPN process's guarded
+     * restoration of a refused download to the UI process.
      */
     @Query("SELECT * FROM clash_profile ORDER BY id ASC")
     fun observeAll(): Flow<List<ClashProfile>>
@@ -59,6 +66,9 @@ interface ProfileDao {
     @Update
     fun update(profile: ClashProfile)
 
+    @Query("UPDATE clash_profile SET name = :name, url = :url WHERE id = :id")
+    fun updateSource(id: Long, name: String, url: String)
+
     @Delete
     fun delete(profile: ClashProfile)
 
@@ -66,7 +76,7 @@ interface ProfileDao {
     fun deselectAll()
 
     /** Selects [id] and deselects every other row in one atomic statement. */
-    @Query("UPDATE clash_profile SET selected = (id = :id)")
+    @Query("UPDATE clash_profile SET selected = (id = :id) WHERE EXISTS(SELECT 1 FROM clash_profile AS wanted WHERE wanted.id = :id)")
     fun select(id: Long)
 
     @Query("UPDATE clash_profile SET tx = :tx, rx = :rx WHERE id = :id")
@@ -109,7 +119,7 @@ interface ProfileDao {
      * by now, checked in the same statement.
      */
     @Query(
-        "UPDATE clash_profile SET yaml_content = :yaml, yaml_backup = :yaml, last_updated = :lastUpdated, " +
+        "UPDATE clash_profile SET yaml_content = :yaml, yaml_backup = :backup, last_updated = :lastUpdated, " +
             "sub_upload = :upload, sub_download = :download, sub_total = :total, sub_expire = :expire " +
             "WHERE id = :id AND (NOT :onlyIfUnedited OR yaml_content = yaml_backup)",
     )
@@ -122,7 +132,8 @@ interface ProfileDao {
         total: Long,
         expire: Long,
         onlyIfUnedited: Boolean,
-    )
+        backup: String = yaml,
+    ): Int
 }
 
 /** [ProfileDao.updateFetched] for a profile returned by `SubscriptionService.fetchSubscription`. */

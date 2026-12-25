@@ -20,6 +20,21 @@ class InstallConfigLinkTest {
     }
 
     @Test
+    fun `each application only claims its own external schemes`() {
+        val suffixes = listOf("", "-test", "-reasons")
+        for (kind in listOf("clash", "clashmeta")) {
+            val link = "://install-config?url=${enc(sub)}&name=x"
+            for (requested in suffixes) {
+                for (configured in suffixes) {
+                    val expected = if (requested == configured) Valid(sub, "x") else Invalid(Reason.UNSUPPORTED_LINK)
+                    assertEquals(expected, InstallConfigLink.parseExternal("$kind$requested$link", configured))
+                }
+            }
+            assertEquals(Valid(sub, "x"), InstallConfigLink.parseScanned("$kind$link"))
+        }
+    }
+
+    @Test
     fun `clashmeta is the same link`() {
         assertEquals(
             Valid(url = sub, name = "x"),

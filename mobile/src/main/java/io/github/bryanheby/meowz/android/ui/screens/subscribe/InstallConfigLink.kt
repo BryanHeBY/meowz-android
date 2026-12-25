@@ -46,9 +46,14 @@ sealed interface InstallConfigLink {
         private val FORMAT_CHARS = Regex("\\p{Cf}")
         private val BREAKS_AND_CONTROLS = Regex("[\\s\\p{Cc}]+")
 
-        fun parse(link: String): InstallConfigLink {
+        fun parse(link: String): InstallConfigLink = parseWithSchemes(link, SCHEMES)
+
+        fun parseExternal(link: String, schemeSuffix: String): InstallConfigLink =
+            parseWithSchemes(link, SCHEMES.mapTo(mutableSetOf()) { it + schemeSuffix })
+
+        private fun parseWithSchemes(link: String, schemes: Set<String>): InstallConfigLink {
             val colon = link.indexOf(':')
-            if (colon <= 0 || link.substring(0, colon).lowercase() !in SCHEMES) {
+            if (colon <= 0 || link.substring(0, colon).lowercase() !in schemes) {
                 return Invalid(Reason.UNSUPPORTED_LINK)
             }
             val hierarchical = link.substring(colon + 1)

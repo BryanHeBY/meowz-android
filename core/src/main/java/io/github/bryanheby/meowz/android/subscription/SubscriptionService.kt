@@ -10,7 +10,8 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
-import java.net.URL
+import io.github.bryanheby.meowz.android.repo.ConfigValidator
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 object SubscriptionService {
     /** Upper bound on a subscription body; real configs are well under this. */
@@ -20,7 +21,8 @@ object SubscriptionService {
     private const val FETCH_TIMEOUT_MS = 60_000L
 
     suspend fun fetchSubscription(profile: ClashProfile): ClashProfile = withContext(Dispatchers.IO) {
-        val url = URL(profile.url)
+        val url = profile.url.toHttpUrlOrNull()?.toUrl()
+            ?: throw IOException("Enter a valid HTTP or HTTPS subscription URL.")
         val connection = url.openConnection()
         connection.connectTimeout = 10000
         connection.readTimeout = 10000
@@ -66,9 +68,15 @@ object SubscriptionService {
         return out.toString(Charsets.UTF_8.name())
     }
 
+    suspend fun fetchValidatedSubscription(profile: ClashProfile): ClashProfile {
+        val fetched = fetchSubscription(profile)
+        ConfigValidator().validateStructure(fetched.yamlContent)?.let { throw IOException(it) }
+        return fetched
+    }
+
     suspend fun addSubscription(name: String, url: String): ClashProfile = withContext(Dispatchers.IO) {
         val profile = ClashProfile(name = name, url = url)
-        val fetched = fetchSubscription(profile)
+        val fetched = fetchValidatedSubscription(profile)
         val id = PrivateDatabase.profileDao.insert(fetched)
         fetched.copy(id = id)
     }

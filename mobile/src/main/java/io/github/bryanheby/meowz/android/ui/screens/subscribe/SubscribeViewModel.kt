@@ -120,12 +120,12 @@ class SubscribeViewModel(
         profiles.setAutoUpdate(added.id, autoUpdate, intervalHours)
         selectIfNone(added.id)
         analytics.subscriptionAdd()
+        _events.tryEmit(SubscribeEvent.Imported(added.name))
     }
 
     fun update(id: Long, entered: String, url: String, autoUpdate: Boolean, intervalHours: Int) = withBusy {
         val name = subscriptionName(entered)
         val before = profiles.getById(id)
-        profiles.setAutoUpdate(id, autoUpdate, intervalHours)
         // Saving normally re-downloads the config, but not when only the
         // schedule changed: switching auto-update is not a request for fresh
         // nodes, and the download would discard any YAML edits.
@@ -134,6 +134,7 @@ class SubscribeViewModel(
         // A local profile's dialog edits only the name and passes the stored
         // schedule back, so it lands here with an empty URL: renamed, no fetch.
         if (!scheduleOnly) profiles.update(id, name, url)
+        profiles.setAutoUpdate(id, autoUpdate, intervalHours)
         analytics.subscriptionEdit()
     }
 
@@ -163,9 +164,12 @@ class SubscribeViewModel(
         viewModelScope.launch {
             busy.value = true
             try {
-                profiles.refresh(id)
-                analytics.subscriptionRefresh()
-                _events.tryEmit(SubscribeEvent.Updated(profiles.getById(id)?.name.orEmpty()))
+                if (profiles.refresh(id) == io.github.bryanheby.meowz.android.repo.SubscriptionRefresh.Updated) {
+                    analytics.subscriptionRefresh()
+                    _events.tryEmit(SubscribeEvent.Updated(profiles.getById(id)?.name.orEmpty()))
+                } else {
+                    _events.tryEmit(SubscribeEvent.RefreshFailed("The current subscription was kept because the refresh no longer applies."))
+                }
             } catch (e: Exception) {
                 _events.tryEmit(SubscribeEvent.RefreshFailed(e.reason()))
             } finally {

@@ -117,4 +117,27 @@ class ProfileDaoYamlTest {
         assertEquals("y: 2\n", dao.getById(id2)!!.yamlContent)
         assertEquals("y: 2\n", dao.getById(id2)!!.yamlBackup)
     }
+
+    @Test
+    fun refreshingWhileDisconnectedKeepsTheLastAppliedBodyAndCurrentSource() {
+        val before = ClashProfile(
+            name = "A", url = "https://a.invalid/config", selected = true,
+            yamlContent = "proxies: [accepted]", yamlBackup = "proxies: [accepted]",
+        )
+        val id = dao.insert(before)
+        assertEquals(1, dao.recordAppliedYaml(id, before.yamlContent))
+        dao.updateSource(id, "B", "https://b.invalid/config")
+        val refused = "proxies: [refused]"
+        assertEquals(1, dao.storeFetched(before.copy(id = id, yamlContent = refused)))
+        assertEquals(before.yamlContent, dao.getById(id)!!.appliedYaml)
+
+        assertEquals(0, dao.restoreAppliedYaml(id, before.url, refused, before.yamlContent))
+        assertEquals(0, dao.restoreAppliedYaml(id, "https://b.invalid/config", "stale", before.yamlContent))
+        assertEquals(1, dao.restoreAppliedYaml(id, "https://b.invalid/config", refused, before.yamlContent))
+
+        val restored = dao.getById(id)!!
+        assertEquals("B", restored.name)
+        assertEquals("https://b.invalid/config", restored.url)
+        assertEquals(before.yamlContent, restored.yamlContent)
+    }
 }

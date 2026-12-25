@@ -28,6 +28,8 @@ class ConfigReloaderTest {
     private var selected: ActiveConfig? = a
     private var readsFail = false
     private var sent = 0
+    private var rechecks = 0
+    private var applied: ActiveConfig? = a
 
     /** What the engine says about any YAML; null accepts it. */
     private var engineError: String? = null
@@ -45,7 +47,11 @@ class ConfigReloaderTest {
             engineError?.let { ConfigReloader.Outcome.Rejected(it) }
                 ?: if (dnsCheck) ConfigReloader.Outcome.CheckDns else ConfigReloader.Outcome.Reload
         },
-        sendReload = { sent++ },
+        sendReload = {
+            sent++
+            if (!dnsCheck) applied = selected
+        },
+        recheckRefused = { rechecks++ },
         scope = this,
         settleMs = SETTLE,
     )
@@ -214,6 +220,8 @@ class ConfigReloaderTest {
 
         assertEquals(0, sent)
         assertTrue(announced.isEmpty())
+        assertEquals(1, rechecks)
+        assertEquals(a, applied)
         assertEquals(listOf("invalid config: expected a mapping"), rejected)
     }
 
@@ -244,6 +252,8 @@ class ConfigReloaderTest {
         advanceUntilIdle()
 
         assertEquals(1, sent)
+        assertEquals(1, rechecks)
+        assertEquals(a.copy(yaml = "proxies: [a2]"), applied)
     }
 
     @Test

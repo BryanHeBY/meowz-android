@@ -14,8 +14,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import androidx.navigation.toRoute
@@ -62,9 +64,13 @@ class YamlEditorViewModel(
      * Null means valid. `mapLatest` cancels an in-flight validation when the
      * user keeps typing, so a slow result can never overwrite a newer one.
      */
-    val error: StateFlow<String?> = edits
-        .debounce(VALIDATION_DEBOUNCE_MS)
-        .mapLatest { text -> validator.validate(text) }
+    private val saveError = MutableStateFlow<String?>(null)
+    private var saving = false
+    private var editRevision = 0L
+    val error: StateFlow<String?> = combine(
+        edits.debounce(VALIDATION_DEBOUNCE_MS).mapLatest { text -> validator.validate(text) }.onStart { emit(null) },
+        saveError,
+    ) { preview, submitted -> submitted ?: preview }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     init {
@@ -81,21 +87,37 @@ class YamlEditorViewModel(
     }
 
     fun onEdit(text: String) {
+        editRevision++
+        saveError.value = null
         _dirty.value = text != _initialText.value
         edits.tryEmit(text)
     }
 
     fun save(text: String, onDone: () -> Unit) {
         // The screen offers no Save then, and the DAO would ignore it anyway.
-        if (_readOnly.value) return
+        if (_readOnly.value || saving) return
+        saving = true
+        val revision = editRevision
         viewModelScope.launch {
-            profiles.updateYaml(profileId, text)
-            analytics.profileYamlEdit()
-            val backup = profiles.getById(profileId)?.yamlBackup
-            _canRevert.value = !backup.isNullOrEmpty() && backup != text
-            _initialText.value = text
-            _dirty.value = false
-            onDone()
+            try {
+                val failure = validator.validate(text)
+                if (revision != editRevision) return@launch
+                if (failure != null) {
+                    saveError.value = failure
+                    return@launch
+                }
+                profiles.updateYaml(profileId, text)
+                analytics.profileYamlEdit()
+                val backup = profiles.getById(profileId)?.yamlBackup
+                _canRevert.value = !backup.isNullOrEmpty() && backup != text
+                _initialText.value = text
+                if (revision == editRevision) {
+                    _dirty.value = false
+                    onDone()
+                }
+            } finally {
+                saving = false
+            }
         }
     }
 

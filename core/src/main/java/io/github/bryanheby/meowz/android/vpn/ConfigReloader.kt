@@ -60,6 +60,7 @@ class ConfigReloader(
     private val sendReload: () -> Unit,
     private val scope: CoroutineScope,
     private val settleMs: Long = SETTLE_MS,
+    private val recheckRefused: () -> Unit = {},
 ) {
     private val _reloads = MutableSharedFlow<Unit>(
         extraBufferCapacity = 1,
@@ -135,7 +136,10 @@ class ConfigReloader(
                     }
                     Outcome.CheckDns -> sendReload()
                     is Outcome.Rejected -> {
-                        Timber.w("ConfigReloader: update rejected, keeping the running config: ${outcome.error}")
+                        // The hosted service rechecks the exact selected config
+                        // and can restore last good bytes. No reload event is sent to the UI.
+                        recheckRefused()
+                        Timber.w("ConfigReloader: update rejected, keeping the running config")
                         _rejected.tryEmit(outcome.error)
                     }
                     Outcome.Keep -> {}
@@ -185,6 +189,10 @@ class ConfigReloader(
         const val SETTLE_MS = 500L
 
         val default: ConfigReloader by lazy {
+            fun requestRevalidation() {
+                val app = Core.app
+                app.sendBroadcast(Intent(Action.RELOAD).setPackage(app.packageName))
+            }
             ConfigReloader(
                 selected = { ActiveConfig.of(PrivateDatabase.profileDao.getSelected()) },
                 validate = validateCandidate@ { candidate ->
@@ -210,12 +218,12 @@ class ConfigReloader(
                         if (error == null) Outcome.Reload else Outcome.Rejected(error)
                     }
                 },
-                sendReload = {
-                    // The receiver lives in :vpn and is RECEIVER_NOT_EXPORTED,
-                    // which still hears its own app's other processes; the
-                    // package keeps the intent from being implicit.
-                    val app = Core.app
-                    app.sendBroadcast(Intent(Action.RELOAD).setPackage(app.packageName))
+                // The package-scoped broadcast goes to the app's private :vpn receiver.
+                sendReload = ::requestRevalidation,
+                recheckRefused = {
+                    if (io.github.bryanheby.meowz.android.core.BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+                        requestRevalidation()
+                    }
                 },
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
             )

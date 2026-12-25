@@ -41,15 +41,15 @@ open class SubscriptionUpdateWorker(
         val due = profiles.getAll().filter { AutoUpdateSchedule.isDue(it, now) }
         for (profile in due) {
             try {
-                profiles.refresh(profile.id, onlyIfUnedited = true)
-                Timber.i("auto-update: refreshed profile %d (%s)", profile.id, profile.name)
+                val result = profiles.refresh(profile.id, onlyIfUnedited = true)
+                Timber.i("auto-update: profile refresh %s", result)
             } catch (e: CancellationException) {
                 // WorkManager stopped us (constraints lost, quota): unwind, the
                 // rest stay due for the next run.
                 throw e
             } catch (e: Exception) {
                 // One bad subscription must not hold back the others.
-                Timber.w(e, "auto-update: profile %d (%s) failed", profile.id, profile.name)
+                Timber.w("auto-update: profile refresh failed")
             }
         }
         // Never retry(): its backoff would hammer a dead subscription between

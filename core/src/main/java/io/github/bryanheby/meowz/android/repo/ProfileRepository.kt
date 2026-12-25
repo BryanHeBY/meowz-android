@@ -8,6 +8,7 @@ import io.github.bryanheby.meowz.android.preference.DnsWireOverride
 import io.github.bryanheby.meowz.android.preference.DnsSettings
 import io.github.bryanheby.meowz.android.subscription.SubscriptionService
 import io.github.bryanheby.meowz.android.vpn.ConfigReloader
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -22,6 +23,12 @@ import kotlinx.coroutines.withContext
  * Writes that can change what the engine runs go through
  * [ConfigReloader.applying], so a connected VPN picks them up.
  */
+enum class SubscriptionRefresh { Updated, Superseded, Removed, Local, Skipped }
+
+internal fun ClashProfile?.sameDownloadState(expected: ClashProfile): Boolean =
+    this != null && id == expected.id && url == expected.url && lastUpdated == expected.lastUpdated &&
+        yamlContent == expected.yamlContent && yamlBackup == expected.yamlBackup && userInfo == expected.userInfo
+
 class ProfileRepository(
     private val reloader: ConfigReloader = ConfigReloader.default,
 ) {
@@ -66,11 +73,16 @@ class ProfileRepository(
     suspend fun update(id: Long, name: String, url: String) = withContext(Dispatchers.IO) {
         reloader.applying {
             val existing = dao.getById(id) ?: return@applying
-            existing.name = name
-            existing.url = url
-            dao.update(existing)
-            if (url.isNotEmpty()) {
-                dao.storeFetched(SubscriptionService.fetchSubscription(existing))
+            val fetched = url.takeIf(String::isNotEmpty)?.let {
+                SubscriptionService.fetchValidatedSubscription(existing.copy(name = name, url = it))
+            }
+            PrivateDatabase.withProfileTransaction {
+                val current = dao.getById(id) ?: return@withProfileTransaction
+                if (current.name != existing.name || !current.sameDownloadState(existing)) {
+                    throw IOException("The subscription changed while it was downloading.")
+                }
+                dao.updateSource(id, name, url)
+                if (fetched != null) dao.storeFetched(fetched)
             }
         }
     }
@@ -89,11 +101,25 @@ class ProfileRepository(
      * edits while the fetch runs is kept and the download dropped: background
      * updates must not discard edits, while a manual refresh asks to overwrite.
      */
-    suspend fun refresh(id: Long, onlyIfUnedited: Boolean = false) = withContext(Dispatchers.IO) {
+    suspend fun refresh(id: Long, onlyIfUnedited: Boolean = false): SubscriptionRefresh = withContext(Dispatchers.IO) {
         reloader.applying {
-            val profile = dao.getById(id) ?: return@applying
-            if (profile.url.isEmpty()) return@applying
-            dao.storeFetched(SubscriptionService.fetchSubscription(profile), onlyIfUnedited)
+            val profile = dao.getById(id) ?: return@applying SubscriptionRefresh.Removed
+            if (profile.url.isEmpty()) return@applying SubscriptionRefresh.Local
+            if (onlyIfUnedited && (!profile.autoUpdate || profile.yamlContent != profile.yamlBackup)) {
+                return@applying SubscriptionRefresh.Skipped
+            }
+            val fetched = SubscriptionService.fetchValidatedSubscription(profile)
+            PrivateDatabase.withProfileTransaction {
+                val current = dao.getById(id) ?: return@withProfileTransaction SubscriptionRefresh.Removed
+                if (onlyIfUnedited && (!current.autoUpdate || current.yamlContent != current.yamlBackup)) {
+                    return@withProfileTransaction SubscriptionRefresh.Skipped
+                }
+                // Re-read within Room's write transaction. An older completion
+                // cannot replace new source data, the current body or its backup.
+                if (!current.sameDownloadState(profile)) return@withProfileTransaction SubscriptionRefresh.Superseded
+                if (dao.storeFetched(fetched, onlyIfUnedited) == 1) SubscriptionRefresh.Updated
+                else SubscriptionRefresh.Skipped
+            }
         }
     }
 
@@ -110,6 +136,37 @@ class ProfileRepository(
     suspend fun revertYaml(id: Long): String = withContext(Dispatchers.IO) {
         reloader.applying { dao.revertYamlContent(id) }
         dao.getById(id)?.yamlContent.orEmpty()
+    }
+
+    suspend fun recordAppliedSubscription(profile: ClashProfile) = withContext(Dispatchers.IO) {
+        if (profile.url.isNotEmpty()) dao.recordAppliedYaml(profile.id, profile.yamlContent)
+    }
+
+    suspend fun restoreAppliedSubscription(refused: ClashProfile): ClashProfile? = withContext(Dispatchers.IO) {
+        PrivateDatabase.withProfileTransaction {
+            if (dao.restoreAppliedYaml(refused.id, refused.url, refused.yamlContent, refused.appliedYaml) != 1) {
+                return@withProfileTransaction null
+            }
+            dao.getById(refused.id)
+        }
+    }
+
+    suspend fun restoreRefusedFetch(refused: ClashProfile, running: ClashProfile): Boolean = withContext(Dispatchers.IO) {
+        if (running.id != refused.id || running.url.isEmpty() ||
+            refused.yamlContent == running.yamlContent
+        ) return@withContext false
+        PrivateDatabase.withProfileTransaction {
+            val current = dao.getById(refused.id) ?: return@withProfileTransaction false
+            if (current.name != refused.name || !current.sameDownloadState(refused)) return@withProfileTransaction false
+            // Restore the refused body without undoing a separate source edit.
+            // The running engine can predate a source change with identical YAML.
+            dao.updateFetched(
+                current.id, running.yamlContent, current.lastUpdated,
+                current.userInfo.upload, current.userInfo.download,
+                current.userInfo.total, current.userInfo.expire,
+                onlyIfUnedited = false, backup = running.yamlContent,
+            ) == 1
+        }
     }
 
     suspend fun saveSelectedProxy(id: Long, proxyName: String, isCurrent: () -> Boolean) =
@@ -139,6 +196,10 @@ class ConfigValidator {
     }
 
     suspend fun validateStructure(yaml: String): String? = withContext(Dispatchers.IO) {
-        if (MeowzAndroidCore.nativeValidateProfileStructure(yaml) == 0) null else MeowzAndroidCore.nativeGetLastError()
+        if (MeowzAndroidCore.nativeValidateProfileStructure(yaml) != 0) {
+            "The configuration could not be parsed."
+        } else {
+            InlineProxyEndpointAdmission.error(yaml)
+        }
     }
 }
