@@ -1,6 +1,7 @@
 package io.github.bryanheby.meowz.android.ksu
 
 import io.github.bryanheby.meowz.android.aidl.TrafficStats
+import io.github.bryanheby.meowz.android.api.MeowzAndroidApi
 import io.github.bryanheby.meowz.android.api.awaitBody
 import io.github.bryanheby.meowz.android.contract.KsuConnectionStatus
 import io.github.bryanheby.meowz.android.logbook.LogbookLevel
@@ -12,6 +13,7 @@ import io.github.bryanheby.meowz.android.preference.OverrideSection
 import io.github.bryanheby.meowz.android.traffic.TrafficGroup
 import io.github.bryanheby.meowz.android.traffic.TrafficReport
 import java.io.IOException
+import java.net.UnknownServiceException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -66,22 +68,33 @@ val KsuJson: Json = Json {
  * Classifies transport/auth exceptions into user-actionable [KsuConnectionStatus] states.
  */
 fun classifyKsuFailure(throwable: Throwable, socketPath: String): KsuConnectionStatus {
-    val auth = generateSequence(throwable) { it.cause }.filterIsInstance<KsuPeerAuthException>().firstOrNull()
+    val chain = generateSequence(throwable) { it.cause }.toList()
+    val auth = chain.filterIsInstance<KsuPeerAuthException>().firstOrNull()
     if (auth != null) return KsuConnectionStatus.PeerAuthFailed(auth.message ?: "Unexpected daemon UID")
 
-    val chainText = generateSequence(throwable) { it.cause }
-        .mapNotNull { it.message }
-        .joinToString(" | ")
-        .lowercase()
+    val chainText = chain.mapNotNull { it.message }.joinToString(" | ").lowercase()
+    val fallbackMessage = throwable.message?.takeIf(String::isNotBlank) ?: throwable::class.java.simpleName
+
+    if (chain.any { it is UnknownServiceException } ||
+        "cleartext" in chainText ||
+        "network security policy" in chainText
+    ) {
+        return KsuConnectionStatus.CleartextBlocked(fallbackMessage)
+    }
+
+    if (chain.any { it is KsuHttpException } ||
+        "unreadable daemon response" in chainText ||
+        "daemon ping rejected" in chainText
+    ) {
+        return KsuConnectionStatus.DaemonError(fallbackMessage)
+    }
 
     return when {
         "enoent" in chainText || "no such file or directory" in chainText ->
             KsuConnectionStatus.SocketMissing(socketPath)
         "eacces" in chainText || "eperm" in chainText || "permission denied" in chainText ->
             KsuConnectionStatus.PermissionDenied(socketPath)
-        else -> KsuConnectionStatus.Unavailable(
-            throwable.message?.takeIf(String::isNotBlank) ?: throwable::class.java.simpleName,
-        )
+        else -> KsuConnectionStatus.Unavailable(fallbackMessage)
     }
 }
 
@@ -112,8 +125,18 @@ class KsuDaemonClient(
     // Health & runtime lifecycle
     // -------------------------------------------------------------------------
 
-    suspend fun ping(): KsuPingResponse =
-        get("/ksu/ping", KsuPingResponse.serializer())
+    suspend fun ping(): KsuPingResponse {
+        val resp = get("/ksu/ping", KsuPingResponse.serializer())
+        if (!resp.ok || resp.pid <= 0 || resp.daemonVersion.isBlank()) {
+            throw KsuHttpException(
+                code = 200,
+                errorKind = "invalid_ping",
+                errorCode = "invalid_ping",
+                message = "Daemon ping rejected: ok=${resp.ok}, pid=${resp.pid}, version='${resp.daemonVersion}'",
+            )
+        }
+        return resp
+    }
 
     suspend fun status(): KsuStatusResponse =
         get("/ksu/status", KsuStatusResponse.serializer())
@@ -537,7 +560,7 @@ class KsuDaemonClient(
     }
 
     companion object {
-        val DEFAULT_BASE_URL: HttpUrl = "http://meowz.local/".toHttpUrl()
+        val DEFAULT_BASE_URL: HttpUrl = MeowzAndroidApi.UNIX_BASE_URL_STRING.toHttpUrl()
         private val JSON_MEDIA = "application/json".toMediaType()
 
         internal fun parseTrafficFrame(text: String, json: Json): TrafficStats? = runCatching {

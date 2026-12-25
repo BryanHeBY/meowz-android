@@ -31,6 +31,124 @@ def require(condition, explanation):
         raise SystemExit(explanation)
 
 
+def parse_xmltree(text):
+    """Parse `aapt dump xmltree` output into nested element dicts."""
+    root = {"tag": "__root__", "attrs": {}, "text": "", "children": []}
+    stack = [(-1, root)]
+    for raw_line in text.splitlines():
+        if not raw_line.strip():
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        line = raw_line.strip()
+        if line.startswith("N:"):
+            continue
+        while len(stack) > 1 and stack[-1][0] >= indent:
+            stack.pop()
+        parent = stack[-1][1]
+        if line.startswith("E:"):
+            match = re.match(r"E:\s+([^\s(]+)", line)
+            if not match:
+                continue
+            node = {"tag": match.group(1), "attrs": {}, "text": "", "children": []}
+            parent["children"].append(node)
+            stack.append((indent, node))
+        elif line.startswith("A:"):
+            # e.g. A: android:networkSecurityConfig(0x01010527)=@0x7f110002
+            # or   A: cleartextTrafficPermitted=(type 0x12)0x0
+            match = re.match(r"A:\s+([^(=]+)(?:\([^)]*\))?=(.*)", line)
+            if match:
+                parent["attrs"][match.group(1).strip()] = match.group(2).strip()
+        elif line.startswith("T:"):
+            # e.g. T: 'meowz.local'
+            match = re.match(r"""T:\s+'([^']*)'""", line)
+            if match:
+                parent["text"] += match.group(1)
+    return root["children"]
+
+
+def _parse_xml_bool(raw):
+    if raw is None:
+        return None
+    if re.search(r"\b0x0+\b", raw) or raw.lower() == "false":
+        return False
+    if re.search(r"\b0x(?:f+|0*1)\b", raw, re.IGNORECASE) or raw.lower() == "true":
+        return True
+    return None
+
+
+def verify_ksu_manifest_network_security(manifest_xmltree):
+    """Return the @0x... resource ID referenced by <application> android:networkSecurityConfig."""
+    roots = parse_xmltree(manifest_xmltree)
+    manifests = [n for n in roots if n["tag"] == "manifest"]
+    require(len(manifests) == 1, "Expected a single <manifest> element in KSU AndroidManifest.xml")
+    apps = [c for c in manifests[0]["children"] if c["tag"] == "application"]
+    require(len(apps) == 1, "Expected a single <application> element in KSU AndroidManifest.xml")
+    app = apps[0]
+    uses_cleartext = _parse_xml_bool(app["attrs"].get("android:usesCleartextTraffic"))
+    require(uses_cleartext is not True, "KSU APK must not enable android:usesCleartextTraffic")
+    ref = app["attrs"].get("android:networkSecurityConfig")
+    require(ref is not None, "KSU APK <application> must declare android:networkSecurityConfig")
+    match = re.search(r"@(0x[0-9a-fA-F]+)", ref)
+    require(match is not None, f"Unexpected android:networkSecurityConfig value: {ref}")
+    return match.group(1).lower()
+
+
+def extract_resource_xml_paths(resources_dump, res_id):
+    """Resolve every compiled XML path matching a resource ID in `aapt dump resources`."""
+    target = res_id.lower()
+    in_resource = False
+    paths = []
+    for line in resources_dump.splitlines():
+        if re.match(r"^\s*resource\s+0x[0-9a-fA-F]+", line):
+            in_resource = f"resource {target} " in line.lower() or line.lower().strip().startswith(f"resource {target}:")
+            continue
+        if in_resource:
+            match = re.search(r'"(res/[^"]+\.xml)"', line)
+            if match:
+                paths.append(match.group(1))
+    return sorted(set(paths))
+
+
+def verify_ksu_network_security_xml(xmltree_text, expected_host="meowz.local"):
+    """Verify compiled networkSecurityConfig allows cleartext ONLY for exact expected_host."""
+    roots = parse_xmltree(xmltree_text)
+    require(
+        len(roots) == 1 and roots[0]["tag"] == "network-security-config",
+        f"Expected <network-security-config> root, got {[n['tag'] for n in roots]}",
+    )
+    root = roots[0]
+    base_configs = [c for c in root["children"] if c["tag"] == "base-config"]
+    require(base_configs, "KSU networkSecurityConfig must declare <base-config cleartextTrafficPermitted=\"false\" />")
+    for base in base_configs:
+        require(
+            _parse_xml_bool(base["attrs"].get("cleartextTrafficPermitted")) is False,
+            "KSU networkSecurityConfig <base-config> must set cleartextTrafficPermitted=\"false\"",
+        )
+    permitted_domains = set()
+    for child in root["children"]:
+        if child["tag"] == "domain-config":
+            cleartext = _parse_xml_bool(child["attrs"].get("cleartextTrafficPermitted"))
+            require(cleartext is not None, "KSU <domain-config> must specify cleartextTrafficPermitted")
+            if cleartext:
+                domains = [d for d in child["children"] if d["tag"] == "domain"]
+                require(domains, "Cleartext <domain-config> must contain at least one <domain>")
+                for domain in domains:
+                    include_sub = _parse_xml_bool(domain["attrs"].get("includeSubdomains"))
+                    require(
+                        include_sub is False,
+                        f"KSU <domain> must explicitly set includeSubdomains=\"false\" (got {domain['attrs']})",
+                    )
+                    host = domain["text"].strip().lower()
+                    require(host, "KSU <domain> entry must not be empty")
+                    permitted_domains.add(host)
+        elif child["tag"] != "base-config":
+            require(False, f"Unexpected element in KSU networkSecurityConfig: <{child['tag']}>")
+    require(
+        permitted_domains == {expected_host.lower()},
+        f"KSU networkSecurityConfig must allow cleartext ONLY for '{expected_host}', got {sorted(permitted_domains)}",
+    )
+
+
 def verify_ksu(args):
     package = "io.github.bryanheby.meowz.ksu"
     label = "MeowZ KSU"
@@ -74,11 +192,18 @@ def verify_ksu(args):
     for value in ('"clash"', '"clashmeta"', '"install-config"'):
         require(value in manifest, f"Missing shared subscription deep link: {value}")
     resources = subprocess.check_output([args.aapt, "dump", "resources", args.apk], text=True)
+    nsc_res_id = verify_ksu_manifest_network_security(manifest)
+    nsc_paths = extract_resource_xml_paths(resources, nsc_res_id)
+    require(nsc_paths, f"Could not resolve compiled XML path for networkSecurityConfig {nsc_res_id}")
+    for nsc_path in nsc_paths:
+        nsc_xml = subprocess.check_output(
+            [args.aapt, "dump", "xmltree", args.apk, nsc_path], text=True)
+        verify_ksu_network_security_xml(nsc_xml)
     for shared in ("perapp_show_system", "perapp_hide_system", "perapp_invert_visible"):
         require(f":string/{shared}:" in resources,
                 f"Missing shared per-app menu string: {shared}")
     require(":string/tab_zerotier:" not in resources, "KSU APK must not include tab_zerotier resource")
-    print(f"{args.edition}: DEX, manifest, resources, application ID, launcher, deep link and zero-native verified")
+    print(f"{args.edition}: DEX, manifest, networkSecurityConfig, resources, application ID, launcher, deep link and zero-native verified")
 
 
 def main():

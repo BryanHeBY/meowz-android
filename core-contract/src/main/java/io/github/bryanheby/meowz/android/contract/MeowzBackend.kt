@@ -191,9 +191,11 @@ sealed interface KsuConnectionStatus {
     data object Unknown : KsuConnectionStatus
     data object Connecting : KsuConnectionStatus
     data object Connected : KsuConnectionStatus
+    data class CleartextBlocked(val message: String) : KsuConnectionStatus
     data class SocketMissing(val path: String) : KsuConnectionStatus
     data class PermissionDenied(val path: String) : KsuConnectionStatus
     data class PeerAuthFailed(val message: String) : KsuConnectionStatus
+    data class DaemonError(val message: String) : KsuConnectionStatus
     data class Unavailable(val message: String) : KsuConnectionStatus
 }
 

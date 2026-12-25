@@ -2,6 +2,7 @@ package io.github.bryanheby.meowz.android.ksu
 
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
+import io.github.bryanheby.meowz.android.api.MeowzAndroidApi
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -41,13 +42,13 @@ class PeerVerifiedLocalSocketFactory(
     override fun createSocket(): Socket = PeerVerifiedLocalSocket(socketPath)
 
     override fun createSocket(host: String?, port: Int): Socket =
-        createSocket().apply { connect(InetSocketAddress.createUnresolved("meowz.local", 80)) }
+        createSocket().apply { connect(InetSocketAddress.createUnresolved(MeowzAndroidApi.UNIX_HOST, 80)) }
 
     override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int): Socket =
         createSocket(host, port)
 
     override fun createSocket(host: InetAddress?, port: Int): Socket =
-        createSocket().apply { connect(InetSocketAddress.createUnresolved("meowz.local", 80)) }
+        createSocket().apply { connect(InetSocketAddress.createUnresolved(MeowzAndroidApi.UNIX_HOST, 80)) }
 
     override fun createSocket(address: InetAddress?, port: Int, localAddress: InetAddress?, localPort: Int): Socket =
         createSocket(address, port)

@@ -224,4 +224,17 @@ class KsuDaemonClientTest {
         assertEquals("DIRECT", rules.single().proxy)
         assertEquals("/rules", server.takeRequest().path)
     }
+
+    @Test
+    fun `ping rejects ok false and missing daemon fields`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"ok":false,"pid":123,"daemonVersion":"0.1.0"}"""))
+        val okFalse = runCatching { client.ping() }.exceptionOrNull()
+        assertTrue(okFalse is KsuHttpException)
+        assertEquals("invalid_ping", (okFalse as KsuHttpException).errorKind)
+
+        server.enqueue(MockResponse().setBody("""{}"""))
+        val empty = runCatching { client.ping() }.exceptionOrNull()
+        assertTrue(empty is KsuHttpException)
+        assertEquals("invalid_ping", (empty as KsuHttpException).errorKind)
+    }
 }

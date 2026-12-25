@@ -81,9 +81,11 @@ class MeowzAndroidApi private constructor(
     private val client: OkHttpClient get() = clients.client
 
     companion object {
+        const val UNIX_HOST = "meowz.local"
+        const val UNIX_BASE_URL_STRING = "http://$UNIX_HOST/"
         private const val DEFAULT_BASE_URL = "http://127.0.0.1:9090"
         private val LOOPBACK = DEFAULT_BASE_URL.toHttpUrl()
-        private val UNIX_BASE_URL = "http://meowz.local/".toHttpUrl()
+        private val UNIX_BASE_URL = UNIX_BASE_URL_STRING.toHttpUrl()
 
         fun create(
             baseUrl: HttpUrl = DEFAULT_BASE_URL.toHttpUrl(),

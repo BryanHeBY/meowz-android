@@ -3,10 +3,13 @@ package io.github.bryanheby.meowz.android.tile
 import android.service.quicksettings.Tile
 import io.github.bryanheby.meowz.android.R
 import io.github.bryanheby.meowz.android.contract.KsuProxyMode
+import io.github.bryanheby.meowz.android.ksu.KsuRuntimeDto
+import io.github.bryanheby.meowz.android.ksu.KsuStatusResponse
 import io.github.bryanheby.meowz.android.ui.nav.Dest
 import io.github.bryanheby.meowz.android.ui.nav.TABS
 import io.github.bryanheby.meowz.android.vpn.ServiceState
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -77,5 +80,20 @@ class KsuManifestAndTileTest {
         assertEquals(KsuTileTap.Stop, ksuTileTap(daemonReachable = true, state = ServiceState.Connected, hasSelectedProfile = true))
         assertEquals(KsuTileTap.Stop, ksuTileTap(daemonReachable = true, state = ServiceState.Connecting, hasSelectedProfile = true))
         assertEquals(KsuTileTap.Ignore, ksuTileTap(daemonReachable = true, state = ServiceState.Stopping, hasSelectedProfile = true))
+    }
+
+    @Test
+    fun `ksuHasSelectedProfile works when stopped, after switching, or after deleting all profiles`() = runBlocking {
+        // First start: stopped with no runtime profileId, but daemon selected a profile.
+        val stoppedSelected = KsuStatusResponse(selectedProfileId = 3L, runtime = KsuRuntimeDto(state = "stopped", profileId = null))
+        assertTrue(ksuHasSelectedProfile(stoppedSelected) { false })
+
+        // Stopped after deleting all profiles: no selectedProfileId and empty profile list.
+        val noneSelected = KsuStatusResponse(selectedProfileId = null, runtime = KsuRuntimeDto(state = "stopped", profileId = 3L))
+        assertFalse(ksuHasSelectedProfile(noneSelected) { false })
+
+        // Older daemon omitting selectedProfileId falls back to listing profiles.
+        val oldDaemon = KsuStatusResponse(selectedProfileId = null, runtime = KsuRuntimeDto(state = "stopped"))
+        assertTrue(ksuHasSelectedProfile(oldDaemon) { true })
     }
 }

@@ -12,6 +12,7 @@ import io.github.bryanheby.meowz.android.MainActivity
 import io.github.bryanheby.meowz.android.R
 import io.github.bryanheby.meowz.android.contract.KsuProxyMode
 import io.github.bryanheby.meowz.android.ksu.KsuDaemonClient
+import io.github.bryanheby.meowz.android.ksu.KsuStatusResponse
 import io.github.bryanheby.meowz.android.ksu.KsuLocalPrefs
 import io.github.bryanheby.meowz.android.ksu.createKsuOkHttpClient
 import io.github.bryanheby.meowz.android.vpn.ServiceState
@@ -65,6 +66,15 @@ internal fun ksuTileTap(
     else -> KsuTileTap.Start
 }
 
+internal suspend fun ksuHasSelectedProfile(
+    status: KsuStatusResponse,
+    fallbackListHasSelected: suspend () -> Boolean,
+): Boolean = if (status.selectedProfileId != null) {
+    true
+} else {
+    runCatching { fallbackListHasSelected() }.getOrDefault(false)
+}
+
 /**
  * Main-process Quick Settings toggle for the KernelSU daemon.
  * Zero VpnService, zero VPN consent dialog, zero persistent notification.
@@ -108,7 +118,9 @@ class KsuTileService : TileService() {
             val mode = status.runtime.actualMode?.let(KsuProxyMode::fromWire)
             lastReachable = true
             lastState = state
-            lastHasProfile = status.runtime.profileId != null
+            lastHasProfile = ksuHasSelectedProfile(status) {
+                client().listProfiles().any { it.selected }
+            }
             render(ksuTileLook(true, state, mode))
         } catch (e: Exception) {
             Timber.d(e, "KsuTileService status check failed")

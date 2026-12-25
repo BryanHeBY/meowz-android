@@ -191,6 +191,15 @@ class KsuMeowzBackend(
     private val _rejected = MutableSharedFlow<String>(extraBufferCapacity = 1)
 
     @Volatile private var lastStatus: KsuStatusResponse? = null
+    @Volatile private var loadedPerApp: Pair<Long, KsuPerAppDto>? = null
+
+    private fun currentConnection(): Pair<Long, String> = synchronized(clientLock) {
+        bindingCounter.get() to currentSocketPath
+    }
+
+    private fun isCurrentConnection(conn: Pair<Long, String>): Boolean = synchronized(clientLock) {
+        bindingCounter.get() == conn.first && currentSocketPath == conn.second
+    }
 
     override val themeMode: ThemeModePreference by lazy {
         ThemeModePreference(read = readTheme, write = writeTheme)
@@ -230,22 +239,30 @@ class KsuMeowzBackend(
         }
     }
 
-    private suspend fun refreshStatusInternal(): Result<KsuDaemonSnapshot> = refreshMutex.withLock {
+    private suspend fun refreshStatusInternal(
+        conn: Pair<Long, String> = currentConnection(),
+    ): Result<KsuDaemonSnapshot> = refreshMutex.withLock {
+        if (!isCurrentConnection(conn)) return@withLock Result.failure(IOException("stale_connection"))
         try {
             val status = client.status()
-            Result.success(applyStatusReadback(status))
+            val snap = applyStatusReadback(status, conn)
+                ?: return@withLock Result.failure(IOException("stale_connection"))
+            Result.success(snap)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val status = classifyKsuFailure(e, currentSocketPath)
+            if (!isCurrentConnection(conn)) {
+                return@withLock Result.failure(IOException("stale_connection"))
+            }
+            val status = classifyKsuFailure(e, conn.second)
             _snapshot.value = _snapshot.value.copy(
                 connectionStatus = status,
-                socketPath = currentSocketPath,
+                socketPath = conn.second,
             )
             _lifecycle.value = VpnLifecycle(
                 state = ServiceState.Idle,
-                binding = bindingCounter.get(),
-                unixSocketPath = currentSocketPath,
+                binding = conn.first,
+                unixSocketPath = conn.second,
             )
             _state.value = ServiceState.Idle
             stopTrafficStream()
@@ -253,17 +270,21 @@ class KsuMeowzBackend(
         }
     }
 
-    private fun applyStatusReadback(status: KsuStatusResponse): KsuDaemonSnapshot {
+    private fun applyStatusReadback(
+        status: KsuStatusResponse,
+        conn: Pair<Long, String> = currentConnection(),
+    ): KsuDaemonSnapshot? {
+        if (!isCurrentConnection(conn)) return null
         lastStatus = status
-        val snap = status.toDaemonSnapshot(currentSocketPath)
-        val nextLifecycle = status.toVpnLifecycle(bindingCounter.get(), currentSocketPath)
+        val snap = status.toDaemonSnapshot(conn.second)
+        val nextLifecycle = status.toVpnLifecycle(conn.first, conn.second)
         _snapshot.value = snap
         _lifecycle.value = nextLifecycle
         _state.value = nextLifecycle.state
-        if (nextLifecycle.profileName.isNotEmpty()) _profileName.value = nextLifecycle.profileName
+        _profileName.value = nextLifecycle.profileName
         _traffic.value = status.traffic.toModel()
         _startOnBootEnabled.value = status.settings.startOnBoot
-        _serviceIssue.value = status.runtime.lastError
+        _serviceIssue.value = status.applyError ?: status.runtime.lastError
         if (bound && nextLifecycle.state == ServiceState.Connected) {
             ensureTrafficStream()
         } else {
@@ -295,32 +316,44 @@ class KsuMeowzBackend(
         trafficJob = null
     }
 
-    override suspend fun connect(context: Context): String? = try {
-        val status = client.startRuntime()
-        applyStatusReadback(status)
-        status.runtime.lastError
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        refreshStatusInternal()
-        e.message ?: e::class.java.simpleName
+    override suspend fun connect(context: Context): String? {
+        val conn = currentConnection()
+        return try {
+            val status = client.startRuntime()
+            applyStatusReadback(status, conn)
+            status.runtime.lastError
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isCurrentConnection(conn)) refreshStatusInternal(conn)
+            e.message ?: e::class.java.simpleName
+        }
     }
 
-    override suspend fun disconnect(context: Context): String? = try {
-        val status = client.stopRuntime()
-        applyStatusReadback(status)
-        status.runtime.lastError
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        refreshStatusInternal()
-        e.message ?: e::class.java.simpleName
+    override suspend fun disconnect(context: Context): String? {
+        val conn = currentConnection()
+        return try {
+            val status = client.stopRuntime()
+            applyStatusReadback(status, conn)
+            status.runtime.lastError
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isCurrentConnection(conn)) refreshStatusInternal(conn)
+            e.message ?: e::class.java.simpleName
+        }
     }
 
     override suspend fun setProxyForwarding(enabled: Boolean): Int = 0
 
-    override suspend fun sessionStats(): SessionStats? =
-        runCatching { client.status().also(::applyStatusReadback).sessionStats?.toModel() }.getOrNull()
+    override suspend fun sessionStats(): SessionStats? {
+        val conn = currentConnection()
+        return runCatching {
+            val status = client.status()
+            applyStatusReadback(status, conn)
+            status.sessionStats?.toModel()
+        }.getOrNull()
+    }
 
     override suspend fun applyDnsSettings(settings: String, selectedId: Long): String? = try {
         client.applyDns(settings, selectedId)
@@ -339,20 +372,31 @@ class KsuMeowzBackend(
     // -------------------------------------------------------------------------
 
     override suspend fun testConnection(): Result<KsuDaemonSnapshot> {
+        val conn = currentConnection()
         _snapshot.value = _snapshot.value.copy(
             connectionStatus = KsuConnectionStatus.Connecting,
-            socketPath = currentSocketPath,
+            socketPath = conn.second,
         )
         return try {
-            client.ping()
-            refreshStatusInternal()
+            val ping = client.ping()
+            if (!isCurrentConnection(conn)) return Result.failure(IOException("stale_connection"))
+            if (!ping.ok || ping.pid <= 0 || ping.daemonVersion.isBlank()) {
+                throw KsuHttpException(
+                    code = 200,
+                    errorKind = "invalid_ping",
+                    errorCode = "invalid_ping",
+                    message = "Daemon ping rejected: ok=${ping.ok}, pid=${ping.pid}, version='${ping.daemonVersion}'",
+                )
+            }
+            refreshStatusInternal(conn)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val status = classifyKsuFailure(e, currentSocketPath)
+            if (!isCurrentConnection(conn)) return Result.failure(IOException("stale_connection"))
+            val status = classifyKsuFailure(e, conn.second)
             _snapshot.value = _snapshot.value.copy(
                 connectionStatus = status,
-                socketPath = currentSocketPath,
+                socketPath = conn.second,
             )
             Result.failure(e)
         }
@@ -360,11 +404,14 @@ class KsuMeowzBackend(
 
     override suspend fun updateSocketPath(path: String) {
         val normalized = path.trim().ifEmpty { KsuDaemonSnapshot.DEFAULT_KSU_SOCKET_PATH }
-        synchronized(clientLock) {
+        val conn = synchronized(clientLock) {
             if (normalized == currentSocketPath) return
             currentSocketPath = normalized
             cachedClient = null
-            bindingCounter.incrementAndGet()
+            lastStatus = null
+            loadedPerApp = null
+            val nextGen = bindingCounter.incrementAndGet()
+            nextGen to normalized
         }
         saveSocketPath(normalized)
         stopTrafficStream()
@@ -374,12 +421,18 @@ class KsuMeowzBackend(
         )
         _lifecycle.value = VpnLifecycle(
             state = ServiceState.Idle,
-            binding = bindingCounter.get(),
+            binding = conn.first,
             unixSocketPath = normalized,
         )
         _state.value = ServiceState.Idle
-        refreshStatusInternal()
-        runCatching { refreshProfilesInternal() }
+        _profilesFlow.value = emptyList()
+        _profileName.value = ""
+        _serviceIssue.value = null
+        _traffic.value = TrafficStats()
+        refreshStatusInternal(conn)
+        if (isCurrentConnection(conn)) {
+            runCatching { refreshProfilesInternal(conn) }
+        }
     }
 
     override suspend fun resetSocketPath() {
@@ -388,50 +441,91 @@ class KsuMeowzBackend(
     }
 
     override suspend fun setProxyMode(mode: KsuProxyMode): Result<KsuDaemonSnapshot> =
-        patchWithRetry { rev -> KsuSettingsPatch(expectedRevision = rev, mode = mode.wire) }
+        patchWithRetry(fieldSelector = { it.mode }) { rev ->
+            KsuSettingsPatch(expectedRevision = rev, mode = mode.wire)
+        }
 
     override suspend fun setSystemProxyAutoSet(enabled: Boolean): Result<KsuDaemonSnapshot> =
-        patchWithRetry { rev -> KsuSettingsPatch(expectedRevision = rev, systemProxyAutoSet = enabled) }
+        patchWithRetry(fieldSelector = { it.systemProxyAutoSet }) { rev ->
+            KsuSettingsPatch(expectedRevision = rev, systemProxyAutoSet = enabled)
+        }
 
     override suspend fun setPorts(mixedPort: Int, tproxyPort: Int): Result<KsuDaemonSnapshot> =
-        patchWithRetry { rev ->
+        patchWithRetry(fieldSelector = { it.mixedPort to it.tproxyPort }) { rev ->
             KsuSettingsPatch(expectedRevision = rev, mixedPort = mixedPort, tproxyPort = tproxyPort)
         }
 
     override suspend fun setAllowLan(enabled: Boolean): Result<KsuDaemonSnapshot> =
-        patchWithRetry { rev -> KsuSettingsPatch(expectedRevision = rev, allowLan = enabled) }
+        patchWithRetry(fieldSelector = { it.allowLan }) { rev ->
+            KsuSettingsPatch(expectedRevision = rev, allowLan = enabled)
+        }
 
-    override suspend fun restartDaemonRuntime(): Result<KsuDaemonSnapshot> = try {
-        Result.success(applyStatusReadback(client.restartRuntime()))
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Result.failure(e)
+    override suspend fun restartDaemonRuntime(): Result<KsuDaemonSnapshot> {
+        val conn = currentConnection()
+        return try {
+            val status = client.restartRuntime()
+            val snap = applyStatusReadback(status, conn)
+                ?: return Result.failure(IOException("stale_connection"))
+            Result.success(snap)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
-    private suspend fun patchWithRetry(build: (Long) -> KsuSettingsPatch): Result<KsuDaemonSnapshot> = try {
-        val initialRev = lastStatus?.revision ?: client.status().also(::applyStatusReadback).revision
-        val updated = try {
-            client.patchSettings(build(initialRev))
-        } catch (_: KsuRevisionConflictException) {
-            val latestRev = client.status().also(::applyStatusReadback).revision
-            client.patchSettings(build(latestRev))
+    private suspend fun <T> patchWithRetry(
+        expectedBaseRev: Long? = null,
+        fieldSelector: (KsuSettingsDto) -> T,
+        expectedFieldValue: T? = null,
+        build: (Long) -> KsuSettingsPatch,
+    ): Result<KsuDaemonSnapshot> {
+        val conn = currentConnection()
+        return try {
+            val baseStatus = lastStatus ?: client.status().also { applyStatusReadback(it, conn) }
+            if (!isCurrentConnection(conn)) return Result.failure(IOException("stale_connection"))
+            val initialRev = expectedBaseRev ?: baseStatus.revision
+            val expectedValue = if (expectedBaseRev != null) expectedFieldValue else fieldSelector(baseStatus.settings)
+            val updated = try {
+                client.patchSettings(build(initialRev))
+            } catch (conflict: KsuRevisionConflictException) {
+                val latest = client.status().also { applyStatusReadback(it, conn) }
+                if (!isCurrentConnection(conn)) return Result.failure(IOException("stale_connection"))
+                // Only auto-retry when the concurrent write touched a different field.
+                if (fieldSelector(latest.settings) != expectedValue) {
+                    throw conflict
+                }
+                client.patchSettings(build(latest.revision))
+            }
+            val snap = applyStatusReadback(updated, conn)
+                ?: return Result.failure(IOException("stale_connection"))
+            val applyError = updated.applyError?.takeIf(String::isNotBlank)
+            if (applyError != null) {
+                Result.failure(IOException(applyError))
+            } else {
+                Result.success(snap)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isCurrentConnection(conn) && e !is KsuRevisionConflictException) {
+                refreshStatusInternal(conn)
+            }
+            Result.failure(e)
         }
-        Result.success(applyStatusReadback(updated))
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        refreshStatusInternal()
-        Result.failure(e)
     }
 
     // -------------------------------------------------------------------------
     // Stores delegating 1:1 to daemon SSOT
     // -------------------------------------------------------------------------
 
-    private suspend fun refreshProfilesInternal(): List<ProfileRecord> {
+    private suspend fun refreshProfilesInternal(
+        conn: Pair<Long, String> = currentConnection(),
+    ): List<ProfileRecord> {
         val rows = client.listProfiles().map(KsuProfileDto::toRecord)
-        _profilesFlow.value = rows
+        if (isCurrentConnection(conn)) {
+            _profilesFlow.value = rows
+        }
         return rows
     }
 
@@ -534,13 +628,26 @@ class KsuMeowzBackend(
     }
 
     override val perApp: MeowzPerAppStore = object : MeowzPerAppStore {
-        override suspend fun load(): PerAppConfig =
-            (lastStatus ?: client.status().also(::applyStatusReadback)).settings.perApp.toModel()
+        override suspend fun load(): PerAppConfig {
+            val conn = currentConnection()
+            val status = client.status()
+            applyStatusReadback(status, conn)
+            if (isCurrentConnection(conn)) {
+                loadedPerApp = status.revision to status.settings.perApp
+            }
+            return status.settings.perApp.toModel()
+        }
 
         override suspend fun save(config: PerAppConfig) {
-            patchWithRetry { rev ->
+            val base = loadedPerApp
+            val snap = patchWithRetry(
+                expectedBaseRev = base?.first,
+                fieldSelector = { it.perApp },
+                expectedFieldValue = base?.second,
+            ) { rev ->
                 KsuSettingsPatch(expectedRevision = rev, perApp = KsuPerAppDto.from(config))
             }.getOrThrow()
+            loadedPerApp = snap.revision to KsuPerAppDto.from(config)
         }
 
         override suspend fun inspectApplicationRules(
@@ -567,11 +674,15 @@ class KsuMeowzBackend(
                 .getOrNull()
 
         override suspend fun save(mode: RouteMode) {
-            patchWithRetry { rev -> KsuSettingsPatch(expectedRevision = rev, routeMode = mode.wire) }.getOrThrow()
+            patchWithRetry(fieldSelector = { it.routeMode }) { rev ->
+                KsuSettingsPatch(expectedRevision = rev, routeMode = mode.wire)
+            }.getOrThrow()
         }
 
         override suspend fun clear() {
-            patchWithRetry { rev -> KsuSettingsPatch(expectedRevision = rev, clearRouteMode = true) }.getOrThrow()
+            patchWithRetry(fieldSelector = { it.routeMode }) { rev ->
+                KsuSettingsPatch(expectedRevision = rev, clearRouteMode = true)
+            }.getOrThrow()
         }
     }
 
@@ -652,7 +763,7 @@ class KsuMeowzBackend(
         }
 
         override suspend fun save(plan: TunAddressPlan) {
-            patchWithRetry { rev ->
+            patchWithRetry(fieldSelector = { it.tunAddressPlan }) { rev ->
                 KsuSettingsPatch(
                     expectedRevision = rev,
                     tunAddressPlan = KsuTunPlanDto(plan.ipv4Subnet, plan.ipv6Subnet),
@@ -665,7 +776,9 @@ class KsuMeowzBackend(
         override val enabled: StateFlow<Boolean> = _startOnBootEnabled.asStateFlow()
 
         override suspend fun set(enabled: Boolean) {
-            patchWithRetry { rev -> KsuSettingsPatch(expectedRevision = rev, startOnBoot = enabled) }.getOrThrow()
+            patchWithRetry(fieldSelector = { it.startOnBoot }) { rev ->
+                KsuSettingsPatch(expectedRevision = rev, startOnBoot = enabled)
+            }.getOrThrow()
         }
     }
 

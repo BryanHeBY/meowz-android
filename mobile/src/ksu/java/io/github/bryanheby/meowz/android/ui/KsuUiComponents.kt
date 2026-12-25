@@ -80,16 +80,30 @@ internal fun formatKsuConnectionStatus(status: KsuConnectionStatus): String = wh
     KsuConnectionStatus.Unknown -> stringResource(R.string.ksu_status_unknown)
     KsuConnectionStatus.Connecting -> stringResource(R.string.ksu_status_connecting)
     KsuConnectionStatus.Connected -> stringResource(R.string.ksu_status_connected)
+    is KsuConnectionStatus.CleartextBlocked -> stringResource(R.string.ksu_status_cleartext_blocked, status.message)
     is KsuConnectionStatus.SocketMissing -> stringResource(R.string.ksu_status_socket_missing, status.path)
     is KsuConnectionStatus.PermissionDenied -> stringResource(R.string.ksu_status_permission_denied, status.path)
     is KsuConnectionStatus.PeerAuthFailed -> stringResource(R.string.ksu_status_peer_auth_failed, status.message)
+    is KsuConnectionStatus.DaemonError -> stringResource(R.string.ksu_status_daemon_error, status.message)
     is KsuConnectionStatus.Unavailable -> stringResource(R.string.ksu_status_unavailable, status.message)
 }
 
+@StringRes
+internal fun ksuConnectionHintRes(status: KsuConnectionStatus): Int? = when (status) {
+    is KsuConnectionStatus.CleartextBlocked -> R.string.ksu_hint_cleartext_blocked
+    is KsuConnectionStatus.SocketMissing, is KsuConnectionStatus.Unavailable -> R.string.ksu_daemon_offline_hint
+    is KsuConnectionStatus.PermissionDenied -> R.string.ksu_hint_permission_denied
+    is KsuConnectionStatus.PeerAuthFailed -> R.string.ksu_hint_peer_auth_failed
+    is KsuConnectionStatus.DaemonError -> R.string.ksu_hint_daemon_error
+    KsuConnectionStatus.Unknown, KsuConnectionStatus.Connecting, KsuConnectionStatus.Connected -> null
+}
+
 private fun KsuConnectionStatus.isOffline(): Boolean =
-    this is KsuConnectionStatus.SocketMissing ||
+    this is KsuConnectionStatus.CleartextBlocked ||
+        this is KsuConnectionStatus.SocketMissing ||
         this is KsuConnectionStatus.PermissionDenied ||
         this is KsuConnectionStatus.PeerAuthFailed ||
+        this is KsuConnectionStatus.DaemonError ||
         this is KsuConnectionStatus.Unavailable
 
 @Composable
@@ -147,11 +161,14 @@ internal fun KsuHomeBanner() {
                             color = colors.mutedText,
                         )
                     } else if (offline) {
-                        Text(
-                            text = stringResource(R.string.ksu_daemon_offline_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.mutedText,
-                        )
+                        val hintRes = ksuConnectionHintRes(snapshot.connectionStatus)
+                        if (hintRes != null) {
+                            Text(
+                                text = stringResource(hintRes),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.mutedText,
+                            )
+                        }
                     }
                 }
                 if (offline) {

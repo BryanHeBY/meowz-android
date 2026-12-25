@@ -168,6 +168,8 @@ data class KsuStatusResponse(
     val settings: KsuSettingsDto = KsuSettingsDto(),
     val traffic: KsuTrafficSummaryDto = KsuTrafficSummaryDto(),
     val sessionStats: KsuSessionStatsDto? = null,
+    val selectedProfileId: Long? = null,
+    val applyError: String? = null,
 ) {
     fun toDaemonSnapshot(socketPath: String): KsuDaemonSnapshot = KsuDaemonSnapshot(
         connectionStatus = KsuConnectionStatus.Connected,
