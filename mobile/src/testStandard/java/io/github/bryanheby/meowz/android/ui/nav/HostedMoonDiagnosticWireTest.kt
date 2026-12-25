@@ -95,4 +95,18 @@ class HostedMoonDiagnosticWireTest {
         val bad = HostedMoonDiagnosticWire.decode(download, invalid)
         assertEquals(HostedMoonFailure.MeasurementUnconfirmed, (bad as HostedMoonResult.Failed).reason)
     }
+
+    @Test
+    fun speedRequestEncodesSelectedDurationMsWhileLatencyProbeOmitsIt() {
+        val probeJson = HostedMoonDiagnosticWire.encode(request, cancel = false)
+        org.junit.Assert.assertFalse(probeJson.contains("durationMs"))
+
+        for (ms in listOf(2_000, 5_000, 10_000)) {
+            val speedJson = HostedMoonDiagnosticWire.encode(
+                request.copy(action = HostedMoonAction.Both, durationMs = ms),
+                cancel = false,
+            )
+            org.junit.Assert.assertTrue("expected durationMs=$ms in $speedJson", speedJson.contains(""""durationMs":$ms"""))
+        }
+    }
 }

@@ -106,4 +106,10 @@ class RustTierUiStateTest {
         assertTrue(runCatching { prefixedPreferencesName("a/b", "networks") }.isFailure)
         assertTrue(runCatching { prefixedPreferencesName("a\\b", "networks") }.isFailure)
     }
+
+    @Test
+    fun peerIpLookupCapabilityDefaultsTrueAndHostedCanDisableIt() {
+        assertTrue(RustTierHostCapabilities().supportsPeerIpLookup)
+        assertFalse(RustTierHostCapabilities(supportsPeerIpLookup = false).supportsPeerIpLookup)
+    }
 }

@@ -87,9 +87,17 @@ class HostedPortForwardingControl(
         val preference = AtomicReference<HostedPortPreferenceAuthority.Permit?>()
     }
 
+    private class PendingResume(
+        val sequence: Long,
+        val transport: Transport,
+        val preferences: HostedPortPreferenceStore,
+        val stamp: Any,
+        val completed: (String?) -> Unit,
+    )
+
     private val attempt = AtomicReference<Attempt?>()
     private val revision = AtomicLong()
-    private val resumeGate = HostedPortResumeGate()
+    private val resumeGate = HostedPortResumeGate<PendingResume>()
     private val persistentStarts = Any()
     private val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -135,25 +143,74 @@ class HostedPortForwardingControl(
     ): Boolean {
         val stamp = persistentAuthority.stamp()
         if (!resumeGate.claim(sequence, current() === installed)) return false
+        val pending = PendingResume(sequence, installed, preferences, stamp, completed)
         worker.launch {
+            var deferred = false
             val result = synchronized(persistentStarts) {
-                if (persistentAuthority.stamp() !== stamp) return@synchronized "superseded"
-                if (current() !== installed) return@synchronized "stale_owner"
-                val snapshot = preferences.load()
-                snapshot.issue?.let { return@synchronized HostedPortPreferenceAuthority.issue(it) }
-                val desired = snapshot.desired ?: return@synchronized null
-                if (desired.network != installed.network.toLong()) return@synchronized "stale_owner"
-                val selected = Selection.create(desired.configurationGeneration, desired.entrance)
-                    ?: return@synchronized "invalid_selection"
-                runStart(sequence, selected, installed) { _, drafts, valid ->
-                    persistentAuthority.resume(stamp, preferences, snapshot) {
-                        preferenceContextIssue(drafts, valid)
+                if (persistentAuthority.stamp() !== pending.stamp) return@synchronized "superseded"
+                if (current() !== pending.transport) return@synchronized "stale_owner"
+                if (hasUnsettledAttempt()) {
+                    val displaced = resumeGate.deferWhileBusy(pending.sequence, pending)
+                    displaced?.completed?.invoke("superseded")
+                    if (displaced === pending) {
+                        return@synchronized "superseded"
                     }
+                    // Re-check after publishing so a concurrent settlement cannot be missed.
+                    if (!hasUnsettledAttempt()) {
+                        val ready = resumeGate.takeDeferred(pending.sequence)
+                        if (ready === pending) {
+                            return@synchronized executeResumeLocked(pending)
+                        }
+                    }
+                    deferred = true
+                    return@synchronized null
                 }
+                executeResumeLocked(pending)
             }
-            completed(result)
+            if (!deferred) {
+                pending.completed(result)
+            }
         }
         return true
+    }
+
+    private fun hasUnsettledAttempt(): Boolean = attempt.get()?.let { !it.lifecycle.settled } == true
+
+    private fun executeResumeLocked(pending: PendingResume): String? {
+        if (persistentAuthority.stamp() !== pending.stamp) return "superseded"
+        if (current() !== pending.transport) return "stale_owner"
+        val snapshot = pending.preferences.load()
+        snapshot.issue?.let { return HostedPortPreferenceAuthority.issue(it) }
+        val desired = snapshot.desired ?: return null
+        if (desired.network != pending.transport.network.toLong()) return "stale_owner"
+        val selected = Selection.create(desired.configurationGeneration, desired.entrance)
+            ?: return "invalid_selection"
+        return runStart(pending.sequence, selected, pending.transport) { _, drafts, valid ->
+            persistentAuthority.resume(pending.stamp, pending.preferences, snapshot) {
+                preferenceContextIssue(drafts, valid)
+            }
+        }
+    }
+
+    private fun drainPendingResume() {
+        val (_, pending) = resumeGate.takeAnyDeferred() ?: return
+        worker.launch {
+            var reDeferred = false
+            val result = synchronized(persistentStarts) {
+                if (persistentAuthority.stamp() !== pending.stamp) return@synchronized "superseded"
+                if (current() !== pending.transport) return@synchronized "stale_owner"
+                if (hasUnsettledAttempt()) {
+                    val displaced = resumeGate.deferWhileBusy(pending.sequence, pending)
+                    displaced?.completed?.invoke("superseded")
+                    reDeferred = displaced !== pending
+                    return@synchronized if (displaced === pending) "superseded" else null
+                }
+                executeResumeLocked(pending)
+            }
+            if (!reDeferred) {
+                pending.completed(result)
+            }
+        }
     }
 
     private fun preferenceContextIssue(drafts: PortDraftSnapshot, valid: () -> Boolean): String? {
@@ -264,6 +321,7 @@ class HostedPortForwardingControl(
 
     fun stop() {
         revision.incrementAndGet()
+        resumeGate.cancelDeferred()?.completed?.invoke("superseded")
         attempt.get()?.let { retire(it, null) }
     }
 
@@ -291,6 +349,7 @@ class HostedPortForwardingControl(
                 value.lifecycle.observe(receipt, lane.isSettled())
                 if (value.lifecycle.settled) {
                     value.lane.set(null)
+                    drainPendingResume()
                     return
                 }
                 if (!value.lifecycle.enabled) lane.retire()
@@ -479,13 +538,50 @@ internal class HostedPortPreferenceAuthority {
     }
 }
 
-internal class HostedPortResumeGate {
+internal class HostedPortResumeGate<T : Any> {
     private var latestInstallation = 0L
+    private var deferred: Pair<Long, T>? = null
 
     @Synchronized
     fun claim(installation: Long, current: Boolean): Boolean {
         if (!current || installation <= latestInstallation) return false
         latestInstallation = installation
         return true
+    }
+
+    /**
+     * Retain a claimed installation when the prior attempt is still retiring, so
+     * settling that attempt triggers exactly one same-generation retry. Returns
+     * any displaced payload (or [payload] itself if stale) so the caller can
+     * notify it with `"superseded"`.
+     */
+    @Synchronized
+    fun deferWhileBusy(installation: Long, payload: T): T? {
+        if (installation != latestInstallation) return payload
+        val previous = deferred?.second
+        deferred = installation to payload
+        return previous
+    }
+
+    @Synchronized
+    fun takeDeferred(currentInstallation: Long): T? {
+        val pending = deferred ?: return null
+        if (pending.first != currentInstallation || pending.first != latestInstallation) return null
+        deferred = null
+        return pending.second
+    }
+
+    @Synchronized
+    fun takeAnyDeferred(): Pair<Long, T>? {
+        val pending = deferred ?: return null
+        deferred = null
+        return pending.takeIf { it.first == latestInstallation }
+    }
+
+    @Synchronized
+    fun cancelDeferred(): T? {
+        val pending = deferred?.second
+        deferred = null
+        return pending
     }
 }

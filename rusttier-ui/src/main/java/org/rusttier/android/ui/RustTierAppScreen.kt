@@ -655,8 +655,9 @@ private fun Peers(
     connection.peers.firstOrNull { it.id == addressPeer }?.let { peer ->
         val active = connection.profiles.values.filter { it.status == "OK" }
         val single = active.singleOrNull()?.profileId
-        LaunchedEffect(peer.id, single) {
-            if (peer.networkIps.isEmpty() && single != null) host.requestPeerIps(peer.id, single)
+        val canLookup = host.capabilities.supportsPeerIpLookup
+        LaunchedEffect(peer.id, single, canLookup) {
+            if (canLookup && peer.networkIps.isEmpty() && single != null) host.requestPeerIps(peer.id, single)
         }
         AlertDialog(
             onDismissRequest = { addressPeer = null },
@@ -668,18 +669,26 @@ private fun Peers(
                 ) {
                     Text(peer.id, fontFamily = FontFamily.Monospace)
                     if (peer.networkIps.isEmpty()) {
-                        Text(stringResource(R.string.rusttier_peer_ips_unknown), color = colors.onSurfaceVariant)
+                        Text(
+                            stringResource(
+                                if (canLookup) R.string.rusttier_peer_ips_unknown
+                                else R.string.rusttier_peer_ips_lookup_unavailable,
+                            ),
+                            color = colors.onSurfaceVariant,
+                        )
                     }
                     peer.networkIps.groupBy(PeerIp::networkId).forEach { (network, addresses) ->
                         HorizontalDivider()
                         Text(network, fontFamily = FontFamily.Monospace, color = colors.onSurfaceVariant)
                         addresses.forEach { Text(it.address, fontFamily = FontFamily.Monospace) }
                     }
-                    active.forEach { network ->
-                        network.profileId?.let { id ->
-                            val name = network.networkName?.takeIf(String::isNotBlank) ?: id
-                            TextButton(onClick = { host.requestPeerIps(peer.id, id) }) {
-                                Text(stringResource(R.string.rusttier_peer_ips_lookup_on, name))
+                    if (canLookup) {
+                        active.forEach { network ->
+                            network.profileId?.let { id ->
+                                val name = network.networkName?.takeIf(String::isNotBlank) ?: id
+                                TextButton(onClick = { host.requestPeerIps(peer.id, id) }) {
+                                    Text(stringResource(R.string.rusttier_peer_ips_lookup_on, name))
+                                }
                             }
                         }
                     }

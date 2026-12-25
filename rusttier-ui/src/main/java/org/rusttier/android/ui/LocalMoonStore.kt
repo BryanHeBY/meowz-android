@@ -114,6 +114,21 @@ class LocalMoonStore(
         probeState.value = emptyMap()
     }
 
+    /** Completes an active refresh cycle when the backend returns no list diff or an error. */
+    fun failRefresh() {
+        refreshPending.value = false
+    }
+
+    /** Marks every matching pending edit token as failed so the UI exits queued state and can retry. */
+    fun failEdits(tokens: Collection<String>, error: String) {
+        if (tokens.isEmpty()) return
+        val activeTokens = edits.mapTo(hashSetOf()) { it.token }
+        val updates = tokens.filter { it in activeTokens }.associateWith { error }
+        if (updates.isEmpty()) return
+        failures = failures + updates
+        state.value = entries()
+    }
+
     fun receiveProbe(encoded: String) {
         val result = JSONObject(encoded)
         val id = moonId(result.optString("id")) ?: return

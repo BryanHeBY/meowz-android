@@ -15,6 +15,7 @@
     <string name="rusttier_peer_ips_unknown">No signed network IP addresses received yet.</string>
     <string name="rusttier_peer_ips_lookup">Look up IP</string>
     <string name="rusttier_peer_ips_lookup_on">Check addresses on %1$s</string>
+    <string name="rusttier_peer_ips_lookup_unavailable">On-demand IP lookup is not available in this mode.</string>
     <string name="rusttier_networks">Networks</string>
     <string name="rusttier_peers">Peers</string>
     <string name="rusttier_diagnostics">Diagnostics</string>
@@ -229,6 +230,8 @@
     <string name="rusttier_perapp_imported">Imported %1$d apps (%2$d skipped)</string>
     <string name="rusttier_perapp_import_invalid">Clipboard does not contain a valid app list</string>
     <string name="rusttier_perapp_save_failed">Could not save per-app routing</string>
+    <string name="rusttier_perapp_load_failed">Could not load saved per-app rules. Existing file was left unchanged.</string>
+    <string name="rusttier_perapp_retry">Retry</string>
     <string name="rusttier_perapp_unsupported">Per-app UID routing requires a custom route table and priority on the daemon.</string>
     <string name="rusttier_perapp_include_root">Include root (UID 0)</string>
     <string name="rusttier_perapp_include_root_desc">Allow root and adb shell processes to use RustTier in proxy mode.</string>

@@ -102,6 +102,7 @@ data class PortForwardConfig(
     val allowedSources: List<String> = emptyList(),
     val rules: List<PortForwardRule> = emptyList(),
     val entranceAddress: String? = null,
+    val draftGeneration: Long? = null,
 )
 
 data class PortForwardBoundEndpoint(

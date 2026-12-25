@@ -32,6 +32,7 @@ data class RustTierHostCapabilities(
     val routingPolicy: RoutingPolicyCapabilities = RoutingPolicyCapabilities(),
     val supportsSpeedResponderToggle: Boolean = true,
     val supportsPeerSpeedTest: Boolean = true,
+    val supportsPeerIpLookup: Boolean = true,
     val supportsOidcSignIn: Boolean = false,
     val showAppearanceSetting: Boolean = true,
     val requiresVpnConsent: Boolean = true,

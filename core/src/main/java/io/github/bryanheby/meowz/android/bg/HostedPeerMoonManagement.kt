@@ -212,12 +212,13 @@ internal class HostedPeerMoonManagement(
             "both" -> HostedMoonMeasurementMode.Both
             else -> return failure("invalid_request")
         }
+        val durationMs = if (mode == null) 0 else parseMoonDurationMs(value) ?: return failure("invalid_request")
         val initial = moonAuthority ?: return failure("stale_owner")
         if (!initial.terminalReceipts || !initial.liveProgress) return failure("unsupported")
         lateinit var call: MoonRequest
         val job = scope.async(start = CoroutineStart.LAZY) {
-            if (initial.parallelPeerRefresh) runTrackedMoon(call, initial, selected, mode)
-            else requests.withLock { runTrackedMoon(call, initial, selected, mode) }
+            if (initial.parallelPeerRefresh) runTrackedMoon(call, initial, selected, mode, durationMs)
+            else requests.withLock { runTrackedMoon(call, initial, selected, mode, durationMs) }
         }
         call = MoonRequest(id, installation, job)
         if (!moonRequest.compareAndSet(null, call)) {
@@ -240,6 +241,7 @@ internal class HostedPeerMoonManagement(
         authority: MoonAuthority,
         target: HostedMoonTarget,
         mode: HostedMoonMeasurementMode?,
+        durationMs: Int,
     ): String {
         val runtime = session() ?: return failure("stale_owner")
         val lease = runtime.management() as? HostedManagement.Ready ?: return failure("stale_owner")
@@ -254,7 +256,8 @@ internal class HostedPeerMoonManagement(
             HostedMoonMeasurementMode.Download -> HostedMoonTerminals.Action.Download
             HostedMoonMeasurementMode.Both -> HostedMoonTerminals.Action.Both
         }
-        val request = terms.begin(action, SystemClock.elapsedRealtime(), if (mode == null) 0 else 1_000)
+        val request = terms.begin(action, SystemClock.elapsedRealtime(), if (mode == null) 0 else durationMs)
+        val awaitTimeoutMs = if (mode == null) 37_000L else maxOf(37_000L, durationMs * 2L + 17_000L)
         val selection = HostedMoonSnapshotReadback.Selection(
             HostedMoonSnapshotReadback.Scope(ownerGeneration, call.installation, authority.epoch, binding), request, terms,
         )
@@ -277,7 +280,7 @@ internal class HostedPeerMoonManagement(
                 terms.finishLocalFailure(request, HostedMoonTerminals.LocalFailure.Busy, SystemClock.elapsedRealtime())
                 return null
             }
-            val result = withTimeoutOrNull(37_000L) {
+            val result = withTimeoutOrNull(awaitTimeoutMs) {
                 while (scoped()) {
                     when (val current = terms.snapshot(request.id)) {
                         is HostedMoonSnapshot.Finished -> return@withTimeoutOrNull "ready"
@@ -364,7 +367,11 @@ internal class HostedPeerMoonManagement(
                 else success(JSONObject().put("requestId", id))
             }
             "viewMoons" -> if (moonRequest.get() != null) failure("busy")
-                else readMoons(runtime, lease)?.let(::failure) ?: success()
+                else {
+                    val (encoded, err) = readMoonsWithPayload(runtime, lease)
+                    if (err != null) failure(err)
+                    else success(encoded?.let(::JSONObject) ?: JSONObject())
+                }
             "updateMoons" -> if (moonRequest.get() != null) failure("busy")
                 else updateMoons(runtime, lease, args)
             else -> failure("unsupported")
@@ -396,12 +403,18 @@ internal class HostedPeerMoonManagement(
         return null
     }
 
-    private suspend fun readMoons(runtime: RustTierHostedSession, lease: HostedManagement.Ready): String? {
+    private suspend fun readMoons(runtime: RustTierHostedSession, lease: HostedManagement.Ready): String? =
+        readMoonsWithPayload(runtime, lease).second
+
+    private suspend fun readMoonsWithPayload(
+        runtime: RustTierHostedSession,
+        lease: HostedManagement.Ready,
+    ): Pair<String?, String?> {
         val result = request(runtime, lease) { runtime.readMoons(lease) }
-        val reply = result.payload ?: return result.error
-        if (!installed()) return "stale_owner"
-        if (reply.optString("state") != "moons") return "backend_error"
-        val entries = reply.optJSONArray("entries") ?: return "backend_error"
+        val reply = result.payload ?: return null to result.error
+        if (!installed()) return null to "stale_owner"
+        if (reply.optString("state") != "moons") return null to "backend_error"
+        val entries = reply.optJSONArray("entries") ?: return null to "backend_error"
         val encoded = JSONObject().put("entries", entries).put("results", JSONObject(editResults)).toString()
         synchronized(this) {
             if (moonEvent != encoded) {
@@ -409,7 +422,7 @@ internal class HostedPeerMoonManagement(
                 moonSequence++
             }
         }
-        return null
+        return encoded to null
     }
 
     private data class Edit(val token: String, val world: String, val remove: Boolean, val seed: String?, val name: String?)
@@ -492,5 +505,24 @@ internal class HostedPeerMoonManagement(
         val operations = listOf("ObservePeers", "RefreshPeers", "ViewMoons", "UpdateMoons")
         fun failure(code: String) = JSONObject().put("ok", false).put("error", code).toString()
         private fun success(value: Any = JSONObject.NULL) = JSONObject().put("ok", true).put("value", value).toString()
+
+        internal fun parseMoonDurationMs(args: JSONObject): Int? {
+            if (!args.has("durationMs") || args.isNull("durationMs")) return 1_000
+            val raw = args.opt("durationMs")
+            val ms = when (raw) {
+                is Int -> raw
+                is Long -> if (raw in Int.MIN_VALUE..Int.MAX_VALUE) raw.toInt() else return null
+                is Number -> {
+                    val d = raw.toDouble()
+                    if (d.isFinite() && d == kotlin.math.floor(d) && d in Int.MIN_VALUE.toDouble()..Int.MAX_VALUE.toDouble()) {
+                        d.toInt()
+                    } else {
+                        return null
+                    }
+                }
+                else -> return null
+            }
+            return ms.takeIf { it in 1_000..15_000 }
+        }
     }
 }

@@ -143,9 +143,17 @@ internal class MeowzRustTierPerAppHost(
     }
 
     suspend fun refresh() {
-        val loaded = withContext(ioDispatcher) { store.load() }
-        policyState.value = loaded
-        summaryState.value = buildSummary(loaded, hostedMode.value)
+        try {
+            val loaded = withContext(ioDispatcher) { store.load() }
+            policyState.value = loaded
+            summaryState.value = buildSummary(loaded, hostedMode.value)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            summaryState.value = summaryState.value.copy(
+                lastError = error.message?.takeIf(String::isNotBlank) ?: error::class.java.simpleName,
+            )
+        }
     }
 
     override suspend fun loadSummary(): PerAppRuntimeSummary = withContext(ioDispatcher) {
@@ -222,6 +230,7 @@ class MeowzRustTierHost(
         ),
         supportsSpeedResponderToggle = false,
         supportsPeerSpeedTest = true,
+        supportsPeerIpLookup = false,
         supportsOidcSignIn = false,
         showAppearanceSetting = false,
         requiresVpnConsent = true,
@@ -354,6 +363,7 @@ class MeowzRustTierHost(
         val op: HostedUiOperation,
         val args: JsonElement,
         val peerRefreshId: String? = null,
+        val editTokens: List<String> = emptyList(),
     )
 
     private data class ActiveMoonCall(
@@ -383,9 +393,13 @@ class MeowzRustTierHost(
             for (command in commands) {
                 val receipt = latestReceipt.get()
                 if (receipt == null || receipt.owner != command.owner) {
-                    if (command.peerRefreshId != null) {
-                        withContext(Dispatchers.Main.immediate) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (command.peerRefreshId != null) {
                             finishPeerRefresh(command.peerRefreshId, HostedPeerRefreshResult.Cancelled)
+                        } else if (command.op == HostedUiOperation.ViewMoons) {
+                            moonStore.failRefresh()
+                        } else if (command.op == HostedUiOperation.UpdateMoons && command.editTokens.isNotEmpty()) {
+                            moonStore.failEdits(command.editTokens, "stale_owner")
                         }
                     }
                     continue
@@ -393,9 +407,13 @@ class MeowzRustTierHost(
                 val result = try {
                     val encoded = RustTierTrialUiCommandWire.encode(command.op, command.args)
                     if (encoded == null) {
-                        if (command.peerRefreshId != null) {
-                            withContext(Dispatchers.Main.immediate) {
+                        withContext(Dispatchers.Main.immediate) {
+                            if (command.peerRefreshId != null) {
                                 finishPeerRefresh(command.peerRefreshId, HostedPeerRefreshResult.Cancelled)
+                            } else if (command.op == HostedUiOperation.ViewMoons) {
+                                moonStore.failRefresh()
+                            } else if (command.op == HostedUiOperation.UpdateMoons && command.editTokens.isNotEmpty()) {
+                                moonStore.failEdits(command.editTokens, "invalid_request")
                             }
                         }
                         continue
@@ -418,15 +436,35 @@ class MeowzRustTierHost(
                     withContext(Dispatchers.Main.immediate) {
                         finishPeerRefresh(command.peerRefreshId, outcome)
                     }
-                } else if (command.op == HostedUiOperation.UpdateMoons && result is RustTierTrialCommandResult.Success) {
-                    val edits = (result.value as? JsonObject)?.get("editResults") as? JsonObject
-                    if (edits != null) {
-                        withContext(Dispatchers.Main.immediate) {
-                            val encoded = JSONObject()
-                                .put("entries", JSONArray(moonStore.view.value.filterNot { it.queued }.map(MoonEntry::json)))
-                                .put("results", JSONObject(edits.toString()))
-                                .toString()
-                            moonStore.receive(encoded)
+                } else if (command.op == HostedUiOperation.ViewMoons) {
+                    withContext(Dispatchers.Main.immediate) {
+                        val payload = (result as? RustTierTrialCommandResult.Success)?.value as? JsonObject
+                        if (payload != null && payload.containsKey("entries") && payload.containsKey("results")) {
+                            moonStore.receive(payload.toString())
+                        } else {
+                            moonStore.failRefresh()
+                        }
+                    }
+                } else if (command.op == HostedUiOperation.UpdateMoons) {
+                    withContext(Dispatchers.Main.immediate) {
+                        when (result) {
+                            is RustTierTrialCommandResult.Success -> {
+                                val edits = (result.value as? JsonObject)?.get("editResults") as? JsonObject
+                                if (edits != null) {
+                                    val encoded = JSONObject()
+                                        .put("entries", JSONArray(moonStore.view.value.filterNot { it.queued }.map(MoonEntry::json)))
+                                        .put("results", JSONObject(edits.toString()))
+                                        .toString()
+                                    moonStore.receive(encoded)
+                                }
+                                val missing = command.editTokens.filter { edits == null || it !in edits }
+                                if (missing.isNotEmpty()) {
+                                    moonStore.failEdits(missing, "unavailable")
+                                }
+                            }
+                            is RustTierTrialCommandResult.Failure -> {
+                                moonStore.failEdits(command.editTokens, result.reason)
+                            }
                         }
                     }
                 }
@@ -541,6 +579,8 @@ class MeowzRustTierHost(
         moonCalls.active?.let { cancelActiveMoonCall(it, user = false) }
         if (hadReceipt) {
             moonStore.clearProbes()
+        } else {
+            moonStore.failRefresh()
         }
         _connection.value = offlineConnection()
         portRuntimeState.value = HostedPortForwardingRuntimeSnapshot(
@@ -737,6 +777,7 @@ class MeowzRustTierHost(
             authority = authority,
             target = HostedMoonTarget(moon.world, revision, moon.endpoint.root, moon.endpoint.url),
             action = HostedMoonAction.Both,
+            durationMs = seconds.coerceIn(1, 15) * 1_000,
         )
         lastProgressSequence = 0L
         _speedTestState.value = PeerSpeedState(target = target, token = request.id, running = true)
@@ -936,9 +977,24 @@ class MeowzRustTierHost(
     }
 
     private fun enqueueUpdateMoons(editsJson: String) {
-        val receipt = latestReceipt.get() ?: return
         val args = runCatching { Json.parseToJsonElement(editsJson) }.getOrNull() as? JsonArray ?: return
-        enqueue(receipt.owner, HostedUiOperation.UpdateMoons, args)
+        val tokens = args.mapNotNull { entry ->
+            ((entry as? JsonObject)?.get("token") as? JsonPrimitive)?.takeIf { it.isString }?.content
+        }
+        val receipt = latestReceipt.get()
+        if (receipt == null) {
+            moonStore.failEdits(tokens, "stale_owner")
+            return
+        }
+        // HostedPeerMoonManagement accepts at most 8 edits per request; chunk larger batches cleanly.
+        for (chunk in args.chunked(8)) {
+            val chunkTokens = chunk.mapNotNull { entry ->
+                ((entry as? JsonObject)?.get("token") as? JsonPrimitive)?.takeIf { it.isString }?.content
+            }
+            if (!enqueue(receipt.owner, HostedUiOperation.UpdateMoons, JsonArray(chunk), editTokens = chunkTokens)) {
+                moonStore.failEdits(chunkTokens, "busy")
+            }
+        }
     }
 
     private fun enqueue(
@@ -946,8 +1002,9 @@ class MeowzRustTierHost(
         op: HostedUiOperation,
         args: JsonElement,
         peerRefreshId: String? = null,
+        editTokens: List<String> = emptyList(),
     ): Boolean {
-        val ok = commands.trySend(QueuedCommand(owner, op, args, peerRefreshId)).isSuccess
+        val ok = commands.trySend(QueuedCommand(owner, op, args, peerRefreshId, editTokens)).isSuccess
         if (ok) lastCommandAt.set(SystemClock.elapsedRealtime())
         return ok
     }

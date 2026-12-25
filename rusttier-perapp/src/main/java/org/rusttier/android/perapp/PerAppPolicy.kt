@@ -1,8 +1,11 @@
 // Pure-Kotlin per-app routing policy model shared by RustTier clients and external hosts.
 package org.rusttier.android.perapp
 
+import java.io.IOException
 import org.json.JSONArray
 import org.json.JSONObject
+
+class PerAppPolicyException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /** Canonical routing mode persisted by clients and enforced by the KSU daemon. */
 enum class PerAppMode(val key: String) {
@@ -99,6 +102,53 @@ data class PerAppPolicy(
                 PerAppSelectionMode.Bypass -> PerAppMode.Exclude
             }
             return PerAppPolicy(mode, packages, includeRoot, allUsers).normalized()
+        }
+
+        fun fromJsonStrict(json: JSONObject): PerAppPolicy {
+            if (!json.has("mode") || json.isNull("mode")) {
+                throw PerAppPolicyException("Missing per-app routing mode")
+            }
+            val rawMode = json.opt("mode") as? String
+                ?: throw PerAppPolicyException("Per-app routing mode must be a string")
+            val mode = PerAppMode.fromKey(rawMode)
+                ?: throw PerAppPolicyException("Unknown per-app routing mode: $rawMode")
+
+            val parsed = LinkedHashSet<String>()
+            if (json.has("packages") && !json.isNull("packages")) {
+                val rawPackages = json.opt("packages") as? JSONArray
+                    ?: throw PerAppPolicyException("Per-app packages must be a JSON array")
+                if (rawPackages.length() > MAX_PACKAGES) {
+                    throw PerAppPolicyException("Per-app package list exceeds limit of $MAX_PACKAGES")
+                }
+                for (index in 0 until rawPackages.length()) {
+                    val entry = rawPackages.opt(index) as? String
+                        ?: throw PerAppPolicyException("Per-app package entry at index $index must be a string")
+                    val pkg = entry.trim()
+                    if (!isValidPackageName(pkg)) {
+                        throw PerAppPolicyException("Invalid per-app package name: $pkg")
+                    }
+                    parsed.add(pkg)
+                }
+            }
+
+            val includeRoot = if (json.has("includeRoot") && !json.isNull("includeRoot")) {
+                json.opt("includeRoot") as? Boolean
+                    ?: throw PerAppPolicyException("Per-app includeRoot must be a boolean")
+            } else {
+                false
+            }
+            val allUsers = if (json.has("allUsers") && !json.isNull("allUsers")) {
+                json.opt("allUsers") as? Boolean
+                    ?: throw PerAppPolicyException("Per-app allUsers must be a boolean")
+            } else {
+                true
+            }
+            return PerAppPolicy(
+                mode = mode,
+                packages = parsed,
+                includeRoot = includeRoot,
+                allUsers = allUsers,
+            ).normalized()
         }
 
         fun fromJson(json: JSONObject): PerAppPolicy {

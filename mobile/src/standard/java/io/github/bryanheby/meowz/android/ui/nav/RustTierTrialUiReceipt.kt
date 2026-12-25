@@ -77,6 +77,7 @@ internal data class HostedMoonRequest(
     val authority: HostedMoonDiagnosticsAuthority,
     val target: HostedMoonTarget,
     val action: HostedMoonAction,
+    val durationMs: Int = 1_000,
 )
 
 internal data class HostedMoonDirection(

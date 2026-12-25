@@ -19,6 +19,9 @@ internal object HostedMoonDiagnosticWire {
             if (!cancel) {
                 put("action", request.action.name.lowercase())
                 put("target", target(request))
+                if (request.action != HostedMoonAction.Latency) {
+                    put("durationMs", request.durationMs)
+                }
             }
         })
     }.toString()

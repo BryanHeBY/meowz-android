@@ -36,6 +36,7 @@ class HostedPortForwardingHostAdapterTest {
         var lastEnabledGen: Long? = null
         var lastEntrance: String? = null
         var failEnableWith: String? = null
+        var failDisableWith: String? = null
         override val runtimeState = MutableStateFlow(
             HostedPortForwardingRuntimeSnapshot(
                 supported = true,
@@ -71,6 +72,7 @@ class HostedPortForwardingHostAdapterTest {
             val current = prefStore.load()
             val saved = prefStore.disable(current)
             check(saved is HostedPortPreferenceStore.WriteResult.Saved)
+            failDisableWith?.let { return it }
             runtimeState.value = runtimeState.value.copy(
                 readback = HostedPortControlReadback(HostedPortControlState.Withdrawn, 1L, null),
                 activeConfigurationGeneration = null,
@@ -240,5 +242,71 @@ class HostedPortForwardingHostAdapterTest {
             strings = customStrings,
         )
         assertEquals("WAIT_LOCALIZED", waitingSummary.active.statusDetail)
+    }
+
+    @Test
+    fun offlineDisableKeepsStoppingUntilWithdrawnConfirmed() = runTest {
+        val dir = tempFolder.newFolder("adapter-withdrawal")
+        val draftStore = RustTierPortDraftStore.inStorage(dir)
+        val prefStore = HostedPortPreferenceStore.inStorage(dir)
+        val bridge = FakeBridge(prefStore)
+        val adapter = HostedPortForwardingHostAdapter(
+            draftStore = draftStore,
+            preferenceStore = prefStore,
+            bridge = bridge,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            scope = backgroundScope,
+        )
+
+        val rule = PortForwardRule(PortForwardProtocol.Tcp, 31022, null, "127.0.0.1", 22022)
+        val enabled = adapter.saveConfig(PortForwardConfig(enabled = true, rules = listOf(rule))).getOrThrow()
+
+        // Disconnect and simulate offline disable returning withdrawal_unconfirmed.
+        bridge.runtimeState.value = HostedPortForwardingRuntimeSnapshot(supported = true)
+        bridge.failDisableWith = "withdrawal_unconfirmed"
+        val result = adapter.saveConfig(enabled.config.copy(enabled = false))
+        assertTrue(result.isFailure)
+        assertEquals(PortForwardPhase.Stopping, adapter.loadSummary().effectivePhase)
+
+        // Confirmed withdrawal transitions cleanly to Off.
+        bridge.runtimeState.value = HostedPortForwardingRuntimeSnapshot(
+            supported = true,
+            readback = HostedPortControlReadback(HostedPortControlState.Withdrawn, 1L, null),
+        )
+        assertEquals(PortForwardPhase.Off, adapter.loadSummary().effectivePhase)
+    }
+
+    @Test
+    fun rejectsStaleDraftGenerationAndPublishesSavedDraftWhenEnableFails() = runTest {
+        val dir = tempFolder.newFolder("adapter-conflict")
+        val draftStore = RustTierPortDraftStore.inStorage(dir)
+        val prefStore = HostedPortPreferenceStore.inStorage(dir)
+        val bridge = FakeBridge(prefStore)
+        val adapter = HostedPortForwardingHostAdapter(
+            draftStore = draftStore,
+            preferenceStore = prefStore,
+            bridge = bridge,
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+            scope = backgroundScope,
+        )
+
+        val initial = adapter.loadSummary()
+        val ruleA = PortForwardRule(PortForwardProtocol.Tcp, 31022, null, "127.0.0.1", 22022, label = "A")
+        val ruleB = PortForwardRule(PortForwardProtocol.Tcp, 31023, null, "127.0.0.1", 22023, label = "B")
+
+        // Concurrent write advances generation from 1 to 2 behind editor's back.
+        val currentDrafts = draftStore.load()
+        draftStore.save(currentDrafts, listOf(HostedPortForwardingMapper.toDraft(ruleA)!!), "")
+
+        val conflict = adapter.saveConfig(initial.config.copy(enabled = false, rules = listOf(ruleB)))
+        assertTrue(conflict.isFailure)
+        assertEquals("A", draftStore.load().rules.single().label)
+
+        // Rule save succeeds while enable fails -> summaryFlow still reflects the newly saved draft.
+        val fresh = adapter.loadSummary()
+        bridge.failEnableWith = "stale_owner"
+        val saveThenFail = adapter.saveConfig(fresh.config.copy(enabled = true, rules = listOf(ruleB)))
+        assertTrue(saveThenFail.isFailure)
+        assertEquals("B", adapter.summaryFlow.value.config.rules.single().label)
     }
 }

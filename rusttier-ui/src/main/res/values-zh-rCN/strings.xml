@@ -15,6 +15,7 @@
     <string name="rusttier_peer_ips_unknown">尚未收到对端的签名网络 IP 地址。</string>
     <string name="rusttier_peer_ips_lookup">查询 IP</string>
     <string name="rusttier_peer_ips_lookup_on">在 %1$s 上查询地址</string>
+    <string name="rusttier_peer_ips_lookup_unavailable">当前模式暂不支持主动查询对端 IP。</string>
     <string name="rusttier_networks">网络</string>
     <string name="rusttier_peers">对端</string>
     <string name="rusttier_diagnostics">诊断</string>
@@ -229,6 +230,8 @@
     <string name="rusttier_perapp_imported">已导入 %1$d 个应用（跳过 %2$d 个）</string>
     <string name="rusttier_perapp_import_invalid">剪贴板中没有有效的应用列表</string>
     <string name="rusttier_perapp_save_failed">无法保存分应用规则</string>
+    <string name="rusttier_perapp_load_failed">无法读取已保存的分应用规则，原文件未被覆盖。</string>
+    <string name="rusttier_perapp_retry">重试</string>
     <string name="rusttier_perapp_unsupported">守护进程需启用自定义路由表与策略优先级才能支持分应用 UID 分流。</string>
     <string name="rusttier_perapp_include_root">包含 root（UID 0）</string>
     <string name="rusttier_perapp_include_root_desc">白名单模式下允许 root 及 adb shell 进程走 RustTier。</string>
