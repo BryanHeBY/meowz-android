@@ -56,7 +56,7 @@ android {
             buildConfigField("boolean", "RUSTTIER_PRIVATE_TRIAL", privateRustTierTrial.toString())
             if (privateRustTierTrial) {
                 val trialCode = providers.gradleProperty("MEOWZ_TRIAL_VERSION_CODE").orNull?.toIntOrNull()
-                require(trialCode != null && trialCode > maxOf(requireNotNull(versionCode), 1000029) &&
+                require(trialCode != null && trialCode > maxOf(requireNotNull(defaultConfig.versionCode), 1000029) &&
                     trialCode <= 2_100_000_000) { "Set -PMEOWZ_TRIAL_VERSION_CODE to a new code above the stock build" }
                 versionCode = trialCode
                 versionName = "1.0.0"
