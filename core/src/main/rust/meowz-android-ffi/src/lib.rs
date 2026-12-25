@@ -8,12 +8,14 @@ macro_rules! core_jni {
     }
 }
 
+mod attachment_backend;
 mod configuration_override;
 mod diagnostics;
 mod dns_override;
 mod fallback_geoip;
 mod ffi;
 mod history;
+mod hosted_proxy_packets;
 mod host;
 mod ip_info;
 mod live_dns;
@@ -25,6 +27,9 @@ mod overlay;
 mod owner;
 mod probe_ffi;
 mod profile;
+#[cfg(meowz_rusttier_private_trial)]
+mod private_trial_android;
+mod tun_address_plan;
 
 use anyhow::{bail, ensure, Context, Result};
 use dns_override::{DnsIssue, DnsUpstreams};
@@ -153,10 +158,18 @@ impl Run {
     }
 
     fn stop_attachment(&mut self) -> bool {
-        let Some(attachment) = self.attachment.as_ref() else {
+        let Some(attachment) = self.attachment.as_mut() else {
             return true;
         };
         attachment.context.notify.store(false, Ordering::Release);
+        #[cfg(meowz_rusttier_private_trial)]
+        if let Some(worker) = attachment.private_worker.as_mut() {
+            if !worker.retire(Duration::from_millis(u64::from(STOP_MS))) {
+                // Retain the C attachment/context while Worker could hold it.
+                return false;
+            }
+            attachment.private_worker = None;
+        }
         #[cfg(feature = "zerotier")]
         if let Some(node) = &self.overlay {
             node.invalidate_direct();
@@ -238,9 +251,14 @@ impl Run {
 struct Attachment {
     handle: *mut meowz_attachment,
     context: Box<AttachmentContext>,
+    #[cfg(meowz_rusttier_private_trial)]
+    private_worker: Option<private_trial_android::LiveWorker>,
 }
 
 struct AttachmentContext {
+    hosted_packet_wake: Option<hosted_proxy_packets::Wake>,
+    #[cfg(meowz_rusttier_private_trial)]
+    private_packets_ready: Arc<tokio::sync::Notify>,
     host: Arc<host::Host>,
     id: i64,
     notify: AtomicBool,
@@ -464,6 +482,10 @@ core_jni! { fn nativeStopEngine(mut env: JNIEnv, _class: JClass, ticket: JString
     1
 } }
 
+core_jni! { fn nativeTunAddressPlanSupported(_env: JNIEnv, _class: JObject) -> jboolean {
+    jboolean::from(tun_address_plan::supported())
+} }
+
 core_jni! { fn nativeTunIpv6(_env: JNIEnv, _class: JClass) -> jboolean {
     jboolean::from(RUN.lock().as_ref().is_some_and(|run| run.published && run.ipv6))
 } }
@@ -515,28 +537,55 @@ core_jni! { fn nativeAdvanceDirectDnsForRun(mut env: JNIEnv, _class: JClass, tic
     let Some(run) = slot.as_mut().filter(|run| run.ready() && run.matches(&ticket)) else { return JNI_FALSE; };
     if unsafe { meowz_engine_set_network_generation(run.engine, revision) } != OK { return JNI_FALSE; }
     run.dns_generation = revision;
+    #[cfg(meowz_rusttier_private_trial)]
+    if _available == JNI_FALSE {
+        if let Some(worker) = run.attachment.as_ref().and_then(|a|a.private_worker.as_ref()) {
+            worker.fence();
+        }
+    }
     #[cfg(feature = "zerotier")]
     if let Some(node) = &run.overlay { node.advance_dns(revision); }
     1
 } }
 
-core_jni! { fn nativeResetOutboundForRun(mut env: JNIEnv, _class: JClass, ticket: JString, network: JString, local_cidrs: JString) {
-    let (Ok(ticket), Ok(network), Ok(_local_cidrs)) =
-        (read(&mut env, &ticket), read(&mut env, &network), read(&mut env, &local_cidrs)) else { return; };
+fn reset_outbound_for_run(ticket: &str, expected_revision: Option<u64>, network: &str, _local_cidrs: &str) -> bool {
     let mut slot = RUN.lock();
-    let Some(run) = slot.as_mut().filter(|run| run.ready() && run.matches(&ticket)) else { return; };
+    let Some(run) = slot.as_mut().filter(|run| run.ready() && run.matches(ticket)) else { return false; };
     let generation = run.dns_generation;
-    if unsafe { meowz_engine_network_changed(run.engine, generation) } == OK {
-        run.network_generation = generation;
-        #[cfg(feature = "zerotier")]
-        if let Some(node) = &mut run.overlay { node.network_changed(generation, &_local_cidrs); }
-        history::set_label(&network);
-        history::apply_context(run);
+    // The DNS publication and outbound reset are separate JNI calls. Another
+    // run or revision must not be mistaken for the caller's completed reset.
+    if expected_revision.is_some_and(|revision| revision != generation)
+        || unsafe { meowz_engine_network_changed(run.engine, generation) } != OK {
+        return false;
     }
+    run.network_generation = generation;
+    #[cfg(meowz_rusttier_private_trial)]
+    if let Some(worker) = run.attachment.as_ref().and_then(|a|a.private_worker.as_ref()) {
+        worker.fence();
+    }
+    #[cfg(feature = "zerotier")]
+    if let Some(node) = &mut run.overlay { node.network_changed(generation, _local_cidrs); }
+    history::set_label(network);
+    history::apply_context(run);
+    true
+}
+
+// Retain the existing void JNI export for older Android callers.
+core_jni! { fn nativeResetOutboundForRun(mut env: JNIEnv, _class: JClass, ticket: JString, network: JString, local_cidrs: JString) {
+    let (Ok(ticket), Ok(network), Ok(local_cidrs)) =
+        (read(&mut env, &ticket), read(&mut env, &network), read(&mut env, &local_cidrs)) else { return; };
+    reset_outbound_for_run(&ticket, None, &network, &local_cidrs);
+} }
+
+core_jni! { fn nativeResetOutboundForRunChecked(mut env: JNIEnv, _class: JClass, ticket: JString, revision: jlong, network: JString, local_cidrs: JString) -> jboolean {
+    let (Ok(ticket), Ok(revision), Ok(network), Ok(local_cidrs)) =
+        (read(&mut env, &ticket), u64::try_from(revision), read(&mut env, &network), read(&mut env, &local_cidrs))
+        else { return JNI_FALSE; };
+    if reset_outbound_for_run(&ticket, Some(revision), &network, &local_cidrs) { 1 } else { JNI_FALSE }
 } }
 
 core_jni! { fn nativeStartTun2Socks(
-    mut env: JNIEnv, _class: JClass, _service: JObject, fd: jint, _dns_port: jint, root: JString,
+    mut env: JNIEnv, _class: JClass, service: JObject, fd: jint, _dns_port: jint, root: JString,
     overlay: JString, block_udp_443: jboolean, ticket: JString, id: jlong,
 ) -> jint {
     let result = (|| -> Result<jint> {
@@ -544,22 +593,51 @@ core_jni! { fn nativeStartTun2Socks(
         let _root = read(&mut env, &root)?;
         let overlay = read(&mut env, &overlay)?;
         let config = serde_json::from_str::<serde_json::Value>(&overlay)?;
+        let backend = attachment_backend::parse(&config)?;
+        #[cfg(not(meowz_rusttier_private_trial))]
+        anyhow::ensure!(backend == attachment_backend::RequestedBackend::Incumbent,
+            "RustTier private attachment owner is not registered");
         let mut slot = RUN.lock();
         let run = slot.as_mut().filter(|run| run.ready() && run.matches(&ticket)).context("VPN run has changed")?;
+        let plan = tun_address_plan::Plan::read(&config, run.ipv6, tun_address_plan::supported())?;
+        #[cfg(meowz_rusttier_private_trial)]
+        let rusttier = if backend == attachment_backend::RequestedBackend::RustTierOne {
+            #[cfg(feature = "zerotier")]
+            anyhow::ensure!(run.overlay.is_none(), "Cannot reuse a legacy overlay run for the RustTier trial");
+            let private_plan = config.get("rusttier_private_plan")
+                .context("Missing RustTier private owner envelope")?;
+            Some(private_trial_android::prepare(&mut env, &service, &ticket, id, private_plan, &plan)?)
+        } else { None };
+        #[cfg(not(meowz_rusttier_private_trial))]
+        let _ = service;
+
         if !run.stop_attachment() { return Ok(-2); }
-        let mut context = Box::new(AttachmentContext { host: run.host.clone(), id, notify: AtomicBool::new(false) });
+        let mut context = Box::new(AttachmentContext {
+            host: run.host.clone(), id, notify: AtomicBool::new(false), hosted_packet_wake: None,
+            #[cfg(meowz_rusttier_private_trial)]
+            private_packets_ready: Arc::new(tokio::sync::Notify::new()),
+        });
         let hijack = config["dns_hijacking"].as_bool().unwrap_or(true);
         let mut flags = 0;
         if hijack { flags |= MEOWZ_ATTACHMENT_DNS_HIJACK; }
         if block_udp_443 != JNI_FALSE { flags |= MEOWZ_ATTACHMENT_BLOCK_UDP_443; }
+        #[cfg(meowz_rusttier_private_trial)]
+        let notify_packets = rusttier.as_ref().map(|_| private_trial_android::packets_ready
+            as unsafe extern "C" fn(*mut c_void,u32));
+        #[cfg(not(meowz_rusttier_private_trial))]
+        let notify_packets = None;
         let spec = meowz_attachment_config {
             struct_size: size_of::<meowz_attachment_config>() as u32,
-            flags, ipv4: input("172.19.0.1/30"),
-            ipv6: input(if run.ipv6 { "fdfe:dcba:9876::1/126" } else { "" }),
-            mtu: 1500, dns_stub_ipv4: [172, 19, 0, 2],
+            flags, ipv4: input(&plan.ipv4),
+            ipv6: input(&plan.ipv6),
+            mtu: 1500, dns_stub_ipv4: plan.dns.octets(),
             context: (&mut *context as *mut AttachmentContext).cast(),
-            on_exit: Some(attach_exit), on_packets_ready: None,
+            on_exit: Some(attach_exit), on_packets_ready: notify_packets,
         };
+        #[cfg(meowz_rusttier_private_trial)]
+        if let Some(prepared) = rusttier {
+            return private_trial_android::attach(run, fd, &spec, context, prepared);
+        }
         let mut handle = ptr::null_mut();
         #[cfg(feature = "zerotier")]
         overlay::prepare(run, &_root, config)?;
@@ -571,7 +649,11 @@ core_jni! { fn nativeStartTun2Socks(
             meowz_attachment_from_fd(run.engine, fd, &spec, &mut handle)
         };
         status(code, "Attach VPN interface")?;
-        run.attachment = Some(Attachment { handle, context });
+        run.attachment = Some(Attachment {
+            handle, context,
+            #[cfg(meowz_rusttier_private_trial)]
+            private_worker: None,
+        });
         let code = unsafe { meowz_attachment_wait_ready(handle, READY_MS) };
         if code != OK {
             *LAST_ERROR.lock() = output(|buf, cap, needed| unsafe {
@@ -605,4 +687,85 @@ core_jni! { fn nativeOwnsTunAttachment(mut env: JNIEnv, _class: JClass, ticket: 
     jboolean::from(RUN.lock().as_ref().filter(|run| run.matches(&ticket))
         .and_then(|run| run.attachment.as_ref())
         .is_some_and(|attachment| attachment.context.id == id && attachment.context.notify.load(Ordering::Acquire)))
+} }
+
+// Explicit packaged capability, never evidence that an attachment is active.
+#[cfg(meowz_rusttier_private_trial)]
+#[no_mangle]
+pub extern "C" fn meowz_android_rusttier_private_trial_abi_v1() -> u32 { 1 }
+
+core_jni! { fn nativeRustTierPrivateTrialAbi(_env: JNIEnv, _class: JClass) -> jint {
+    i32::from(cfg!(meowz_rusttier_private_trial))
+} }
+
+core_jni! { fn nativeRustTierPrivateCommand(
+    mut env: JNIEnv, _class: JClass, ticket: JString, id: jlong, selection: jlong,
+    physical: jlong, request: JString,
+) -> jstring {
+    #[cfg(meowz_rusttier_private_trial)]
+    {
+        let parse_error = || serde_json::json!({"ok":false,"error":"invalid_request"}).to_string();
+        let denied = || serde_json::json!({"ok":false,"error":"stale_owner"}).to_string();
+        let Ok(ticket) = read(&mut env, &ticket) else { return ptr::null_mut(); };
+        let Ok(request) = read(&mut env, &request) else { return string(&env,parse_error()); };
+        let Ok(selection) = u64::try_from(selection) else { return string(&env,denied()); };
+        // Binder reports the logical Kotlin network epoch. Convert once
+        // in OwnerTags; the actor matches against its exact SDK wire socket.
+        let Ok(owner) = private_trial_android::UiOwnerTags::new(id,selection,physical) else {
+            return string(&env,denied());
+        };
+        let mailbox = {
+            let run = RUN.lock();
+            run.as_ref().filter(|r|r.matches(&ticket)&&r.ready())
+                .and_then(|r|r.attachment.as_ref())
+                .filter(|a|a.context.id==id && a.context.notify.load(Ordering::Acquire))
+                .and_then(|a|a.private_worker.as_ref()).map(|w|w.mailbox())
+        };
+        let Some(mailbox) = mailbox else { return string(&env,denied()); };
+        let actual = private_trial_android::command(mailbox,owner,&request);
+        let run=RUN.lock();
+        if !run.as_ref().filter(|r|r.matches(&ticket)&&r.ready())
+            .and_then(|r|r.attachment.as_ref())
+            .is_some_and(|a|a.context.id==id && a.context.notify.load(Ordering::Acquire) && a.private_worker.is_some()) {
+            return string(&env,denied());
+        }
+        return string(&env,actual.to_string());
+    }
+    #[cfg(not(meowz_rusttier_private_trial))]
+    {
+        let _=(&mut env,ticket,id,selection,physical,request);
+        ptr::null_mut()
+    }
+} }
+
+core_jni! { fn nativeRustTierPrivateSnapshot(
+    mut env: JNIEnv, _class: JClass, ticket: JString, id: jlong, observe: jboolean
+) -> jstring {
+    #[cfg(meowz_rusttier_private_trial)]
+    {
+        let Ok(ticket) = read(&mut env, &ticket) else { return ptr::null_mut(); };
+        let mailbox = {
+            let run=RUN.lock();
+            run.as_ref().filter(|r|r.matches(&ticket)&&r.ready())
+                .and_then(|r|r.attachment.as_ref())
+                .filter(|a|a.context.id==id && a.context.notify.load(Ordering::Acquire))
+                .and_then(|a|a.private_worker.as_ref()).map(|w|w.mailbox())
+        };
+        let Some(mailbox)=mailbox else { return ptr::null_mut(); };
+        let Ok(actual)=private_trial_android::read_snapshot(mailbox,observe!=JNI_FALSE) else {
+            return ptr::null_mut();
+        };
+        let run=RUN.lock();
+        if !run.as_ref().filter(|r|r.matches(&ticket)&&r.ready())
+            .and_then(|r|r.attachment.as_ref())
+            .is_some_and(|a|a.context.id==id && a.context.notify.load(Ordering::Acquire) && a.private_worker.is_some()) {
+            return ptr::null_mut();
+        }
+        return string(&env,actual.to_string());
+    }
+    #[cfg(not(meowz_rusttier_private_trial))]
+    {
+        let _=(&mut env,ticket,id,observe);
+        ptr::null_mut()
+    }
 } }

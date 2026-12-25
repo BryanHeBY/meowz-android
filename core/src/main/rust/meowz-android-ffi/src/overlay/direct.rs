@@ -50,6 +50,7 @@ pub(super) async fn run(
     mut ingress: mpsc::Receiver<Packet>,
     mut reset: watch::Receiver<u64>,
     generation: Arc<AtomicU64>,
+    dns_stub: Ipv4Addr,
     output: Replies,
 ) {
     let mut pending = None;
@@ -111,7 +112,7 @@ pub(super) async fn run(
                 }
                 packet = udp_rx.next() => {
                     let Some((packet, src, dst)) = packet else { return; };
-                    if dst.ip() == Ipv4Addr::new(172, 19, 0, 2) && dst.port() == 53 {
+                    if dst.ip() == dns_stub && dst.port() == 53 {
                         if !(12..=4096).contains(&packet.len()) || jobs.len() >= 128 { continue; }
                         let host = host.clone();
                         let reply = reply_tx.clone();

@@ -67,6 +67,16 @@ object MeowzAndroidCore {
      * for an explicit `ipv6: false`, as in mihomo. False when it is stopped.
      */
     external fun nativeTunIpv6(): Boolean
+
+    /** Missing in SDK versions that cannot apply a shared TUN address plan. */
+    external fun nativeTunAddressPlanSupported(): Boolean
+
+    val tunAddressPlanSupported: Boolean
+        get() = try {
+            nativeTunAddressPlanSupported()
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        }
     /** Overrides the top-level IPv6 key in a runtime copy of the profile. */
     external fun nativeOverrideIpv6(yaml: String, enabled: Boolean): String
 
@@ -101,6 +111,19 @@ object MeowzAndroidCore {
     /** Stop the forwarding stack only; keep the live engine and controller. Off Main. */
     external fun nativeStopTun2Socks(runTicket: String, attachment: Long): Boolean
     external fun nativeOwnsTunAttachment(runTicket: String, attachment: Long): Boolean
+    /** ABI/capability only: 0 in a stock build, never a connection claim. */
+    // These operations belong to the hosted VpnService's packet actor.
+    external fun nativeOpenHostedProxyPackets(config: String, runTicket: String, attachment: Long, dropQuic: Boolean): Int
+    external fun nativeDupHostedProxyWakeFd(runTicket: String, attachment: Long): Int
+    external fun nativeArmHostedProxyPackets(runTicket: String, attachment: Long, interests: Int): Int
+    external fun nativeSubmitHostedProxyPacket(runTicket: String, attachment: Long, packet: ByteArray, length: Int): Int
+    external fun nativeReadHostedProxyPacket(runTicket: String, attachment: Long, output: ByteArray): Int
+
+    external fun nativeRustTierPrivateTrialAbi(): Int
+    external fun nativeRustTierPrivateSnapshot(runTicket: String, attachment: Long, observePeers: Boolean): String?
+    external fun nativeRustTierPrivateCommand(
+        runTicket: String, attachment: Long, selectionGeneration: Long, physicalEpoch: Long, commandJson: String,
+    ): String?
     external fun nativeIsRunning(): Boolean
     external fun nativeGetUploadTraffic(): Long
     external fun nativeGetDownloadTraffic(): Long
@@ -202,5 +225,12 @@ object MeowzAndroidCore {
      * Returns at once. Requests from an older [runTicket] do not reach the current engine.
      */
     external fun nativeResetOutboundForRun(runTicket: String, network: String, localCidrs: String = "[]")
+    /**
+     * Returns true only when Core accepts the outbound reset for this run's
+     * already-published DNS revision. A refused reset must not expose a ready path.
+     */
+    external fun nativeResetOutboundForRunChecked(
+        runTicket: String, revision: Long, network: String, localCidrs: String,
+    ): Boolean
     external fun nativeAdvanceDirectDnsForRun(runTicket: String, revision: Long, available: Boolean): Boolean
 }

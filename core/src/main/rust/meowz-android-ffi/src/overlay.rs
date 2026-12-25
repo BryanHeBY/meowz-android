@@ -94,6 +94,11 @@ impl Replies {
 
 impl Node {
     fn create(run: &Run, root: &str, settings: Value) -> Result<Self> {
+        let plan = crate::tun_address_plan::Plan::read(
+            &settings,
+            run.ipv6,
+            crate::tun_address_plan::supported(),
+        )?;
         let (tx, ingress) = mpsc::channel(64);
         let (reset, changes) = watch::channel(0);
         let mut callbacks = Box::new(ContextData {
@@ -135,6 +140,7 @@ impl Node {
                 ingress,
                 changes,
                 node.context.dns_generation.clone(),
+                plan.dns,
                 reply,
             )));
             Ok(())
@@ -222,6 +228,7 @@ impl Node {
                 "dns_servers",
                 "allow_default",
                 "dns_hijacking",
+                "tun_address_plan",
             ]
             .iter()
             .all(|key| self.settings[key] == settings[key])
@@ -295,12 +302,27 @@ pub extern "system" fn apply(
 ) -> jint {
     let result = (|| -> Result<jint> {
         let root = read(&mut env, &root)?;
-        let settings = release_settings(serde_json::from_str(&read(&mut env, &settings)?)?)?;
+        let mut settings = release_settings(serde_json::from_str(&read(&mut env, &settings)?)?)?;
         let mut slot = RUN.lock();
         let run = slot
             .as_mut()
             .filter(|run| run.ready())
             .context("VPN engine is stopped")?;
+        if let Some(active_plan) = run
+            .overlay
+            .as_ref()
+            .and_then(|node| node.settings.get("tun_address_plan"))
+        {
+            // The VpnService can change addresses only by reattaching the device.
+            // Live provider policy calls normally omit this attachment field.
+            if let Some(proposed) = settings.get("tun_address_plan") {
+                ensure!(
+                    proposed == active_plan,
+                    "TUN plan changed; rebuild attachment"
+                );
+            }
+            settings["tun_address_plan"] = active_plan.clone();
+        }
         match (
             run.overlay.as_mut(),
             settings["enabled"].as_bool() == Some(true),

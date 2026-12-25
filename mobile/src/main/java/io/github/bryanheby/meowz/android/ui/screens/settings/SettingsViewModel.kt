@@ -23,7 +23,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 
 @Immutable
@@ -49,6 +53,7 @@ sealed interface SettingsEvent {
     data class UpToDate(val version: String) : SettingsEvent
     data class UpdateCheckFailed(val reason: String) : SettingsEvent
     data object NotificationPreferenceFailed : SettingsEvent
+    data object BootPreferenceFailed : SettingsEvent
 }
 
 class SettingsViewModel(
@@ -67,6 +72,7 @@ class SettingsViewModel(
 
     private val versionPair = MutableStateFlow("" to "")
     private val checking = MutableStateFlow(false)
+    private val bootPreferenceWrites = Mutex()
     private val notificationDetails = MutableStateFlow(VpnNotificationStore.default.detailsEnabled())
 
     private data class Switches(val exitIp: Boolean, val onBoot: Boolean, val details: Boolean)
@@ -121,7 +127,21 @@ class SettingsViewModel(
 
     fun onThemeModeChange(mode: ThemeMode) = theme.set(mode)
 
-    fun onStartOnBootChange(enabled: Boolean) = startOnBoot.set(enabled)
+    fun onStartOnBootChange(enabled: Boolean) = saveBootPreference(startOnBoot, enabled)
+
+    private fun saveBootPreference(preference: StartOnBootPreference, enabled: Boolean) {
+        viewModelScope.launch {
+            try {
+                bootPreferenceWrites.withLock {
+                    withContext(Dispatchers.IO) { preference.set(enabled) }
+                }
+            } catch (failure: RuntimeException) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                Timber.w(failure, "Cannot save startup setting")
+                _events.tryEmit(SettingsEvent.BootPreferenceFailed)
+            }
+        }
+    }
 
     /** A tap on "Check for updates"; ignored while a check is already running. */
     fun checkForUpdates() {

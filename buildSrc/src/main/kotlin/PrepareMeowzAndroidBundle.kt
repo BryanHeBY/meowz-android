@@ -24,6 +24,7 @@ import org.gradle.process.ExecOperations
 abstract class PrepareMeowzAndroidBundle : DefaultTask() {
     @get:Input abstract val releaseTag: Property<String>
     @get:Input abstract val archiveSha256: Property<String>
+    @get:Input abstract val arm64Preview: Property<Boolean>
 
     @get:InputFile
     @get:Optional
@@ -38,10 +39,17 @@ abstract class PrepareMeowzAndroidBundle : DefaultTask() {
     @TaskAction
     fun prepare() {
         val tag = releaseTag.get()
-        val asset = "meowz-android-ffi-$tag-full.zip"
+        val preview = arm64Preview.get()
+        val suffix = if (preview) "full-arm64.zip" else "full.zip"
+        val asset = "meowz-android-ffi-$tag-$suffix"
+        val local = localArchive.asFile.orNull
+        require(!preview || local != null) { "An exact local Core ARM64 archive is required" }
+        val libraries = if (preview) listOf("arm64-v8a") else listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+        val required = bundleFiles + libraries.map { "jniLibs/$it/libmeowz_ffi.so" } +
+            if (preview) listOf("include/meowz_scoped_dns_ffi.h") else emptyList()
         val work = Files.createTempDirectory(temporaryDir.toPath(), "bundle-").toFile()
         try {
-            val archive = localArchive.asFile.orNull ?: work.resolve(asset).also { download(tag, asset, it) }
+            val archive = local ?: work.resolve(asset).also { download(tag, asset, it) }
             val digest = MessageDigest.getInstance("SHA-256")
             DigestInputStream(archive.inputStream(), digest).use { it.transferTo(OutputStream.nullOutputStream()) }
             val actual = HexFormat.of().formatHex(digest.digest())
@@ -51,7 +59,7 @@ abstract class PrepareMeowzAndroidBundle : DefaultTask() {
 
             val extracted = work.resolve("extracted")
             ZipFile(archive).use { zip ->
-                for (path in bundleFiles) {
+                for (path in required) {
                     val entry = zip.getEntry(path)?.takeUnless { it.isDirectory }
                         ?: throw GradleException("$asset is missing $path")
                     val destination = extracted.resolve(path)
@@ -91,6 +99,6 @@ abstract class PrepareMeowzAndroidBundle : DefaultTask() {
             "licenses/LICENSE-MPL.txt",
             "licenses/LICENSE.http-client.txt",
             "licenses/LICENSE.prometheus.txt",
-        ) + listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86").map { "jniLibs/$it/libmeowz_ffi.so" }
+        )
     }
 }

@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.bryanheby.meowz.android.R
+import io.github.bryanheby.meowz.android.aidl.VpnTunAddresses
 import io.github.bryanheby.meowz.android.preference.ThemeMode
 import io.github.bryanheby.meowz.android.ui.components.GlassCard
 import io.github.bryanheby.meowz.android.ui.components.NavRow
@@ -70,6 +71,7 @@ fun SettingsScreen(
     onVpnNotificationDetailsChange: (Boolean) -> Unit,
     onSystemVpnNotificationSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    tunAddresses: VpnTunAddresses? = null,
 ) {
     val unavailable = stringResource(R.string.settings_version_unavailable)
     var themeDialog by remember { mutableStateOf(false) }
@@ -134,6 +136,8 @@ fun SettingsScreen(
                 onClick = onConfigurationOverride,
                 modifier = Modifier.testTag(CONFIGURATION_OVERRIDE_TAG),
             )
+            HorizontalDivider(color = MaterialTheme.meowzAndroid.border)
+            TunAddressSettings(tunAddresses)
             HorizontalDivider(color = MaterialTheme.meowzAndroid.border)
             // The subtitle names the services: every check sends them the
             // user's address.

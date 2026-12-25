@@ -1,5 +1,6 @@
 package io.github.bryanheby.meowz.android.bg
 
+import io.github.bryanheby.meowz.android.preference.TunAddressPlan
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -21,12 +22,27 @@ class VpnIpPlanTest {
         )
     }
 
-    private fun builderCalls(ipv6: Boolean) = buildList {
+    @Test
+    fun `custom local addresses are installed in the Android interface and DNS stays in the subnet`() {
+        val plan = checkNotNull(TunAddressPlan.parse("192.168.140.0/24", "fd00:1234::/64"))
+        assertEquals(
+            listOf("address 192.168.140.1/24", "dns 192.168.140.2", "route 0.0.0.0/0",
+                "address fd00:1234::1/64", "route ::/0"),
+            builderCalls(true, plan),
+        )
+        assertEquals(
+            listOf("address 192.168.140.1/24", "dns 192.168.140.2", "route 0.0.0.0/0"),
+            builderCalls(false, plan),
+        )
+    }
+
+    private fun builderCalls(ipv6: Boolean, plan: TunAddressPlan = TunAddressPlan.DEFAULT) = buildList {
         configureVpnIp(
             ipv6,
             { address, prefix -> add("address $address/$prefix") },
             { route, prefix -> add("route $route/$prefix") },
             { dns -> add("dns $dns") },
+            plan,
         )
     }
 }
