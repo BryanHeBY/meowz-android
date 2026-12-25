@@ -3,7 +3,7 @@ use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::RwLock as StdRwLock;
 
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{Method, Request, StatusCode};
@@ -329,21 +329,71 @@ rules:
         assert_eq!(st, StatusCode::OK);
         assert!(!rules["rules"].as_array().unwrap().is_empty());
 
-        // Real WebSocket /traffic upgrade over Unix socket
+        // Real WebSocket /traffic upgrade over Unix socket (including Ping/Pong + Close)
         let ws_stream = UnixStream::connect(&sock).await.expect("connect ws unix");
         let ws_req = "ws://meowz.local/traffic".into_client_request().unwrap();
         let (mut ws, _) = tokio_tungstenite::client_async(ws_req, ws_stream)
             .await
             .expect("WS /traffic upgrade over unix socket");
-        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+        ws.send(WsMessage::Ping(b"ksu-hb".as_slice().into()))
             .await
-            .expect("WS /traffic frame timeout")
-            .expect("WS /traffic stream ended")
-            .expect("WS /traffic frame error");
-        let text = frame.into_text().expect("WS frame should be text");
-        let sample: Value = serde_json::from_str(&text).expect("WS frame JSON");
+            .expect("send WS Ping");
+        let pong_deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+        let mut got_pong = false;
+        while !got_pong {
+            let rem = pong_deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(
+                !rem.is_zero(),
+                "timed out waiting for WS Pong over unix socket"
+            );
+            match tokio::time::timeout(rem, ws.next())
+                .await
+                .expect("WS /traffic Pong timeout")
+                .expect("WS /traffic stream ended before Pong")
+                .expect("WS /traffic frame error")
+            {
+                WsMessage::Pong(payload) => {
+                    assert_eq!(payload.as_ref(), b"ksu-hb");
+                    got_pong = true;
+                }
+                WsMessage::Text(_) => {}
+                other => panic!("unexpected WS frame before Pong: {other:?}"),
+            }
+        }
+        let sample_text = loop {
+            match tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+                .await
+                .expect("WS /traffic frame timeout")
+                .expect("WS /traffic stream ended")
+                .expect("WS /traffic frame error")
+            {
+                WsMessage::Text(text) => break text.to_string(),
+                WsMessage::Pong(_) => panic!("unexpected duplicate Pong"),
+                _ => continue,
+            }
+        };
+        let sample: Value = serde_json::from_str(&sample_text).expect("WS frame JSON");
         assert!(sample["up"].is_u64());
         assert!(sample["down"].is_u64());
+        if cycle == 1 {
+            // Verify graceful client Close on first cycle; cycle 2 keeps WS open
+            // across engine stop to verify server shutdown termination.
+            ws.send(WsMessage::Close(None))
+                .await
+                .expect("send WS Close");
+            let close_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+            loop {
+                let rem = close_deadline.saturating_duration_since(tokio::time::Instant::now());
+                assert!(!rem.is_zero(), "WS /traffic did not close cleanly");
+                match tokio::time::timeout(rem, ws.next()).await {
+                    Ok(Some(Ok(WsMessage::Close(_))) | None) => break,
+                    Ok(Some(Ok(_))) => continue,
+                    Ok(Some(Err(err))) => panic!("unexpected WS close error: {err}"),
+                    Err(_) => panic!("WS /traffic did not close cleanly"),
+                }
+            }
+        }
 
         // Stop closes WS and returns /version to 503
         let (st, stopped) = send_unix(&sock, Method::POST, "/ksu/runtime/stop", None).await;
