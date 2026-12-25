@@ -1,0 +1,176 @@
+name: KernelSU Daemon & Module
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+
+concurrency:
+  group: ksu-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ksu-daemon-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout meowz-android
+        uses: actions/checkout@v4
+        with:
+          path: meowz-android
+
+      - name: Checkout MeowZ (dev)
+        uses: actions/checkout@v4
+        with:
+          repository: BryanHeBY/MeowZ
+          ref: dev
+          path: MeowZ
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cargo cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            meowz-android/ksu-daemon/target
+          key: ksu-host-${{ runner.os }}-${{ hashFiles('meowz-android/ksu-daemon/Cargo.lock', 'MeowZ/Cargo.lock') }}
+          restore-keys: ksu-host-${{ runner.os }}-
+
+      - name: Rustfmt check
+        run: cargo fmt --manifest-path meowz-android/ksu-daemon/Cargo.toml --all --check
+
+      - name: Verify tun-rs is excluded
+        run: |
+          if cargo tree --manifest-path meowz-android/ksu-daemon/Cargo.toml -p tun-rs >/dev/null 2>&1; then
+            echo "::error::ksu-daemon must not depend on tun-rs"
+            exit 1
+          fi
+
+      - name: Clippy
+        run: cargo clippy --manifest-path meowz-android/ksu-daemon/Cargo.toml --all-targets -- -D warnings
+
+      - name: Unit & integration tests
+        run: cargo test --manifest-path meowz-android/ksu-daemon/Cargo.toml
+
+      - name: Verify packaging shell scripts
+        run: python3 meowz-android/packaging/android-kernelsu/test_package.py
+
+  ksu-module-package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout meowz-android
+        uses: actions/checkout@v4
+        with:
+          path: meowz-android
+
+      - name: Checkout MeowZ (dev)
+        uses: actions/checkout@v4
+        with:
+          repository: BryanHeBY/MeowZ
+          ref: dev
+          path: MeowZ
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install pinned CMake and Ninja
+        # Runner CMake 3.31 loses NDK configuration when boring-sys reconfigures
+        # BoringSSL between its ssl and crypto builds.
+        run: |
+          set -euo pipefail
+          command -v ninja >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y ninja-build)
+          archive=cmake-4.5.1-linux-x86_64.tar.gz
+          tool_dir=$(mktemp -d "$RUNNER_TEMP/android-cmake.XXXXXX")
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$tool_dir/$archive" "https://github.com/Kitware/CMake/releases/download/v4.5.1/$archive"
+          printf '%s  %s\n' 83b71181fb62b4fe8f26067a9321448572e7a43bd04ff6c7f54a24c33698f16d "$tool_dir/$archive" | sha256sum --check
+          tar -xzf "$tool_dir/$archive" -C "$tool_dir"
+          rm -- "$tool_dir/$archive"
+          echo "$tool_dir/${archive%.tar.gz}/bin" >> "$GITHUB_PATH"
+
+      - name: Install Android SDK components
+        run: |
+          echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "ndk;27.0.12077973"
+          echo "sdk.dir=$ANDROID_HOME" > meowz-android/local.properties
+
+      - name: Cargo cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            meowz-android/ksu-daemon/target
+          key: ksu-arm64-release-${{ runner.os }}-${{ hashFiles('meowz-android/ksu-daemon/Cargo.lock', 'MeowZ/Cargo.lock') }}
+          restore-keys: ksu-arm64-release-${{ runner.os }}-
+
+      - name: Gradle cache
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Build KSU release APK
+        working-directory: meowz-android
+        run: bash tools/gradle-ci.sh :mobile:assembleKsuRelease
+
+      - name: Verify, align, and test-sign KSU APK
+        run: |
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          unsigned="meowz-android/mobile/build/outputs/apk/ksu/release/mobile-ksu-release-unsigned.apk"
+          python3 meowz-android/tools/verify-android-edition.py ksu "$unsigned" --aapt "$bt/aapt" --release
+          "$bt/zipalign" -P 16 -f 4 "$unsigned" "$RUNNER_TEMP/meowz-ksu-aligned.apk"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/ci.keystore" -storepass android -keypass android \
+            -alias ci -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=meowz-android KSU CI test build"
+          "$bt/apksigner" sign --ks "$RUNNER_TEMP/ci.keystore" --ks-pass pass:android --ks-key-alias ci \
+            --v4-signing-enabled false --out "$RUNNER_TEMP/meowz-ksu-test.apk" "$RUNNER_TEMP/meowz-ksu-aligned.apk"
+          "$bt/apksigner" verify "$RUNNER_TEMP/meowz-ksu-test.apk"
+
+      - name: Cross-compile meowz-daemon (aarch64-linux-android)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+        run: bash meowz-android/scripts/build-ksu-daemon.sh
+
+      - name: Package KernelSU module ZIP
+        run: |
+          bash meowz-android/packaging/android-kernelsu/build.sh \
+            --binary meowz-android/ksu-daemon/target/aarch64-linux-android/release/meowz-daemon \
+            --apk "$RUNNER_TEMP/meowz-ksu-test.apk" \
+            --version 0.1.0 \
+            --out meowz-android/ksu-daemon/target/meowz-ksu-module.zip
+
+      - name: Verify KernelSU module ZIP
+        run: |
+          python3 meowz-android/packaging/android-kernelsu/test_package.py \
+            meowz-android/ksu-daemon/target/meowz-ksu-module.zip
+
+      - name: Upload KernelSU module ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: meowz-ksu-module-zip
+          path: meowz-android/ksu-daemon/target/meowz-ksu-module.zip
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

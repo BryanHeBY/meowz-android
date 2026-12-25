@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::net::TcpListener;
 use std::sync::Arc;
+use std::sync::RwLock as StdRwLock;
 
 use futures_util::StreamExt;
 use http_body_util::{BodyExt, Full};
@@ -8,14 +9,21 @@ use hyper::body::Bytes;
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use ksu_daemon::android_net::PackageUidCache;
+use ksu_daemon::cli::{run_cli, CliArgs, CliCommand};
 use ksu_daemon::http_api::build_router;
 use ksu_daemon::peer_auth::{PeerAuthConfig, PeerAuthUnixListener, PeerIdentity};
 use ksu_daemon::runtime::EngineManager;
 use ksu_daemon::storage::{DaemonConfig, Store};
 use parking_lot::RwLock;
 use serde_json::{json, Value};
-use tokio::net::UnixStream;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener as TokioTcpListener, UnixStream};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+/// Process-global engine singletons (`HostResolverLease`, `logbook`,
+/// `traffic_ledger`) forbid concurrent `EngineManager::start()` calls in one
+/// test binary.
+static ENGINE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn current_uid() -> u32 {
     // SAFETY: `getuid()` has no preconditions.
@@ -116,6 +124,7 @@ async fn spawn_test_daemon(
 
 #[tokio::test]
 async fn unix_contract_crud_optimistic_lock_and_engine_lifecycle() {
+    let _engine_guard = ENGINE_TEST_LOCK.lock().await;
     let (_dir, sock, engine, server_task) = spawn_test_daemon(true, false).await;
 
     // 1. Ping & status schema
@@ -385,5 +394,391 @@ async fn read_only_daemon_rejects_app_mutations_with_403_manage_disabled() {
         assert_eq!(body["error"], "manage_disabled");
     }
 
+    server_task.abort();
+}
+
+const MINIMAL_TEST_YAML: &str = r#"
+mode: rule
+log-level: info
+proxies:
+  - name: test-direct
+    type: direct
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies:
+      - test-direct
+      - DIRECT
+rules:
+  - MATCH,PROXY
+"#;
+
+type MockHttpResponse = (String, Vec<(String, String)>, &'static str);
+
+async fn spawn_mock_http_server(
+    payload: Arc<StdRwLock<MockHttpResponse>>,
+) -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = TokioTcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock http server");
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let payload = Arc::clone(&payload);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let (body, headers, status_line) = payload.read().unwrap().clone();
+                let mut resp = format!("HTTP/1.1 {status_line}\r\n");
+                for (k, v) in headers {
+                    resp.push_str(&format!("{k}: {v}\r\n"));
+                }
+                resp.push_str(&format!(
+                    "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ));
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    (port, task)
+}
+
+#[tokio::test]
+async fn live_dns_apply_probes_and_history_clear_work_with_running_engine() {
+    let _engine_guard = ENGINE_TEST_LOCK.lock().await;
+    let (_dir, sock, engine, server_task) = spawn_test_daemon(true, false).await;
+
+    // While stopped, probes fail cleanly with engine-stopped.
+    let (st, stopped_probe) = send_unix(
+        &sock,
+        Method::POST,
+        "/ksu/probes",
+        Some(json!({
+            "id": 1,
+            "proxy": "DIRECT",
+            "kind": "http-get",
+            "arg": "http://127.0.0.1:1/generate_204",
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        stopped_probe.to_string().contains("engine-stopped"),
+        "expected engine-stopped probe error, got {stopped_probe}"
+    );
+
+    // Prepare local profile and system_proxy mode on ephemeral ports.
+    let (_, status) = send_unix(&sock, Method::GET, "/ksu/status", None).await;
+    let rev = status["revision"].as_u64().unwrap();
+    let mixed_port = free_local_port();
+    let tproxy_port = free_local_port();
+    assert_ne!(mixed_port, tproxy_port);
+    let (st, _) = send_unix(
+        &sock,
+        Method::PATCH,
+        "/ksu/settings",
+        Some(json!({
+            "expectedRevision": rev,
+            "mode": "system_proxy",
+            "systemProxyAutoSet": false,
+            "mixedPort": mixed_port,
+            "tproxyPort": tproxy_port,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, added) = send_unix(
+        &sock,
+        Method::POST,
+        "/ksu/profiles/local",
+        Some(json!({
+            "name": "DnsProbeTest",
+            "yamlContent": MINIMAL_TEST_YAML,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let pid = added["id"].as_i64().unwrap();
+
+    let (st, started) = send_unix(
+        &sock,
+        Method::POST,
+        "/ksu/runtime/start",
+        Some(json!({ "profileId": pid })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "start failed: {started}");
+
+    // DNS status while running.
+    let (st, dns_status) = send_unix(&sock, Method::GET, "/ksu/dns/status", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let status_raw = dns_status["statusJson"]
+        .as_str()
+        .expect("statusJson should be present while running");
+    let status_val: Value = serde_json::from_str(status_raw).expect("valid dns status JSON");
+    assert_eq!(status_val["runningProfileId"], pid);
+
+    // Invalid DNS settings rejected cleanly.
+    let (st, bad_dns) = send_unix(
+        &sock,
+        Method::POST,
+        "/ksu/dns/apply",
+        Some(json!({
+            "settingsJson": "{not-json",
+            "selectedProfileId": pid,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(bad_dns["issue"], "INVALID_SETTINGS");
+
+    // Valid custom direct DNS commits live and persists.
+    let custom_dns = r#"{"version":1,"mode":"custom","upstreams":[{"transport":"udp","endpoint":"1.1.1.1:53","egress":"direct"}]}"#;
+    let (st, applied_dns) = send_unix(
+        &sock,
+        Method::POST,
+        "/ksu/dns/apply",
+        Some(json!({
+            "settingsJson": custom_dns,
+            "selectedProfileId": pid,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "apply_dns failed: {applied_dns}");
+    assert!(
+        applied_dns["issue"].is_null(),
+        "expected null issue, got {applied_dns}"
+    );
+
+    let (st, saved_dns) = send_unix(&sock, Method::GET, "/ksu/dns/settings", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(saved_dns["settingsJson"], custom_dns);
+    assert_eq!(saved_dns["invalid"], false);
+
+    let (st, updated_dns_status) = send_unix(&sock, Method::GET, "/ksu/dns/status", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let updated_val: Value =
+        serde_json::from_str(updated_dns_status["statusJson"].as_str().unwrap()).unwrap();
+    let primaries = updated_val["primary"].as_array().unwrap();
+    assert!(
+        primaries
+            .iter()
+            .any(|v| v.as_str().is_some_and(|s| s.contains("1.1.1.1"))),
+        "expected 1.1.1.1 in dns primary list, got {updated_val}"
+    );
+
+    // Unknown probe kind & pre-cancelled probe.
+    let (st, unknown_probe) = send_unix(
+        &sock,
+        Method::POST,
+        "/ksu/probes",
+        Some(json!({
+            "id": 998,
+            "proxy": "DIRECT",
+            "kind": "not-a-kind",
+            "arg": "",
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        unknown_probe.to_string().contains("bad-request"),
+        "expected bad-request, got {unknown_probe}"
+    );
+
+    let (st, cancel_resp) = send_unix(&sock, Method::DELETE, "/ksu/probes/999", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(cancel_resp["ok"], true);
+
+    let (st, cancelled_probe) = send_unix(
+        &sock,
+        Method::POST,
+        "/ksu/probes",
+        Some(json!({
+            "id": 999,
+            "proxy": "DIRECT",
+            "kind": "http-get",
+            "arg": "http://127.0.0.1:1/generate_204",
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        cancelled_probe.to_string().contains("cancelled"),
+        "expected cancelled, got {cancelled_probe}"
+    );
+
+    // Live HTTP 204 probe against a local mock server.
+    let probe_payload = Arc::new(StdRwLock::new((
+        String::new(),
+        Vec::new(),
+        "204 No Content",
+    )));
+    let (probe_port, probe_server) = spawn_mock_http_server(probe_payload).await;
+    let (st, http_probe) = send_unix(
+        &sock,
+        Method::POST,
+        "/ksu/probes",
+        Some(json!({
+            "id": 1001,
+            "proxy": "DIRECT",
+            "kind": "http-get",
+            "arg": format!("http://127.0.0.1:{probe_port}/generate_204"),
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        http_probe["status"], 204,
+        "expected HTTP 204 probe result, got {http_probe}"
+    );
+    probe_server.abort();
+
+    // Traffic ledger clear, daily traffic, and diagnostics clear.
+    let (st, ledger_clr) = send_unix(&sock, Method::DELETE, "/ksu/traffic/ledger", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ledger_clr["ok"], true);
+
+    let (st, daily) = send_unix(&sock, Method::GET, "/ksu/traffic/daily", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(daily["today"]["tx"].is_u64());
+    assert!(daily["thisMonth"]["rx"].is_u64());
+
+    let (st, diag_clr) = send_unix(&sock, Method::DELETE, "/ksu/diagnostics", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(diag_clr["ok"], true);
+
+    engine.stop().await;
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn subscription_fetch_refresh_and_cli_subcommands_work() {
+    let (_dir, sock, _engine, server_task) = spawn_test_daemon(true, false).await;
+
+    let sub_state = Arc::new(StdRwLock::new((
+        MINIMAL_TEST_YAML.to_owned(),
+        vec![(
+            "Subscription-Userinfo".to_owned(),
+            "upload=100; download=200; total=1000; expire=1893456000".to_owned(),
+        )],
+        "200 OK",
+    )));
+    let (sub_port, sub_server) = spawn_mock_http_server(Arc::clone(&sub_state)).await;
+    let sub_url = format!("http://127.0.0.1:{sub_port}/sub.yaml");
+
+    // 1. Add subscription & verify Subscription-Userinfo parsing.
+    let (st, added) = send_unix(
+        &sock,
+        Method::POST,
+        "/ksu/profiles/subscription",
+        Some(json!({
+            "name": "MockSub",
+            "url": sub_url,
+            "autoUpdate": false,
+            "updateIntervalHours": 12,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "add subscription failed: {added}");
+    let pid = added["id"].as_i64().unwrap();
+    assert_eq!(added["userInfo"]["upload"], 100);
+    assert_eq!(added["userInfo"]["download"], 200);
+    assert_eq!(added["userInfo"]["total"], 1000);
+    assert_eq!(added["userInfo"]["expire"], 1_893_456_000);
+    assert_eq!(added["yamlContent"], MINIMAL_TEST_YAML);
+
+    // 2. Refresh updates YAML when upstream payload changes.
+    let updated_yaml = format!("{MINIMAL_TEST_YAML}\n# refreshed\n");
+    {
+        let mut w = sub_state.write().unwrap();
+        w.0 = updated_yaml.clone();
+    }
+    let (st, refreshed) = send_unix(
+        &sock,
+        Method::POST,
+        &format!("/ksu/profiles/{pid}/refresh"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "refresh failed: {refreshed}");
+    assert_eq!(refreshed["result"], "Updated");
+    assert_eq!(refreshed["profile"]["yamlContent"], updated_yaml);
+
+    // 3. Edit locally, then refresh with onlyIfUnedited=true skips overwrite.
+    let edited_yaml = format!("{updated_yaml}\n# local edit\n");
+    let (st, edited) = send_unix(
+        &sock,
+        Method::PUT,
+        &format!("/ksu/profiles/{pid}/yaml"),
+        Some(json!({ "yamlContent": edited_yaml })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!edited["yamlBackup"].as_str().unwrap().is_empty());
+
+    let (st, skipped) = send_unix(
+        &sock,
+        Method::POST,
+        &format!("/ksu/profiles/{pid}/refresh"),
+        Some(json!({ "onlyIfUnedited": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(skipped["result"], "Skipped");
+    assert_eq!(skipped["profile"]["yamlContent"], edited_yaml);
+
+    // 4. CLI subcommands over the live Unix socket.
+    run_cli(CliArgs {
+        socket: sock.clone(),
+        command: CliCommand::Ping,
+    })
+    .await
+    .expect("cli ping");
+    run_cli(CliArgs {
+        socket: sock.clone(),
+        command: CliCommand::Status { json: true },
+    })
+    .await
+    .expect("cli status --json");
+    run_cli(CliArgs {
+        socket: sock.clone(),
+        command: CliCommand::Status { json: false },
+    })
+    .await
+    .expect("cli status");
+    run_cli(CliArgs {
+        socket: sock.clone(),
+        command: CliCommand::Profiles,
+    })
+    .await
+    .expect("cli profiles");
+    run_cli(CliArgs {
+        socket: sock.clone(),
+        command: CliCommand::Mode {
+            mode: "system_proxy".into(),
+        },
+    })
+    .await
+    .expect("cli mode system_proxy");
+    let (_, after_mode) = send_unix(&sock, Method::GET, "/ksu/status", None).await;
+    assert_eq!(after_mode["settings"]["mode"], "system_proxy");
+
+    let err = run_cli(CliArgs {
+        socket: sock.clone(),
+        command: CliCommand::Mode {
+            mode: "invalid_mode".into(),
+        },
+    })
+    .await;
+    assert!(err.is_err(), "expected invalid_mode error");
+
+    sub_server.abort();
     server_task.abort();
 }
