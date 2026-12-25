@@ -1,14 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="tab_zerotier">ZeroTier</string>
-    <string name="zt_apps_title">ZeroTier per-app routing</string>
+    <string name="tab_zerotier">RustTier</string>
+    <string name="zt_apps_title">RustTier per-app routing</string>
     <string name="zt_apps_mode_all">All apps eligible</string>
     <string name="zt_apps_mode_allow">Only selected apps are eligible (allowlist)</string>
-    <string name="zt_apps_mode_exclude">Selected apps bypass ZeroTier (blocklist)</string>
-    <string name="zt_apps_scope">This affects only traffic eligible for ZeroTier routes, not meowz rules.</string>
-    <string name="zt_apps_none_allowed">No apps selected: none can use ZeroTier.</string>
+    <string name="zt_apps_mode_exclude">Selected apps bypass RustTier (blocklist)</string>
+    <string name="zt_apps_scope">This affects only traffic eligible for RustTier routes, not meowz rules.</string>
+    <string name="zt_apps_none_allowed">No apps selected: none can use RustTier.</string>
     <string name="home_proxy_forwarding">meowz forwarding</string>
-    <string name="home_proxy_forwarding_scope">For this VPN session only. Turning it off blocks non-ZeroTier traffic captured by the VPN; it does not go direct.</string>
-    <string name="home_proxy_forwarding_requires_zt">To pause meowz without stopping the VPN, connect ZeroTier first.</string>
+    <string name="home_proxy_forwarding_scope">For this VPN session only. Turning it off blocks non-RustTier traffic captured by the VPN; it does not go direct.</string>
+    <string name="home_proxy_forwarding_requires_zt">To pause meowz without stopping the VPN, connect RustTier first.</string>
     <string name="home_proxy_forwarding_failed">Could not change meowz forwarding.</string>
+    <string name="zt_networks">Networks</string>
+    <string name="zt_peers">Peers</string>
+    <string name="zt_diagnostics">Diagnostics</string>
+    <string name="zt_copy_diagnostics">Copy diagnostics</string>
+    <string name="zt_moon_orbits">Moon orbits</string>
+    <string name="zt_node_id">Node ID</string>
+    <string name="zt_network_id">Network ID</string>
+    <string name="zt_vpn_addresses">VPN address</string>
+    <string name="zt_network_label">Local label</string>
+    <string name="zt_edit_label">Edit label</string>
+    <string name="zt_add_network">Add network</string>
+    <string name="zt_mtu">MTU</string>
 </resources>

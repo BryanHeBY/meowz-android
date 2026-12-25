@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hosted private trial catalog. English fallback applies to other locales. -->
+<resources>
+    <string name="boot_rusttier_setup">打开 MeowZ，先手动连接一次 RustTier 网络。</string>
+    <plurals name="perapp_rule_attention">
+        <item quantity="other">%1$s 有 %2$d 个应用选择需检查。清单已保留。</item>
+    </plurals>
+    <string name="perapp_rule_uninstalled">此应用在当前用户下已卸载</string>
+    <string name="perapp_rule_missing_or_hidden">此应用不可用，或对 MeowZ 不可见</string>
+    <string name="perapp_rule_shared_conflict">共享同一 Android 身份的应用规则冲突</string>
+    <string name="perapp_rule_unverified">无法核验 Android 应用身份</string>
+    <string name="perapp_rule_view_issue">查看 %1$s 的选择问题</string>
+    <string name="tab_rusttier">RustTier</string>
+    <string name="rt_hosted_connect_failed">无法应用 RustTier 路由，请查看网络详情或重试。</string>
+    <string name="perapp_currently_applied">已在当前连接生效</string>
+    <string name="tile_stop_shared_vpn">断开 MeowZ 和 RustTier</string>
+</resources>

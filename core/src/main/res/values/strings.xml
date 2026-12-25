@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">meowz-android</string>
+    <string name="app_name">MeowZ</string>
     <string name="notification_channel_vpn">VPN status</string>
     <string name="notification_connecting">Connecting…</string>
     <string name="notification_stop">Stop</string>
@@ -12,4 +12,20 @@
     <string name="notification_proxy_totals">meowz total ↑ %1$s  ↓ %2$s</string>
     <string name="notification_connected_duration">Connected %1$s</string>
     <string name="notification_stop_unconfirmed">VPN stop not yet confirmed. Retrying…</string>
+    <string name="tun_start_permission">Android VPN permission was not granted. Start again to authorize.</string>
+    <string name="tun_start_overlap">The saved TUN range overlaps an active local network. Pick another range or restore the default, then reconnect.</string>
+    <string name="tun_start_android">Android could not install the TUN interface. Review the saved range or restore defaults, then reconnect.</string>
+    <string name="tun_start_native">The MeowZ core did not attach to the Android TUN. Review the saved range or restore defaults, then reconnect.</string>
+    <string name="tun_start_rusttier">RustTier or its MeowZ packet attachment failed after Android created the interface. Check the authorization and saved TUN range.</string>
+    <string name="tun_start_physical">RustTier has no eligible physical network for this authorization. Check the current network before reconnecting.</string>
+    <string name="vpn_start_select_profile">Select a subscription before starting the VPN.</string>
+    <string name="vpn_start_pipeline_failed">VPN setup failed. Check the selected subscription and VPN settings, then try again.</string>
+    <string name="vpn_start_core_failed">The MeowZ core could not start with this configuration. Review the selected subscription and try again.</string>
+    <string name="vpn_proxy_reader_stopped">Proxy packet processing stopped. Turn on the proxy to reconnect.</string>
+    <string name="vpn_permission_revoked">Android revoked VPN access. Reconnect and grant VPN access to continue.</string>
+    <string name="vpn_rusttier_app_rules_need_direct">Independent app rules cannot be installed together with the current MeowZ app filter.</string>
+    <string name="vpn_rusttier_app_rules_empty">No apps are eligible for this RustTier connection. Review RustTier per-app rules before reconnecting. If RustTier follows MeowZ, check the marked entries in the MeowZ tab.</string>
+    <string name="vpn_app_capture_unavailable">The app rule contains an unavailable app or a shared app identity. Review the selected apps before reconnecting.</string>
+    <string name="vpn_rusttier_app_rules_invalid">RustTier app rules could not be read. Review and save them again.</string>
+    <string name="vpn_proxy_app_rules_empty">No selected app is currently eligible for MeowZ. Review the marked entries in MeowZ app rules, then reconnect.</string>
 </resources>

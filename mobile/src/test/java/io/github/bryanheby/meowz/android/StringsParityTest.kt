@@ -39,7 +39,12 @@ class StringsParityTest {
                 translated = parse(File(dir, "strings.xml")),
             )
         }
-    }
+    } + Catalog(
+        label = "private RustTier trial/values-zh-rCN",
+        qualifier = "zh-rCN",
+        english = parse(File("src/main/res/values/private_trial_strings.xml")),
+        translated = parse(File("src/main/res/values-zh-rCN/private_trial_strings.xml")),
+    )
 
     /** Every parsed file: each res dir's `values/` plus every translation. */
     private val allResources: List<Pair<String, Resources>> =

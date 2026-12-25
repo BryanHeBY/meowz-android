@@ -1,14 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="tab_zerotier">ZeroTier</string>
-    <string name="zt_apps_title">ZeroTier 分应用代理</string>
-    <string name="zt_apps_mode_all">所有应用均可走 ZeroTier</string>
-    <string name="zt_apps_mode_allow">仅所选应用可走 ZeroTier（白名单）</string>
-    <string name="zt_apps_mode_exclude">所选应用不走 ZeroTier（黑名单）</string>
-    <string name="zt_apps_scope">只限制哪些应用可使用 ZeroTier 路由，不改变 meowz 的规则。</string>
-    <string name="zt_apps_none_allowed">未选择应用：所有应用都不走 ZeroTier。</string>
+    <string name="tab_zerotier">RustTier</string>
+    <string name="zt_apps_title">RustTier 分应用代理</string>
+    <string name="zt_apps_mode_all">所有应用均可走 RustTier</string>
+    <string name="zt_apps_mode_allow">仅所选应用可走 RustTier（白名单）</string>
+    <string name="zt_apps_mode_exclude">所选应用不走 RustTier（黑名单）</string>
+    <string name="zt_apps_scope">只限制哪些应用可使用 RustTier 路由，不改变 meowz 的规则。</string>
+    <string name="zt_apps_none_allowed">未选择应用：所有应用都不走 RustTier。</string>
     <string name="home_proxy_forwarding">meowz 流量转发</string>
-    <string name="home_proxy_forwarding_scope">仅本次 VPN 会话生效。关闭后，VPN 接管的非 ZeroTier 流量会被阻断，不会改为直连。</string>
-    <string name="home_proxy_forwarding_requires_zt">如需在不停止 VPN 的情况下暂停 meowz，请先连接 ZeroTier。</string>
+    <string name="home_proxy_forwarding_scope">仅本次 VPN 会话生效。关闭后，VPN 接管的非 RustTier 流量会被阻断，不会改为直连。</string>
+    <string name="home_proxy_forwarding_requires_zt">如需在不停止 VPN 的情况下暂停 meowz，请先连接 RustTier。</string>
     <string name="home_proxy_forwarding_failed">无法更改 meowz 转发状态。</string>
+    <string name="zt_networks">网络</string>
+    <string name="zt_peers">节点</string>
+    <string name="zt_diagnostics">诊断</string>
+    <string name="zt_copy_diagnostics">复制诊断信息</string>
+    <string name="zt_moon_orbits">Moon 入轨</string>
+    <string name="zt_node_id">节点 ID</string>
+    <string name="zt_network_id">网络 ID</string>
+    <string name="zt_vpn_addresses">VPN 地址</string>
+    <string name="zt_network_label">本地名称</string>
+    <string name="zt_edit_label">编辑名称</string>
+    <string name="zt_add_network">添加网络</string>
+    <string name="zt_mtu">MTU</string>
 </resources>

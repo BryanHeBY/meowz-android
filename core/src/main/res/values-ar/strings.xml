@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">meowz-android</string>
+    <string name="app_name">MeowZ</string>
     <string name="notification_channel_vpn">حالة VPN</string>
     <string name="notification_connecting">جارٍ الاتصال…</string>
     <string name="notification_stop">إيقاف</string>
@@ -12,4 +12,20 @@
     <string name="notification_compact_traffic">\u2068%1$s\u2069 · الإجمالي \u2068%2$s\u2069</string>
     <string name="notification_proxy_totals">إجمالي meowz ↑ \u2068%1$s\u2069  ↓ \u2068%2$s\u2069</string>
     <string name="notification_connected_duration">متصل منذ \u2068%1$s\u2069</string>
+    <string name="tun_start_permission">لم يمنح Android إذن VPN.</string>
+    <string name="tun_start_overlap">يتداخل نطاق TUN مع شبكة محلية.</string>
+    <string name="tun_start_android">تعذر على Android إنشاء واجهة VPN.</string>
+    <string name="tun_start_native">تعذر بدء معالجة حزم VPN.</string>
+    <string name="tun_start_rusttier">تعذر بدء RustTier على واجهة VPN.</string>
+    <string name="tun_start_physical">لم تتوفر شبكة فعلية لبدء الاتصال.</string>
+    <string name="vpn_start_select_profile">اختر اشتراكًا أو إعدادًا محليًا أولًا.</string>
+    <string name="vpn_start_pipeline_failed">تعذر بدء توجيه حركة VPN.</string>
+    <string name="vpn_start_core_failed">لم يبدأ محرك الوكيل.</string>
+    <string name="vpn_proxy_reader_stopped">توقفت معالجة حزم الوكيل.</string>
+    <string name="vpn_permission_revoked">أُلغي إذن VPN.</string>
+    <string name="vpn_rusttier_app_rules_need_direct">تتطلب قواعد تطبيقات RustTier مسارًا مباشرًا متاحًا.</string>
+    <string name="vpn_rusttier_app_rules_empty">لا تسمح قواعد RustTier الحالية بأي تطبيق. راجع الاختيار ثم أعد الاتصال.</string>
+    <string name="vpn_app_capture_unavailable">تعذر تطبيق اختيار التطبيقات الحالي.</string>
+    <string name="vpn_rusttier_app_rules_invalid">تعذر قراءة قواعد تطبيقات RustTier.</string>
+    <string name="vpn_proxy_app_rules_empty">لا تسمح قواعد الوكيل الحالية بأي تطبيق. راجع الاختيار ثم أعد الاتصال.</string>
 </resources>

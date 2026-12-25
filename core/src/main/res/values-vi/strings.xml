@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">meowz-android</string>
+    <string name="app_name">MeowZ</string>
     <string name="notification_channel_vpn">Trạng thái VPN</string>
     <string name="notification_connecting">Đang kết nối…</string>
     <string name="notification_stop">Dừng</string>
@@ -12,4 +12,20 @@
     <string name="notification_compact_traffic">%1$s · Tổng %2$s</string>
     <string name="notification_proxy_totals">Tổng meowz ↑ %1$s  ↓ %2$s</string>
     <string name="notification_connected_duration">Thời gian kết nối: %1$s</string>
+    <string name="tun_start_permission">Android chưa cấp quyền VPN.</string>
+    <string name="tun_start_overlap">Dải TUN trùng với mạng cục bộ.</string>
+    <string name="tun_start_android">Android không thể tạo giao diện VPN.</string>
+    <string name="tun_start_native">Không thể bắt đầu xử lý gói VPN.</string>
+    <string name="tun_start_rusttier">Không thể khởi động RustTier trên giao diện VPN.</string>
+    <string name="tun_start_physical">Không có mạng vật lý để bắt đầu kết nối.</string>
+    <string name="vpn_start_select_profile">Hãy chọn một đăng ký hoặc cấu hình cục bộ trước.</string>
+    <string name="vpn_start_pipeline_failed">Không thể bắt đầu định tuyến VPN.</string>
+    <string name="vpn_start_core_failed">Không thể khởi động lõi proxy.</string>
+    <string name="vpn_proxy_reader_stopped">Đã ngừng xử lý gói proxy.</string>
+    <string name="vpn_permission_revoked">Quyền VPN đã bị thu hồi.</string>
+    <string name="vpn_rusttier_app_rules_need_direct">Quy tắc ứng dụng RustTier cần một đường truyền trực tiếp khả dụng.</string>
+    <string name="vpn_rusttier_app_rules_empty">Quy tắc RustTier hiện không cho phép ứng dụng nào. Hãy kiểm tra lựa chọn rồi kết nối lại.</string>
+    <string name="vpn_app_capture_unavailable">Không thể áp dụng lựa chọn ứng dụng hiện tại.</string>
+    <string name="vpn_rusttier_app_rules_invalid">Không thể đọc quy tắc ứng dụng RustTier.</string>
+    <string name="vpn_proxy_app_rules_empty">Quy tắc proxy hiện không cho phép ứng dụng nào. Hãy kiểm tra lựa chọn rồi kết nối lại.</string>
 </resources>

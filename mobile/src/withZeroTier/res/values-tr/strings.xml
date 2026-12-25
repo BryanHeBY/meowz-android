@@ -1,14 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="tab_zerotier">ZeroTier</string>
-    <string name="zt_apps_title">ZeroTier uygulama yönlendirmesi</string>
+    <string name="tab_zerotier">RustTier</string>
+    <string name="zt_apps_title">RustTier uygulama yönlendirmesi</string>
     <string name="zt_apps_mode_all">Tüm uygulamalar kullanabilir</string>
     <string name="zt_apps_mode_allow">Yalnızca seçili uygulamalar kullanabilir (izin listesi)</string>
-    <string name="zt_apps_mode_exclude">Seçili uygulamalar ZeroTier kullanmaz (engelleme listesi)</string>
-    <string name="zt_apps_scope">Yalnızca ZeroTier rotalarını etkiler; meowz kurallarını değiştirmez.</string>
-    <string name="zt_apps_none_allowed">Uygulama seçilmedi: hiçbir uygulama ZeroTier kullanamaz.</string>
+    <string name="zt_apps_mode_exclude">Seçili uygulamalar RustTier kullanmaz (engelleme listesi)</string>
+    <string name="zt_apps_scope">Yalnızca RustTier rotalarını etkiler; meowz kurallarını değiştirmez.</string>
+    <string name="zt_apps_none_allowed">Uygulama seçilmedi: hiçbir uygulama RustTier kullanamaz.</string>
     <string name="home_proxy_forwarding">meowz trafik iletimi</string>
-    <string name="home_proxy_forwarding_scope">Yalnızca bu VPN oturumu için. Kapatıldığında VPN kapsamındaki ZeroTier dışı trafik engellenir; doğrudan gönderilmez.</string>
-    <string name="home_proxy_forwarding_requires_zt">VPN durmadan meowz’u duraklatmak için önce ZeroTier’i bağlayın.</string>
+    <string name="home_proxy_forwarding_scope">Yalnızca bu VPN oturumu için. Kapatıldığında VPN kapsamındaki RustTier dışı trafik engellenir; doğrudan gönderilmez.</string>
+    <string name="home_proxy_forwarding_requires_zt">VPN durmadan meowz’u duraklatmak için önce RustTier’i bağlayın.</string>
     <string name="home_proxy_forwarding_failed">meowz iletimi değiştirilemedi.</string>
+    <string name="zt_networks">Ağlar</string>
+    <string name="zt_peers">Eşler</string>
+    <string name="zt_diagnostics">Tanılama</string>
+    <string name="zt_copy_diagnostics">Tanılamayı kopyala</string>
+    <string name="zt_moon_orbits">Moon yörüngeleri</string>
+    <string name="zt_node_id">Düğüm kimliği</string>
+    <string name="zt_network_id">Ağ kimliği</string>
+    <string name="zt_vpn_addresses">VPN adresi</string>
+    <string name="zt_network_label">Yerel ad</string>
+    <string name="zt_edit_label">Adı düzenle</string>
+    <string name="zt_add_network">Ağ ekle</string>
+    <string name="zt_mtu">MTU</string>
 </resources>

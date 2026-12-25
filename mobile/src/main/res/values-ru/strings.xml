@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">meowz-android</string>
-    <string name="app_name_lite">meowz-android Lite</string>
+    <string name="app_name">MeowZ</string>
+    <string name="app_name_lite">MeowZ Lite</string>
 
     <!-- Tabs -->
     <string name="tab_home">Главная</string>
@@ -36,7 +36,7 @@
     <string name="home_top_traffic">Топ трафика</string>
     <string name="home_vpn_toggle">Включить или выключить VPN</string>
     <!-- Quick Settings tile: it mirrors the switch above and reuses the home_* status strings. -->
-    <string name="tile_label">meowz-android VPN</string>
+    <string name="tile_label">MeowZ VPN</string>
     <string name="home_route_mode">Режим маршрутизации</string>
     <string name="route_mode_rule">Правила</string>
     <string name="route_mode_global">Глобальный</string>
@@ -46,7 +46,7 @@
     <string name="home_exit_ip_failed">Не удалось определить</string>
     <string name="home_exit_ip_retry">Нажмите, чтобы повторить</string>
     <string name="home_exit_ip_refresh">Обновить внешний IP</string>
-    <string name="home_exit_ip_bypassed">Из-за настройки «Прокси для приложений» meowz-android работает в обход VPN, поэтому здесь показан ваш прямой IP</string>
+    <string name="home_exit_ip_bypassed">Из-за настройки «Прокси для приложений» MeowZ работает в обход VPN, поэтому здесь показан ваш прямой IP</string>
 
     <!-- Proxy groups -->
     <string name="proxy_groups_title">Группы прокси</string>
@@ -241,6 +241,24 @@
     <string name="settings_engine">Ядро</string>
     <string name="settings_engine_offline">Доступно после подключения VPN</string>
     <string name="settings_network">Сеть</string>
+    <string name="settings_tun_subnet">Локальная подсеть TUN</string>
+    <string name="settings_tun_active_summary">Активный адрес: %1$s</string>
+    <string name="settings_tun_next_summary">При следующем подключении: %1$s</string>
+    <string name="settings_tun_loading">Чтение параметров TUN…</string>
+    <string name="settings_tun_unsupported">Это ядро поддерживает только стандартные подсети TUN.</string>
+    <string name="settings_tun_disconnected">Сейчас нет активного локального адреса TUN.</string>
+    <string name="settings_tun_active_ipv4">Адрес IPv4</string>
+    <string name="settings_tun_active_ipv6">Адрес IPv6</string>
+    <string name="settings_tun_active_row">%1$s: %2$s</string>
+    <string name="settings_tun_copy">Копировать %1$s</string>
+    <string name="settings_tun_details">Эти подсети относятся к устройству и не зависят от оверлейных сетей. Изменения вступят в силу при следующем подключении. IPv6 управляется настройкой профиля.</string>
+    <string name="settings_tun_ipv4">Частная подсеть IPv4 в формате CIDR</string>
+    <string name="settings_tun_ipv6">Локальная подсеть IPv6 (ULA) в формате CIDR</string>
+    <string name="settings_tun_ipv4_invalid">Введите адрес сети для частной подсети IPv4, например 172.19.0.0/30. Подсети /31 и /32 слишком малы.</string>
+    <string name="settings_tun_ipv6_invalid">Введите адрес сети ULA с префиксом от /7 до /126, например fdfe:dcba:9876::/126.</string>
+    <string name="settings_tun_overlap">Эта подсеть пересекается с активной сетью %1$s. Выберите другой диапазон.</string>
+    <string name="settings_tun_write_failed">Не удалось сохранить локальные подсети TUN.</string>
+    <string name="settings_tun_reset">По умолчанию</string>
     <string name="settings_builtin_dns">Встроенный DNS</string>
     <string name="settings_builtin_dns_desc">Не использовать DNS-серверы профиля, а обращаться к 119.29.29.29 и 223.5.5.5 по TCP</string>
     <string name="settings_builtin_dns_failed">Не удалось переключить DNS: %1$s</string>
@@ -259,13 +277,13 @@
     <string name="override_quic_no_override">Без переопределения</string>
     <string name="override_quic_block">Блокировать UDP приложений на порт 443</string>
     <string name="override_quic_allow">Не блокировать UDP приложений на порт 443</string>
-    <string name="override_quic_limit">Блокируются только перенаправляемые meowz пакеты UDP приложений с портом назначения 443. Другие порты и трафик ZeroTier не затрагиваются.</string>
+    <string name="override_quic_limit">Блокируются только перенаправляемые meowz пакеты UDP приложений с портом назначения 443. Другие порты и трафик RustTier не затрагиваются.</string>
     <string name="override_dns_hijack">Перехватывать все запросы DNS</string>
     <string name="override_dns_hijack_default">По умолчанию (включено)</string>
     <string name="override_dns_hijack_on">Вкл.</string>
     <string name="override_dns_hijack_off">Выкл.</string>
     <string name="override_dns_hijack_help">О перехвате DNS</string>
-    <string name="override_dns_hijack_detail">Применяется при следующем подключении VPN. meowz перехватывает обычные запросы DNS, проходящие через VPN (порт 53, UDP и TCP), но не расшифровывает зашифрованный DNS. При отключении meowz продолжает обрабатывать запросы к DNS-серверу VPN. Внешние DNS-серверы и маршруты ZeroTier не меняются.</string>
+    <string name="override_dns_hijack_detail">Применяется при следующем подключении VPN. meowz перехватывает обычные запросы DNS, проходящие через VPN (порт 53, UDP и TCP), но не расшифровывает зашифрованный DNS. При отключении meowz продолжает обрабатывать запросы к DNS-серверу VPN. Внешние DNS-серверы и маршруты RustTier не меняются.</string>
     <string name="override_preview">Настройки следующего подключения</string>
     <string name="override_ipv6_on">IPv6 через VPN и AAAA включены</string>
     <string name="override_ipv6_off">IPv6 для приложений VPN заблокирован, AAAA отключены</string>
@@ -345,7 +363,7 @@
     <string name="settings_show_exit_ip">Показывать внешний IP</string>
     <string name="settings_show_exit_ip_desc">Определяет ваш внешний IP на вкладке «Главная» через ip.sb, ipwho.is или ipinfo.io</string>
     <string name="settings_start_on_boot">Запуск при включении</string>
-    <string name="settings_start_on_boot_desc">Подключает VPN при включении телефона. На некоторых телефонах нужно также разрешить автозапуск meowz-android в настройках системы.</string>
+    <string name="settings_start_on_boot_desc">Подключает VPN при включении телефона. На некоторых телефонах нужно также разрешить автозапуск MeowZ в настройках системы.</string>
     <string name="boot_connect_title">Не удалось подключиться при запуске</string>
     <string name="boot_connect_text">Нажмите, чтобы подключиться</string>
     <string name="settings_privacy_policy">Политика конфиденциальности</string>
@@ -354,10 +372,10 @@
     <string name="settings_version_unavailable">Недоступно</string>
     <string name="settings_check_updates">Проверить обновления</string>
     <string name="settings_updates_github">Ищет последний выпуск на GitHub</string>
-    <string name="settings_updates_play">Открывает meowz-android в Google Play</string>
+    <string name="settings_updates_play">Открывает MeowZ в Google Play</string>
     <string name="settings_update_latest">У вас последняя версия (%1$s)</string>
     <string name="settings_update_failed">Не удалось проверить обновления: %1$s</string>
-    <string name="settings_update_available">Доступна новая версия meowz-android: %1$s</string>
+    <string name="settings_update_available">Доступна новая версия MeowZ: %1$s</string>
     <string name="settings_update_download">Скачать</string>
     <string name="settings_update_view">Открыть выпуск</string>
     <string name="settings_update_later">Позже</string>
@@ -491,7 +509,6 @@
     <string name="perapp_save_failed">Не удалось сохранить выбор приложений</string>
     <string name="perapp_imported">Импортировано приложений: %1$d, пропущено не установленных: %2$d</string>
     <string name="perapp_import_invalid">Буфер обмена пуст или не содержит список приложений</string>
-    <string name="perapp_import_no_matches">Ни одно из %1$d приложений недоступно. Выбор сохранён.</string>
     <string name="perapp_status">%1$s — %2$s</string>
     <string name="perapp_disabled_hint">Не действует, пока не выбрано ни одного приложения</string>
     <string name="perapp_restart_required">переподключите VPN</string>
@@ -533,6 +550,9 @@
     <string name="fault_diagnostics_exit">Процесс завершён</string>
     <string name="fault_diagnostics_binder">Связь со службой VPN потеряна</string>
     <string name="fault_diagnostics_tun">Пересылка TUN неожиданно остановилась</string>
+    <string name="fault_diagnostics_proxy_queue_retired">Очередь пакетов прокси остановлена</string>
+    <string name="fault_diagnostics_proxy_queue_recovery">Восстановление очереди пакетов прокси</string>
+    <string name="fault_diagnostics_tun_transition">Ошибка переключения TUN</string>
     <string name="fault_diagnostics_network">Базовая сеть изменилась</string>
     <string name="fault_diagnostics_groups">Не удалось обновить группы прокси</string>
     <string name="connections_close_failed">Не удалось закрыть соединения.</string>
@@ -585,7 +605,7 @@
     <string name="advanced_dns_fallback_cidrs">Сети адресов (CIDR, одна на строку)</string>
     <string name="advanced_dns_fallback_invalid">Введите от 1 до 8 допустимых числовых адресов и допустимые фильтры доменов или CIDR.</string>
     <string name="advanced_dns_ipv6">Ответы DNS для IPv6 (AAAA)</string>
-    <string name="advanced_dns_ipv6_detail">Настройка влияет только на ответы DNS, а не на маршрутизацию IPv6 или ZeroTier. Во встроенном режиме DNS наследование сохраняет поведение этого режима по умолчанию.</string>
+    <string name="advanced_dns_ipv6_detail">Настройка влияет только на ответы DNS, а не на маршрутизацию IPv6 или RustTier. Во встроенном режиме DNS наследование сохраняет поведение этого режима по умолчанию.</string>
     <string name="advanced_nameserver_policy">Политика DNS-серверов</string>
     <string name="advanced_nameserver_policy_detail">Действует для запросов к вышестоящим серверам. Локальные ответы Fake-IP эти правила не используют.</string>
     <string name="advanced_nameserver_policy_rows">Правила по порядку</string>
@@ -617,7 +637,39 @@
     <string name="proxy_adaptive_unavailable">Недоступно</string>
     <string name="proxy_adaptive_site">Сайт тестирования</string>
     <string name="proxy_adaptive_waiting">Ожидание</string>
-    <string name="proxy_adaptive_busy">Тест занят или прерван</string>
+    <string name="proxy_adaptive_busy">Уже выполняется другой тест скорости</string>
     <string name="proxy_adaptive_cancelled">Отменено</string>
     <string name="proxy_adaptive_skipped">Пропущено</string>
+    <string name="rt_trial_enroll_title">Разрешить доступ RustTier</string>
+    <string name="rt_trial_enroll_intro">RustTier будет использовать только выбранную частную сеть и диапазоны адресов.</string>
+    <string name="rt_trial_enroll_network">Идентификатор сети RustTier</string>
+    <string name="rt_trial_enroll_cidrs">Частные диапазоны IPv4 в формате CIDR</string>
+    <string name="rt_trial_enroll_review_scope">Профиль: %1$s\nСеть: %2$s\nЧастные диапазоны: %3$s</string>
+    <string name="rt_trial_enroll_review">Проверить</string>
+    <string name="rt_trial_enroll_confirm">Разрешить доступ к сети</string>
+    <string name="rt_trial_enroll_stale">Выбранный профиль или сеть изменились. Проверьте их ещё раз.</string>
+    <string name="rt_trial_enroll_failed">Не удалось разрешить доступ RustTier. Проверьте профиль, идентификатор сети и частные диапазоны.</string>
+    <string name="rt_trial_enroll_saved">Разрешение RustTier сохранено. Подключитесь с главного экрана.</string>
+    <string name="proxy_group_retest_failed">Повторная проверка группы не завершилась. Результаты узлов показаны ниже.</string>
+    <string name="proxy_adaptive_conflict">Контроллер сообщил о конфликте</string>
+    <string name="proxy_adaptive_setup_timeout">Истекло время подключения или настройки TLS</string>
+    <string name="proxy_adaptive_transfer_timeout">Истекло время передачи</string>
+    <string name="proxy_adaptive_receipt_timeout">Истекло время ожидания подтверждения сайта</string>
+    <string name="proxy_adaptive_upload_timeout">Истекло время отправки или ожидания подтверждения сайта</string>
+    <string name="proxy_adaptive_controller_timeout">Истекло время ожидания ответа контроллера</string>
+    <string name="proxy_adaptive_site_rejected">Тестовый сайт отклонил запрос</string>
+    <string name="proxy_adaptive_partial">Частичная загрузка</string>
+    <string name="settings_boot_notification_channel">Уведомления о подключении при запуске</string>
+    <string name="settings_boot_save_failed">Не удалось сохранить настройку запуска.</string>
+    <string name="perapp_import_no_matches">Ни одно из %1$d приложений недоступно. Выбор сохранён.</string>
+    <string name="proxy_adaptive_over_budget">Тест не запущен. Выберите не более четырёх направлений для группы.</string>
+    <string name="proxy_adaptive_unconfirmed">Этот движок не смог подтвердить измерение.</string>
+    <string name="proxy_adaptive_empty_body">Пустой ответ · %1$d Б · HTTP %2$d</string>
+    <string name="proxy_adaptive_short_body">Неполная загрузка · %1$d Б · HTTP %2$d</string>
+    <string name="proxy_adaptive_confirmed_bytes">Подтверждено %1$d Б · HTTP %2$d</string>
+    <string name="home_vpn_permission_declined">Разрешение на VPN не получено. Нажмите переключатель, чтобы повторить.</string>
+    <string name="settings_tun_active_and_saved">Активно: %1$s. Сохранено для повторного подключения: %2$s</string>
+    <string name="settings_tun_saved_ranges">Сохранённые диапазоны: %1$s · %2$s</string>
+    <string name="settings_tun_save_for_reconnect">Сохранить для следующего подключения</string>
+    <string name="home_vpn_stop_refused">Android не принял запрос на остановку VPN. Повторите попытку или отключитесь в настройках VPN.</string>
 </resources>

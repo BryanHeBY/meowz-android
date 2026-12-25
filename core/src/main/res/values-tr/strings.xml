@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">meowz-android</string>
+    <string name="app_name">MeowZ</string>
     <string name="notification_channel_vpn">VPN durumu</string>
     <string name="notification_connecting">Bağlanıyor…</string>
     <string name="notification_stop">Durdur</string>
@@ -12,4 +12,20 @@
     <string name="notification_compact_traffic">%1$s · Toplam %2$s</string>
     <string name="notification_proxy_totals">meowz toplamı ↑ %1$s  ↓ %2$s</string>
     <string name="notification_connected_duration">Bağlantı süresi: %1$s</string>
+    <string name="tun_start_permission">Android VPN izni vermedi.</string>
+    <string name="tun_start_overlap">TUN aralığı yerel ağla çakışıyor.</string>
+    <string name="tun_start_android">Android VPN arayüzünü oluşturamadı.</string>
+    <string name="tun_start_native">VPN paket işleme başlatılamadı.</string>
+    <string name="tun_start_rusttier">RustTier VPN arayüzünde başlatılamadı.</string>
+    <string name="tun_start_physical">Bağlantıyı başlatmak için fiziksel ağ yok.</string>
+    <string name="vpn_start_select_profile">Önce bir abonelik veya yerel profil seçin.</string>
+    <string name="vpn_start_pipeline_failed">VPN trafiği yönlendirilemedi.</string>
+    <string name="vpn_start_core_failed">Proxy çekirdeği başlatılamadı.</string>
+    <string name="vpn_proxy_reader_stopped">Proxy paket işleme durdu.</string>
+    <string name="vpn_permission_revoked">VPN izni geri alındı.</string>
+    <string name="vpn_rusttier_app_rules_need_direct">RustTier uygulama kuralları için kullanılabilir doğrudan bir yol gerekiyor.</string>
+    <string name="vpn_rusttier_app_rules_empty">RustTier kuralları hiçbir uygulamaya izin vermiyor. Seçimi kontrol edip tekrar bağlanın.</string>
+    <string name="vpn_app_capture_unavailable">Mevcut uygulama seçimi uygulanamadı.</string>
+    <string name="vpn_rusttier_app_rules_invalid">RustTier uygulama kuralları okunamadı.</string>
+    <string name="vpn_proxy_app_rules_empty">Proxy kuralları hiçbir uygulamaya izin vermiyor. Seçimi kontrol edip tekrar bağlanın.</string>
 </resources>

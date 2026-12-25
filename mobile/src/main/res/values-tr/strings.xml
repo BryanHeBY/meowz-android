@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="app_name">meowz-android</string>
-    <string name="app_name_lite">meowz-android Lite</string>
+    <string name="app_name">MeowZ</string>
+    <string name="app_name_lite">MeowZ Lite</string>
 
     <!-- Tabs -->
     <string name="tab_home">Ana sayfa</string>
@@ -36,7 +36,7 @@
     <string name="home_top_traffic">En Çok Trafik</string>
     <string name="home_vpn_toggle">VPN bağlantısını aç veya kapat</string>
     <!-- Quick Settings tile: it mirrors the switch above and reuses the home_* status strings. -->
-    <string name="tile_label">meowz-android VPN</string>
+    <string name="tile_label">MeowZ VPN</string>
     <string name="home_route_mode">Yönlendirme modu</string>
     <string name="route_mode_rule">Kural</string>
     <string name="route_mode_global">Global</string>
@@ -46,7 +46,7 @@
     <string name="home_exit_ip_failed">Sorgulanamadı</string>
     <string name="home_exit_ip_retry">Tekrar denemek için dokunun</string>
     <string name="home_exit_ip_refresh">Çıkış IP\'sini yenile</string>
-    <string name="home_exit_ip_bypassed">Uygulama bazlı proxy ayarı meowz-android uygulamasını VPN dışında bırakıyor; bu nedenle burada doğrudan IP adresiniz görünüyor</string>
+    <string name="home_exit_ip_bypassed">Uygulama bazlı proxy ayarı MeowZ uygulamasını VPN dışında bırakıyor; bu nedenle burada doğrudan IP adresiniz görünüyor</string>
 
     <!-- Proxy groups -->
     <string name="proxy_groups_title">Proxy grupları</string>
@@ -225,6 +225,24 @@
     <string name="settings_engine">Çekirdek</string>
     <string name="settings_engine_offline">VPN bağlıyken kullanılabilir</string>
     <string name="settings_network">Ağ</string>
+    <string name="settings_tun_subnet">Yerel TUN alt ağı</string>
+    <string name="settings_tun_active_summary">Etkin adres: %1$s</string>
+    <string name="settings_tun_next_summary">Sonraki bağlantı: %1$s</string>
+    <string name="settings_tun_loading">TUN ayarları okunuyor…</string>
+    <string name="settings_tun_unsupported">Bu motor yalnızca varsayılan TUN alt ağlarını destekler.</string>
+    <string name="settings_tun_disconnected">Etkin bir yerel TUN adresi yok.</string>
+    <string name="settings_tun_active_ipv4">IPv4 adresi</string>
+    <string name="settings_tun_active_ipv6">IPv6 adresi</string>
+    <string name="settings_tun_active_row">%1$s: %2$s</string>
+    <string name="settings_tun_copy">%1$s kopyala</string>
+    <string name="settings_tun_details">Bu alt ağlar yereldir ve sanal ağlardan bağımsızdır. Değişiklikler bir sonraki bağlantıda uygulanır. IPv6, profil ayarına bağlıdır.</string>
+    <string name="settings_tun_ipv4">CIDR biçiminde özel IPv4 alt ağı</string>
+    <string name="settings_tun_ipv6">CIDR biçiminde benzersiz yerel IPv6 alt ağı</string>
+    <string name="settings_tun_ipv4_invalid">172.19.0.0/30 gibi ağ sınırında başlayan özel bir IPv4 alt ağı girin. /31 veya /32 çok küçüktür.</string>
+    <string name="settings_tun_ipv6_invalid">fdfe:dcba:9876::/126 gibi ağ sınırında başlayan ve /7 ile /126 arasında öneki olan bir IPv6 ULA alt ağı girin.</string>
+    <string name="settings_tun_overlap">Bu alt ağ, etkin %1$s ağıyla çakışıyor. Başka bir aralık seçin.</string>
+    <string name="settings_tun_write_failed">Yerel TUN alt ağları kaydedilemedi.</string>
+    <string name="settings_tun_reset">Varsayılanları kullan</string>
     <string name="settings_builtin_dns">Yerleşik DNS</string>
     <string name="settings_builtin_dns_desc">Profilin DNS sunucuları yerine TCP üzerinden 119.29.29.29 ve 223.5.5.5 kullanılır</string>
     <string name="settings_builtin_dns_failed">DNS değiştirilemedi: %1$s</string>
@@ -243,13 +261,13 @@
     <string name="override_quic_no_override">Geçersiz kılma yok</string>
     <string name="override_quic_block">443 numaralı porta giden uygulama UDP trafiğini engelle</string>
     <string name="override_quic_allow">443 numaralı porta giden uygulama UDP trafiğini engelleme</string>
-    <string name="override_quic_limit">Yalnızca meowz’un ilettiği, hedef portu 443 olan uygulama UDP paketlerini düşürür. Diğer portlar ve ZeroTier trafiği bu ayarın dışındadır.</string>
+    <string name="override_quic_limit">Yalnızca meowz’un ilettiği, hedef portu 443 olan uygulama UDP paketlerini düşürür. Diğer portlar ve RustTier trafiği bu ayarın dışındadır.</string>
     <string name="override_dns_hijack">Tüm DNS isteklerini yakala</string>
     <string name="override_dns_hijack_default">Uygulama varsayılanı (açık)</string>
     <string name="override_dns_hijack_on">Açık</string>
     <string name="override_dns_hijack_off">Kapalı</string>
     <string name="override_dns_hijack_help">DNS yakalama hakkında</string>
-    <string name="override_dns_hijack_detail">Sonraki VPN bağlantısında uygulanır. meowz, VPN üzerinden geçen normal DNS isteklerini (UDP ve TCP bağlantı noktası 53) yakalar ancak şifreli DNS trafiğinin şifresini çözmez. Kapalıyken de VPN DNS sunucusuna giden istekler meowz tarafından işlenir. Üst DNS sunucuları ve ZeroTier rotaları değişmez.</string>
+    <string name="override_dns_hijack_detail">Sonraki VPN bağlantısında uygulanır. meowz, VPN üzerinden geçen normal DNS isteklerini (UDP ve TCP bağlantı noktası 53) yakalar ancak şifreli DNS trafiğinin şifresini çözmez. Kapalıyken de VPN DNS sunucusuna giden istekler meowz tarafından işlenir. Üst DNS sunucuları ve RustTier rotaları değişmez.</string>
     <string name="override_preview">Sonraki bağlantının önizlemesi</string>
     <string name="override_ipv6_on">IPv6 VPN üzerinden, AAAA etkin</string>
     <string name="override_ipv6_off">VPN uygulamaları için IPv6 engelli, AAAA devre dışı</string>
@@ -329,7 +347,7 @@
     <string name="settings_show_exit_ip">Çıkış IP\'sini göster</string>
     <string name="settings_show_exit_ip_desc">Ana sayfada genel IP adresinizi ip.sb, ipwho.is veya ipinfo.io üzerinden sorgular</string>
     <string name="settings_start_on_boot">Açılışta başlat</string>
-    <string name="settings_start_on_boot_desc">Telefon açıldığında VPN\'e bağlanır. Bazı telefonlarda ayrıca sistem ayarlarından meowz-android\'un otomatik başlatılmasına izin vermek gerekir.</string>
+    <string name="settings_start_on_boot_desc">Telefon açıldığında VPN\'e bağlanır. Bazı telefonlarda ayrıca sistem ayarlarından MeowZ\'un otomatik başlatılmasına izin vermek gerekir.</string>
     <string name="boot_connect_title">Açılışta bağlanılamadı</string>
     <string name="boot_connect_text">Bağlanmak için dokunun</string>
     <string name="settings_privacy_policy">Gizlilik Politikası</string>
@@ -338,10 +356,10 @@
     <string name="settings_version_unavailable">Mevcut değil</string>
     <string name="settings_check_updates">Güncellemeleri kontrol et</string>
     <string name="settings_updates_github">En son sürümü GitHub\'dan sorgular</string>
-    <string name="settings_updates_play">meowz-android uygulamasını Google Play\'de açar</string>
+    <string name="settings_updates_play">MeowZ uygulamasını Google Play\'de açar</string>
     <string name="settings_update_latest">En son sürümü kullanıyorsunuz (%1$s)</string>
     <string name="settings_update_failed">Güncellemeler kontrol edilemedi: %1$s</string>
-    <string name="settings_update_available">meowz-android %1$s sürümü yayınlandı</string>
+    <string name="settings_update_available">MeowZ %1$s sürümü yayınlandı</string>
     <string name="settings_update_download">İndir</string>
     <string name="settings_update_view">Sürümü görüntüle</string>
     <string name="settings_update_later">Daha sonra</string>
@@ -473,7 +491,6 @@
     <string name="perapp_save_failed">Uygulama seçimi kaydedilemedi</string>
     <string name="perapp_imported">%1$d uygulama içe aktarıldı, %2$d tanesi yüklü olmadığı için atlandı</string>
     <string name="perapp_import_invalid">Pano boş veya bir uygulama listesi değil</string>
-    <string name="perapp_import_no_matches">%1$d uygulamanın hiçbiri kullanılabilir değil. Seçiminiz korundu.</string>
     <string name="perapp_status">%1$s, %2$s</string>
     <string name="perapp_disabled_hint">Uygulama seçilmediği sürece devre dışı</string>
     <string name="perapp_restart_required">VPN\'i yeniden bağlayın</string>
@@ -513,6 +530,9 @@
     <string name="fault_diagnostics_exit">İşlem sonlandı</string>
     <string name="fault_diagnostics_binder">VPN hizmeti bağlantısı kesildi</string>
     <string name="fault_diagnostics_tun">TUN iletimi beklenmedik şekilde durdu</string>
+    <string name="fault_diagnostics_proxy_queue_retired">Proxy paket kuyruğu durdu</string>
+    <string name="fault_diagnostics_proxy_queue_recovery">Proxy paket kuyruğu kurtarma</string>
+    <string name="fault_diagnostics_tun_transition">TUN geçişi başarısız</string>
     <string name="fault_diagnostics_network">Alt ağ değişti</string>
     <string name="fault_diagnostics_groups">Proxy grupları yenilenemedi</string>
     <string name="connections_close_failed">Bağlantılar kapatılamadı.</string>
@@ -565,7 +585,7 @@
     <string name="advanced_dns_fallback_cidrs">Adres ağları (CIDR, her satıra bir tane)</string>
     <string name="advanced_dns_fallback_invalid">1–8 geçerli sayısal sunucu ve geçerli alan adı veya CIDR filtreleri girin.</string>
     <string name="advanced_dns_ipv6">IPv6 DNS yanıtları (AAAA)</string>
-    <string name="advanced_dns_ipv6_detail">Yalnızca DNS yanıtlarını kontrol eder; IPv6 yönlendirmesini veya ZeroTier’i etkilemez. Yerleşik DNS modunda devralma, bu modun varsayılan davranışını kullanır.</string>
+    <string name="advanced_dns_ipv6_detail">Yalnızca DNS yanıtlarını kontrol eder; IPv6 yönlendirmesini veya RustTier’i etkilemez. Yerleşik DNS modunda devralma, bu modun varsayılan davranışını kullanır.</string>
     <string name="advanced_nameserver_policy">DNS sunucusu ilkesi</string>
     <string name="advanced_nameserver_policy_detail">Üst sunucuya ulaşan sorguları yönlendirir. Yerel Fake-IP yanıtları bu kuralları kullanmaz.</string>
     <string name="advanced_nameserver_policy_rows">Sıralı kurallar</string>
@@ -597,7 +617,39 @@
     <string name="proxy_adaptive_unavailable">Kullanılamıyor</string>
     <string name="proxy_adaptive_site">Test sitesi</string>
     <string name="proxy_adaptive_waiting">Bekliyor</string>
-    <string name="proxy_adaptive_busy">Test meşgul veya kesildi</string>
+    <string name="proxy_adaptive_busy">Başka bir hız testi çalışıyor</string>
     <string name="proxy_adaptive_cancelled">İptal edildi</string>
     <string name="proxy_adaptive_skipped">Atlandı</string>
+    <string name="rt_trial_enroll_title">RustTier için yetki ver</string>
+    <string name="rt_trial_enroll_intro">RustTier yalnızca seçtiğiniz özel ağı ve adres aralıklarını kullanır.</string>
+    <string name="rt_trial_enroll_network">RustTier ağ kimliği</string>
+    <string name="rt_trial_enroll_cidrs">CIDR biçiminde özel IPv4 aralıkları</string>
+    <string name="rt_trial_enroll_review_scope">Profil: %1$s\nAğ: %2$s\nÖzel aralıklar: %3$s</string>
+    <string name="rt_trial_enroll_review">Gözden geçir</string>
+    <string name="rt_trial_enroll_confirm">Bu ağa yetki ver</string>
+    <string name="rt_trial_enroll_stale">Seçili profil veya ağ değişti. Yeniden gözden geçirin.</string>
+    <string name="rt_trial_enroll_failed">RustTier yetkilendirilemedi. Profili, ağ kimliğini ve özel aralıkları kontrol edin.</string>
+    <string name="rt_trial_enroll_saved">RustTier yetkisi kaydedildi. Hazır olduğunuzda ana ekrandan bağlanın.</string>
+    <string name="proxy_group_retest_failed">Grup yeniden testi tamamlanmadı. Düğüm sonuçları aşağıda gösteriliyor.</string>
+    <string name="proxy_adaptive_conflict">Denetleyici bir çakışma bildirdi</string>
+    <string name="proxy_adaptive_setup_timeout">Bağlantı veya TLS kurulumu zaman aşımına uğradı</string>
+    <string name="proxy_adaptive_transfer_timeout">Aktarım zaman aşımına uğradı</string>
+    <string name="proxy_adaptive_receipt_timeout">Site onayı zaman aşımına uğradı</string>
+    <string name="proxy_adaptive_upload_timeout">Yükleme veya site onayı zaman aşımına uğradı</string>
+    <string name="proxy_adaptive_controller_timeout">Denetleyici yanıtı zaman aşımına uğradı</string>
+    <string name="proxy_adaptive_site_rejected">Test sitesi isteği reddetti</string>
+    <string name="proxy_adaptive_partial">Kısmi indirme</string>
+    <string name="settings_boot_notification_channel">Başlangıç bağlantısı bildirimleri</string>
+    <string name="settings_boot_save_failed">Başlangıç ayarı kaydedilemedi.</string>
+    <string name="perapp_import_no_matches">%1$d uygulamanın hiçbiri kullanılabilir değil. Seçiminiz korundu.</string>
+    <string name="proxy_adaptive_over_budget">Test çalıştırılmadı. Grup testi başına en fazla dört yön seçin.</string>
+    <string name="proxy_adaptive_unconfirmed">Ölçüm bu çekirdekle doğrulanamadı.</string>
+    <string name="proxy_adaptive_empty_body">Boş yanıt · %1$d B · HTTP %2$d</string>
+    <string name="proxy_adaptive_short_body">Eksik indirme · %1$d B · HTTP %2$d</string>
+    <string name="proxy_adaptive_confirmed_bytes">Doğrulanan %1$d B · HTTP %2$d</string>
+    <string name="home_vpn_permission_declined">VPN izni verilmedi. Yeniden denemek için anahtara dokunun.</string>
+    <string name="settings_tun_active_and_saved">Etkin: %1$s. Yeniden bağlanmak için kaydedilen: %2$s</string>
+    <string name="settings_tun_saved_ranges">Kaydedilen aralıklar: %1$s · %2$s</string>
+    <string name="settings_tun_save_for_reconnect">Sonraki bağlantı için kaydet</string>
+    <string name="home_vpn_stop_refused">Android VPN durdurma isteğini kabul etmedi. Tekrar deneyin veya VPN ayarlarından bağlantıyı kesin.</string>
 </resources>

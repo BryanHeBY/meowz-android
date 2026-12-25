@@ -5,8 +5,8 @@
   so literal digits are written as Myanmar digits too (၃၀).
 -->
 <resources>
-    <string name="app_name">meowz-android</string>
-    <string name="app_name_lite">meowz-android Lite</string>
+    <string name="app_name">MeowZ</string>
+    <string name="app_name_lite">MeowZ Lite</string>
 
     <!-- Tabs -->
     <string name="tab_home">ပင်မ</string>
@@ -41,7 +41,7 @@
     <string name="home_top_traffic">ဒေတာ အများဆုံး</string>
     <string name="home_vpn_toggle">VPN ဖွင့်/ပိတ်ရန်</string>
     <!-- Quick Settings tile: it mirrors the switch above and reuses the home_* status strings. -->
-    <string name="tile_label">meowz-android VPN</string>
+    <string name="tile_label">MeowZ VPN</string>
     <string name="home_route_mode">လမ်းကြောင်းမုဒ်</string>
     <string name="route_mode_rule">စည်းမျဉ်း</string>
     <string name="route_mode_global">Global</string>
@@ -51,7 +51,7 @@
     <string name="home_exit_ip_failed">စစ်ဆေး၍ မရပါ</string>
     <string name="home_exit_ip_retry">ထပ်စမ်းရန် တို့ပါ</string>
     <string name="home_exit_ip_refresh">ထွက်ပေါက် IP ပြန်လည်ဆန်းသစ်ရန်</string>
-    <string name="home_exit_ip_bypassed">အက်ပ်အလိုက် ပရောက်စီကြောင့် meowz-android သည် VPN ပြင်ပတွင် ရှိနေသဖြင့် ဤသည်မှာ သင်၏ တိုက်ရိုက် IP ဖြစ်သည်</string>
+    <string name="home_exit_ip_bypassed">အက်ပ်အလိုက် ပရောက်စီကြောင့် MeowZ သည် VPN ပြင်ပတွင် ရှိနေသဖြင့် ဤသည်မှာ သင်၏ တိုက်ရိုက် IP ဖြစ်သည်</string>
 
     <!-- Proxy groups -->
     <string name="proxy_groups_title">ပရောက်စီအုပ်စုများ</string>
@@ -222,6 +222,24 @@
     <string name="settings_engine">အင်ဂျင်</string>
     <string name="settings_engine_offline">အသုံးပြုရန် VPN ချိတ်ဆက်ပါ</string>
     <string name="settings_network">ကွန်ရက်</string>
+    <string name="settings_tun_subnet">စက်တွင်း TUN ကွန်ရက်ခွဲ</string>
+    <string name="settings_tun_active_summary">လက်ရှိလိပ်စာ: %1$s</string>
+    <string name="settings_tun_next_summary">နောက်တစ်ကြိမ် ချိတ်ဆက်မှု: %1$s</string>
+    <string name="settings_tun_loading">TUN ဆက်တင်များကို ဖတ်နေသည်…</string>
+    <string name="settings_tun_unsupported">ဤအင်ဂျင်သည် မူလ TUN ကွန်ရက်ခွဲများကိုသာ ပံ့ပိုးသည်။</string>
+    <string name="settings_tun_disconnected">စက်တွင်း TUN လိပ်စာ လက်ရှိ အသုံးမပြုထားပါ။</string>
+    <string name="settings_tun_active_ipv4">IPv4 လိပ်စာ</string>
+    <string name="settings_tun_active_ipv6">IPv6 လိပ်စာ</string>
+    <string name="settings_tun_active_row">%1$s: %2$s</string>
+    <string name="settings_tun_copy">%1$s ကို ကူးယူမည်</string>
+    <string name="settings_tun_details">ဤကွန်ရက်ခွဲများသည် စက်တွင်းအတွက်သာ ဖြစ်ပြီး အခြား ထပ်ဆင့်ကွန်ရက်နှင့် မသက်ဆိုင်ပါ။ နောက်တစ်ကြိမ် ချိတ်ဆက်သည့်အခါ အပြောင်းအလဲများ သက်ရောက်မည်။ IPv6 သည် ပရိုဖိုင်ဆက်တင်အတိုင်း ဖြစ်သည်။</string>
+    <string name="settings_tun_ipv4">CIDR ပုံစံဖြင့် ကိုယ်ပိုင် IPv4 ကွန်ရက်ခွဲ</string>
+    <string name="settings_tun_ipv6">CIDR ပုံစံဖြင့် စက်တွင်းသီးသန့် IPv6 ကွန်ရက်ခွဲ</string>
+    <string name="settings_tun_ipv4_invalid">172.19.0.0/30 ကဲ့သို့ ကွန်ရက်၏ အစလိပ်စာဖြင့် ကိုယ်ပိုင် IPv4 ကွန်ရက်ခွဲကို ထည့်ပါ။ /31 သို့မဟုတ် /32 သည် အလွန်သေးငယ်သည်။</string>
+    <string name="settings_tun_ipv6_invalid">fdfe:dcba:9876::/126 ကဲ့သို့ ကွန်ရက်၏ အစလိပ်စာဖြင့် /7 မှ /126 အတွင်း IPv6 ULA ကွန်ရက်ခွဲကို ထည့်ပါ။</string>
+    <string name="settings_tun_overlap">ဤကွန်ရက်ခွဲသည် လက်ရှိကွန်ရက် %1$s နှင့် ထပ်နေသည်။ အခြား အပိုင်းအခြားကို ရွေးပါ။</string>
+    <string name="settings_tun_write_failed">စက်တွင်း TUN ကွန်ရက်ခွဲများကို မသိမ်းဆည်းနိုင်ပါ။</string>
+    <string name="settings_tun_reset">မူလတန်ဖိုးများ သုံးမည်</string>
     <string name="settings_builtin_dns">ပါဝင်ပြီးသား DNS</string>
     <string name="settings_builtin_dns_desc">ပရိုဖိုင်၏ DNS ဆာဗာများအစား TCP ဖြင့် 119.</string>
     <string name="settings_builtin_dns_failed">DNS ပြောင်း၍ မရပါ: %1$s</string>
@@ -240,13 +258,13 @@
     <string name="override_quic_no_override">အစားမထိုးပါ</string>
     <string name="override_quic_block">ပေါက် 443 သို့ သွားသော အက်ပ် UDP ကို ပိတ်ရန်</string>
     <string name="override_quic_allow">ပေါက် 443 သို့ သွားသော အက်ပ် UDP ကို မပိတ်ရန်</string>
-    <string name="override_quic_limit">meowz က ဆင့်ပို့သော ပစ်မှတ်ပေါက် 443 သို့ သွားသည့် အက်ပ် UDP ကိုသာ ပယ်ချပါသည်။ အခြားပေါက်များနှင့် ZeroTier အသွားအလာအပေါ် သက်ရောက်မှုမရှိပါ။</string>
+    <string name="override_quic_limit">meowz က ဆင့်ပို့သော ပစ်မှတ်ပေါက် 443 သို့ သွားသည့် အက်ပ် UDP ကိုသာ ပယ်ချပါသည်။ အခြားပေါက်များနှင့် RustTier အသွားအလာအပေါ် သက်ရောက်မှုမရှိပါ။</string>
     <string name="override_dns_hijack">DNS တောင်းဆိုချက်အားလုံးကို ကြားဖြတ်ရန်</string>
     <string name="override_dns_hijack_default">အက်ပ်၏ မူလသတ်မှတ်ချက် (ဖွင့်ထားသည်)</string>
     <string name="override_dns_hijack_on">ဖွင့်</string>
     <string name="override_dns_hijack_off">ပိတ်</string>
     <string name="override_dns_hijack_help">DNS ကြားဖြတ်မှုအကြောင်း</string>
-    <string name="override_dns_hijack_detail">နောက်တစ်ကြိမ် VPN ချိတ်ဆက်ချိန်တွင် သက်ရောက်မည်။ VPN မှတစ်ဆင့် ဖြတ်သန်းသော ပုံမှန် DNS တောင်းဆိုချက်များ (UDP နှင့် TCP ပေါက် 53) ကို meowz က ကြားဖြတ်ပြီး ကုဒ်ဝှက်ထားသော DNS ကို မဖြည်ပါ။ ပိတ်ထားလျှင်လည်း VPN DNS ဆာဗာသို့ တောင်းဆိုချက်များကို meowz ဆက်လက်ကိုင်တွယ်မည်။ အထက်ဆင့် DNS ဆာဗာများနှင့် ZeroTier လမ်းကြောင်းများ မပြောင်းလဲပါ။</string>
+    <string name="override_dns_hijack_detail">နောက်တစ်ကြိမ် VPN ချိတ်ဆက်ချိန်တွင် သက်ရောက်မည်။ VPN မှတစ်ဆင့် ဖြတ်သန်းသော ပုံမှန် DNS တောင်းဆိုချက်များ (UDP နှင့် TCP ပေါက် 53) ကို meowz က ကြားဖြတ်ပြီး ကုဒ်ဝှက်ထားသော DNS ကို မဖြည်ပါ။ ပိတ်ထားလျှင်လည်း VPN DNS ဆာဗာသို့ တောင်းဆိုချက်များကို meowz ဆက်လက်ကိုင်တွယ်မည်။ အထက်ဆင့် DNS ဆာဗာများနှင့် RustTier လမ်းကြောင်းများ မပြောင်းလဲပါ။</string>
     <string name="override_preview">နောက်ချိတ်ဆက်မှု အကြိုကြည့်ရန်</string>
     <string name="override_ipv6_on">VPN မှတစ်ဆင့် IPv6 သုံးပြီး AAAA ကို ဖွင့်ထားသည်</string>
     <string name="override_ipv6_off">VPN အက်ပ်များအတွက် IPv6 နှင့် AAAA ကို ပိတ်ထားသည်</string>
@@ -326,7 +344,7 @@
     <string name="settings_show_exit_ip">ထွက်ပေါက် IP ပြရန်</string>
     <string name="settings_show_exit_ip_desc">သင့် Public IP ကို ip.sb၊ ipwho.is သို့မဟုတ် ipinfo.io မှတစ်ဆင့် ရှာဖွေပြီး ပင်မတွင် ပြသည်</string>
     <string name="settings_start_on_boot">စက်ဖွင့်ချိန်တွင် စတင်ရန်</string>
-    <string name="settings_start_on_boot_desc">ဖုန်းဖွင့်သည့်အခါ VPN ကို ချိတ်ဆက်သည်။ အချို့ဖုန်းများတွင် စနစ်ဆက်တင်၌ meowz-android ကို အလိုအလျောက် စတင်ခွင့်ပြုရန်လည်း လိုအပ်သည်။</string>
+    <string name="settings_start_on_boot_desc">ဖုန်းဖွင့်သည့်အခါ VPN ကို ချိတ်ဆက်သည်။ အချို့ဖုန်းများတွင် စနစ်ဆက်တင်၌ MeowZ ကို အလိုအလျောက် စတင်ခွင့်ပြုရန်လည်း လိုအပ်သည်။</string>
     <string name="boot_connect_title">စက်ဖွင့်ချိန်တွင် ချိတ်ဆက်၍ မရပါ</string>
     <string name="boot_connect_text">ချိတ်ဆက်ရန် တို့ပါ</string>
     <string name="settings_privacy_policy">ကိုယ်ရေးအချက်အလက် မူဝါဒ</string>
@@ -335,10 +353,10 @@
     <string name="settings_version_unavailable">မရနိုင်ပါ</string>
     <string name="settings_check_updates">အပ်ဒိတ် စစ်ဆေးရန်</string>
     <string name="settings_updates_github">GitHub တွင် နောက်ဆုံးထုတ် ဗားရှင်းကို စစ်ဆေးသည်</string>
-    <string name="settings_updates_play">Google Play တွင် meowz-android ကို ဖွင့်သည်</string>
+    <string name="settings_updates_play">Google Play တွင် MeowZ ကို ဖွင့်သည်</string>
     <string name="settings_update_latest">နောက်ဆုံး ဗားရှင်း (%1$s) ကို သုံးနေပါပြီ</string>
     <string name="settings_update_failed">အပ်ဒိတ် စစ်ဆေး၍ မရပါ: %1$s</string>
-    <string name="settings_update_available">meowz-android %1$s ရနိုင်ပါပြီ</string>
+    <string name="settings_update_available">MeowZ %1$s ရနိုင်ပါပြီ</string>
     <string name="settings_update_download">ဒေါင်းလုဒ်လုပ်ရန်</string>
     <string name="settings_update_view">ထုတ်ဝေမှု ကြည့်ရန်</string>
     <string name="settings_update_later">နောက်မှ</string>
@@ -469,7 +487,6 @@
     <string name="perapp_save_failed">အက်ပ်ရွေးချယ်မှု သိမ်းဆည်း၍မရပါ</string>
     <string name="perapp_imported">အက်ပ် %1$d ခု တင်သွင်းပြီး၊ မတည်ရှိသော %2$d ခုကို ကျော်သွားသည်</string>
     <string name="perapp_import_invalid">ကလစ်ဘုတ်တွင် ဘာမှမရှိပါ သို့မဟုတ် အက်ပ်စာရင်း မဟုတ်ပါ</string>
-    <string name="perapp_import_no_matches">အက်ပ် %1$d ခုလုံး မရနိုင်ပါ။ မူလရွေးချယ်မှုကို ဆက်ထားပါသည်။</string>
     <string name="perapp_status">%1$s၊ %2$s</string>
     <string name="perapp_disabled_hint">အက်ပ် မရွေးထားသရွေ့ အလုပ်မလုပ်ပါ</string>
     <string name="perapp_restart_required">VPN ပြန်ချိတ်ဆက်ပါ</string>
@@ -508,6 +525,9 @@
     <string name="fault_diagnostics_exit">လုပ်ငန်းစဉ် ပိတ်သွားသည်</string>
     <string name="fault_diagnostics_binder">VPN ဝန်ဆောင်မှု ချိတ်ဆက်မှုပြတ်သွားသည်</string>
     <string name="fault_diagnostics_tun">TUN ပို့ဆောင်မှု မမျှော်လင့်ဘဲ ရပ်သွားသည်</string>
+    <string name="fault_diagnostics_proxy_queue_retired">ပရောက်စီ ပက်ကတ်တန်းစီမှု ရပ်သွားသည်</string>
+    <string name="fault_diagnostics_proxy_queue_recovery">ပရောက်စီ ပက်ကတ်တန်းစီမှု ပြန်လည်ရယူခြင်း</string>
+    <string name="fault_diagnostics_tun_transition">TUN ပြောင်းလဲမှု မအောင်မြင်ပါ</string>
     <string name="fault_diagnostics_network">အခြေခံကွန်ရက် ပြောင်းလဲသွားသည်</string>
     <string name="fault_diagnostics_groups">ပရောက်စီအုပ်စုများကို အသစ်ပြန်ယူမရပါ</string>
     <string name="connections_close_failed">ချိတ်ဆက်မှုများကို ပိတ်၍မရပါ။</string>
@@ -560,7 +580,7 @@
     <string name="advanced_dns_fallback_cidrs">ကွန်ရက်လိပ်စာများ (CIDR၊ တစ်ကြောင်းလျှင်တစ်ခု)</string>
     <string name="advanced_dns_fallback_invalid">မှန်ကန်သော ကိန်းဂဏန်းဆာဗာ ၁ မှ ၈ ခုနှင့် မှန်ကန်သော ဒိုမိန်း သို့မဟုတ် CIDR စစ်ထုတ်မှုများ ထည့်ပါ။</string>
     <string name="advanced_dns_ipv6">IPv6 DNS အဖြေများ (AAAA)</string>
-    <string name="advanced_dns_ipv6_detail">DNS အဖြေများကိုသာ ထိန်းချုပ်ပြီး IPv6 လမ်းကြောင်းသတ်မှတ်မှု သို့မဟုတ် ZeroTier ကို မပြောင်းလဲပါ။ ထည့်သွင်းပါရှိသော DNS တွင် အမွေဆက်ခံပါက မူလသတ်မှတ်ချက်ကို သုံးပါမည်။</string>
+    <string name="advanced_dns_ipv6_detail">DNS အဖြေများကိုသာ ထိန်းချုပ်ပြီး IPv6 လမ်းကြောင်းသတ်မှတ်မှု သို့မဟုတ် RustTier ကို မပြောင်းလဲပါ။ ထည့်သွင်းပါရှိသော DNS တွင် အမွေဆက်ခံပါက မူလသတ်မှတ်ချက်ကို သုံးပါမည်။</string>
     <string name="advanced_nameserver_policy">DNS အထက်ဆင့် ဆာဗာမူဝါဒ</string>
     <string name="advanced_nameserver_policy_detail">အထက်ဆင့်ဆာဗာသို့ ရောက်သည့် မေးမြန်းမှုများအတွက် ဖြစ်သည်။ စက်တွင်း Fake-IP အဖြေများတွင် ဤစည်းမျဉ်းများကို မသုံးပါ။</string>
     <string name="advanced_nameserver_policy_rows">အစဉ်လိုက် စည်းမျဉ်းများ</string>
@@ -592,7 +612,39 @@
     <string name="proxy_adaptive_unavailable">မရနိုင်ပါ</string>
     <string name="proxy_adaptive_site">စမ်းသပ်ဆိုက်</string>
     <string name="proxy_adaptive_waiting">စောင့်ဆိုင်းနေသည်</string>
-    <string name="proxy_adaptive_busy">စမ်းသပ်မှု လုပ်ဆောင်နေသည် သို့မဟုတ် ရပ်တန့်သွားသည်</string>
+    <string name="proxy_adaptive_busy">အခြားအမြန်နှုန်း စမ်းသပ်မှု လုပ်ဆောင်နေသည်</string>
     <string name="proxy_adaptive_cancelled">ပယ်ဖျက်ပြီး</string>
     <string name="proxy_adaptive_skipped">ကျော်သွားသည်</string>
+    <string name="rt_trial_enroll_title">RustTier ကို ခွင့်ပြုရန်</string>
+    <string name="rt_trial_enroll_intro">RustTier သည် သင်ရွေးထားသော သီးသန့်ကွန်ရက်နှင့် လိပ်စာအပိုင်းအခြားများကိုသာ သုံးပါမည်။</string>
+    <string name="rt_trial_enroll_network">RustTier ကွန်ရက် ID</string>
+    <string name="rt_trial_enroll_cidrs">CIDR ပုံစံဖြင့် သီးသန့် IPv4 အပိုင်းအခြားများ</string>
+    <string name="rt_trial_enroll_review_scope">ပရိုဖိုင်: %1$s\nကွန်ရက်: %2$s\nသီးသန့်အပိုင်းအခြားများ: %3$s</string>
+    <string name="rt_trial_enroll_review">ပြန်စစ်ရန်</string>
+    <string name="rt_trial_enroll_confirm">ဤကွန်ရက်ကို ခွင့်ပြုရန်</string>
+    <string name="rt_trial_enroll_stale">ရွေးထားသော ပရိုဖိုင် သို့မဟုတ် ကွန်ရက် ပြောင်းသွားပါပြီ။ ပြန်စစ်ပါ။</string>
+    <string name="rt_trial_enroll_failed">RustTier ကို ခွင့်မပြုနိုင်ပါ။ ပရိုဖိုင်၊ ကွန်ရက် ID နှင့် သီးသန့်အပိုင်းအခြားများကို စစ်ပါ။</string>
+    <string name="rt_trial_enroll_saved">RustTier ခွင့်ပြုချက်ကို သိမ်းထားပါပြီ။ အဆင်သင့်ဖြစ်လျှင် ပင်မစာမျက်နှာမှ ချိတ်ဆက်ပါ။</string>
+    <string name="proxy_group_retest_failed">အုပ်စု ပြန်စမ်းသပ်မှု မပြီးပါ။ ဆုံမှတ်ရလဒ်များကို အောက်တွင် ပြထားသည်။</string>
+    <string name="proxy_adaptive_conflict">ထိန်းချုပ်စနစ်က ပဋိပက္ခ တွေ့ရှိသည်</string>
+    <string name="proxy_adaptive_setup_timeout">ချိတ်ဆက်မှု သို့မဟုတ် TLS အချိန်ကုန်သွားသည်</string>
+    <string name="proxy_adaptive_transfer_timeout">လွှဲပြောင်းမှု အချိန်ကုန်သွားသည်</string>
+    <string name="proxy_adaptive_receipt_timeout">ဆိုက် အတည်ပြုချက် စောင့်ဆိုင်းချိန် ကုန်သွားသည်</string>
+    <string name="proxy_adaptive_upload_timeout">တင်ခြင်း သို့မဟုတ် ဆိုက်အတည်ပြုချက် အချိန်ကုန်သွားသည်</string>
+    <string name="proxy_adaptive_controller_timeout">ထိန်းချုပ်စနစ် တုံ့ပြန်ရန် အချိန်ကုန်သွားသည်</string>
+    <string name="proxy_adaptive_site_rejected">စမ်းသပ်ဆိုက်က တောင်းဆိုချက်ကို ငြင်းပယ်သည်</string>
+    <string name="proxy_adaptive_partial">တစ်စိတ်တစ်ပိုင်း ဒေါင်းလုဒ်</string>
+    <string name="settings_boot_notification_channel">စက်ဖွင့်ချိန် ချိတ်ဆက်မှု သတိပေးချက်များ</string>
+    <string name="settings_boot_save_failed">စက်ဖွင့်ချိန် ဆက်တင်ကို မသိမ်းနိုင်ပါ။</string>
+    <string name="perapp_import_no_matches">အက်ပ် %1$d ခုလုံး မရနိုင်ပါ။ မူလရွေးချယ်မှုကို ဆက်ထားပါသည်။</string>
+    <string name="proxy_adaptive_over_budget">စမ်းသပ်မှု မလုပ်ရသေးပါ။ အုပ်စုတစ်ခုလျှင် ဦးတည်ချက် လေးခုအထိ ရွေးပါ။</string>
+    <string name="proxy_adaptive_unconfirmed">ဤအင်ဂျင်ဖြင့် တိုင်းတာချက်ကို အတည်မပြုနိုင်ပါ။</string>
+    <string name="proxy_adaptive_empty_body">တုံ့ပြန်ချက် အလွတ် · %1$d B · HTTP %2$d</string>
+    <string name="proxy_adaptive_short_body">ဒေါင်းလုဒ် မပြည့်စုံပါ · %1$d B · HTTP %2$d</string>
+    <string name="proxy_adaptive_confirmed_bytes">အတည်ပြုပြီး %1$d B · HTTP %2$d</string>
+    <string name="home_vpn_permission_declined">VPN ခွင့်ပြုချက် မရပါ။ ပြန်ကြိုးစားရန် ခလုတ်ကို နှိပ်ပါ။</string>
+    <string name="settings_tun_active_and_saved">အသုံးပြုနေသည်: %1$s။ ပြန်ချိတ်ဆက်ရန် သိမ်းထားသည်: %2$s</string>
+    <string name="settings_tun_saved_ranges">သိမ်းထားသော အပိုင်းများ: %1$s · %2$s</string>
+    <string name="settings_tun_save_for_reconnect">နောက်တစ်ကြိမ် ချိတ်ဆက်ရန် သိမ်းပါ</string>
+    <string name="home_vpn_stop_refused">VPN ရပ်တန့်ရန် တောင်းဆိုချက်ကို Android က လက်မခံပါ။ ပြန်ကြိုးစားပါ သို့မဟုတ် VPN ဆက်တင်မှ ဖြုတ်ပါ။</string>
 </resources>

@@ -2,7 +2,7 @@
 
 ![meowz-android feature graphic](docs/feature.png)
 
-meowz-android is a Clash-compatible Android VPN and proxy client powered by [MeowZ](https://github.com/BryanHeBY/MeowZ). It is a fork of [meow-android](https://github.com/meow-rs/meow-android) with a native Jetpack Compose interface, profile overrides, and optional ZeroTier networking.
+meowz-android is a Clash-compatible Android VPN and proxy client powered by [MeowZ](https://github.com/BryanHeBY/MeowZ). It is a fork of [meow-android](https://github.com/meow-rs/meow-android) with a native Jetpack Compose interface, profile overrides, and optional ZeroTier networking through its RustTier screen.
 
 ## Download
 
@@ -14,7 +14,7 @@ meowz-android is a Clash-compatible Android VPN and proxy client powered by [Meo
 - Import Clash-compatible YAML from a file, subscription URL, or QR code. Edit a local profile or make a copy of a subscription.
 - Route traffic by rules and proxy groups. Select or test proxy nodes, switch rule, global, and direct modes, and choose which apps use or bypass the VPN.
 - Configure DNS upstreams, per-profile overrides, and DNS interception. Inspect live connections, DNS, logs, and per-app or per-host traffic.
-- Connect from the app, a Quick Settings tile, or after boot. Full also provides ZeroTier membership and forwarding controls.
+- Connect from the app, a Quick Settings tile, or after boot. The Full edition's RustTier screen manages saved ZeroTier networks, peers, Moon orbits, forwarding, and diagnostics.
 - Use the app in English, Simplified Chinese, Russian, Persian, Arabic, Vietnamese, Turkish, or Burmese.
 
 ## Architecture
@@ -31,9 +31,9 @@ libmeowz_ffi.so  MeowZ engine, TUN forwarding, DNS, controllers and ZeroTier
 
 The app process receives service state and traffic callbacks through AIDL. It uses the authenticated loopback controller for live kernel operations. The VPN process creates the TUN interface and protects outbound sockets through `VpnService.protect(fd)`.
 
-The APK packages both libraries from the Android JNI build and the pinned [MeowZ v1.3.0 Full release](https://github.com/BryanHeBY/MeowZ/releases/tag/v1.3.0). Gradle verifies the ZIP SHA-256, generates Rust bindings from its C headers, and links the Android adapter against the selected ABI's published library. MeowZ owns the proxy and ZeroTier runtimes. The Android adapter implements VPN callbacks, system DNS, app identity and protected direct egress.
+The APK packages the Android JNI adapter and the pinned MeowZ v1.4.2 Full kernel. Gradle verifies the ZIP SHA-256, generates Rust bindings from its C headers, and links the Android adapter against the selected ABI's published library. MeowZ owns the proxy and ZeroTier runtimes. The Android adapter implements VPN callbacks, system DNS, app identity and protected direct egress. [MeowZ v1.4.2 release](https://github.com/BryanHeBY/MeowZ/releases/tag/v1.4.2)
 
-Run `./gradlew :core:prepareMeowzAndroidBundle` to extract the verified bundle to `core/build/meowz/android-bundle/`. For an offline build, pass `-PMEOWZ_ANDROID_ZIP=/path/to/meowz-android-ffi-v1.3.0-full.zip`. The same digest applies to download and offline builds.
+Run `./gradlew :core:prepareMeowzAndroidBundle` to extract the verified bundle to `core/build/meowz/android-bundle/`. CI and local builds read the stable pin from `gradle/meowz-android-bundle.properties`. For an offline build, pass `-PMEOWZ_ANDROID_ZIP=/path/to/meowz-android-ffi-v1.4.2-full.zip` to Gradle. The archive is verified against the same digest in either case.
 
 ## Build
 

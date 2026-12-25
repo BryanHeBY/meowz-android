@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">meowz-android</string>
-    <string name="app_name_lite">meowz-android Lite</string>
+    <string name="app_name">MeowZ</string>
+    <string name="app_name_lite">MeowZ Lite</string>
 
     <!-- Tabs -->
     <string name="tab_home">首页</string>
@@ -36,7 +36,7 @@
     <string name="home_top_traffic">流量排行</string>
     <string name="home_vpn_toggle">开关 VPN</string>
     <!-- Quick Settings tile: it mirrors the switch above and reuses the home_* status strings. -->
-    <string name="tile_label">meowz-android VPN</string>
+    <string name="tile_label">MeowZ VPN</string>
     <string name="home_route_mode">路由模式</string>
     <string name="route_mode_rule">规则</string>
     <string name="route_mode_global">全局</string>
@@ -46,7 +46,7 @@
     <string name="home_exit_ip_failed">检测失败</string>
     <string name="home_exit_ip_retry">点击重试</string>
     <string name="home_exit_ip_refresh">刷新出口 IP</string>
-    <string name="home_exit_ip_bypassed">分应用代理未让 meowz-android 走 VPN，此为直连 IP</string>
+    <string name="home_exit_ip_bypassed">分应用代理未让 MeowZ 走 VPN，此为直连 IP</string>
 
     <!-- Proxy groups -->
     <string name="proxy_groups_title">代理分组</string>
@@ -140,7 +140,7 @@
     <plurals name="subs_rule_sets_update_failed">
         <item quantity="other">%1$d 个规则集更新失败</item>
     </plurals>
-    <string name="subs_imported">已导入 \"%1$s\"</string>
+    <string name="subs_imported">已导入 %1$s。节点是否可连通，可在代理分组中单独检测。</string>
     <string name="subs_import_failed">导入失败：%1$s</string>
     <string name="subs_link_title">从外部链接添加订阅？</string>
     <string name="subs_link_warning">请只添加你信任的订阅：配置决定了你的流量去向。</string>
@@ -217,6 +217,24 @@
     <string name="settings_engine">引擎</string>
     <string name="settings_engine_offline">连接 VPN 后可用</string>
     <string name="settings_network">网络</string>
+    <string name="settings_tun_subnet">本机 TUN 网段</string>
+    <string name="settings_tun_active_summary">当前地址：%1$s</string>
+    <string name="settings_tun_next_summary">下次连接：%1$s</string>
+    <string name="settings_tun_loading">正在读取 TUN 设置…</string>
+    <string name="settings_tun_unsupported">此内核仅支持默认 TUN 网段。</string>
+    <string name="settings_tun_disconnected">当前没有已启用的本机 TUN 地址。</string>
+    <string name="settings_tun_active_ipv4">IPv4 地址</string>
+    <string name="settings_tun_active_ipv6">IPv6 地址</string>
+    <string name="settings_tun_active_row">%1$s：%2$s</string>
+    <string name="settings_tun_copy">复制 %1$s</string>
+    <string name="settings_tun_details">这里设置本机网段，与组网服务无关。保存后下次连接生效，IPv6 仍由配置文件决定。</string>
+    <string name="settings_tun_ipv4">私有 IPv4 网段（CIDR）</string>
+    <string name="settings_tun_ipv6">本地 IPv6 网段（CIDR）</string>
+    <string name="settings_tun_ipv4_invalid">请输入起始地址对齐的私有 IPv4 网段，如 172.19.0.0/30。不支持 /31 或 /32。</string>
+    <string name="settings_tun_ipv6_invalid">请输入起始地址对齐且前缀为 /7 至 /126 的 IPv6 ULA 网段，如 fdfe:dcba:9876::/126。</string>
+    <string name="settings_tun_overlap">此网段与已连接的网络 %1$s 重叠，请更换网段。</string>
+    <string name="settings_tun_write_failed">未能保存本机 TUN 网段。</string>
+    <string name="settings_tun_reset">使用默认网段</string>
     <string name="settings_builtin_dns">内置 DNS</string>
     <string name="settings_builtin_dns_desc">忽略配置里的 nameserver，改用 119.29.29.29 和 223.5.5.5（TCP）</string>
     <string name="settings_builtin_dns_failed">切换 DNS 失败：%1$s</string>
@@ -235,13 +253,13 @@
     <string name="override_quic_no_override">不覆写</string>
     <string name="override_quic_block">阻止发往 443 端口的应用 UDP 流量</string>
     <string name="override_quic_allow">不阻止发往 443 端口的应用 UDP 流量</string>
-    <string name="override_quic_limit">仅丢弃由 meowz 转发且目标端口为 443 的应用 UDP 流量。此设置不影响其他端口或 ZeroTier 流量。</string>
+    <string name="override_quic_limit">仅丢弃由 meowz 转发且目标端口为 443 的应用 UDP 流量。此设置不影响其他端口或 RustTier 流量。</string>
     <string name="override_dns_hijack">拦截所有 DNS 请求</string>
     <string name="override_dns_hijack_default">应用默认（开启）</string>
     <string name="override_dns_hijack_on">开启</string>
     <string name="override_dns_hijack_off">关闭</string>
     <string name="override_dns_hijack_help">关于 DNS 拦截</string>
-    <string name="override_dns_hijack_detail">下次连接 VPN 时生效。meowz 会接管经过 VPN 的普通 DNS 请求（UDP/TCP 53 端口），不会解密 DoH、DoT 或 DoQ 等加密 DNS。关闭后，发往 VPN DNS 服务器的请求仍由 meowz 处理。DNS 上游和 ZeroTier 路由不变。</string>
+    <string name="override_dns_hijack_detail">下次连接 VPN 时生效。meowz 会接管经过 VPN 的普通 DNS 请求（UDP/TCP 53 端口），不会解密 DoH、DoT 或 DoQ 等加密 DNS。关闭后，发往 VPN DNS 服务器的请求仍由 meowz 处理。DNS 上游和 RustTier 路由不变。</string>
     <string name="override_preview">下次连接预览</string>
     <string name="override_ipv6_on">IPv6 经过 VPN，启用 AAAA</string>
     <string name="override_ipv6_off">VPN 内应用的 IPv6 已禁用，禁用 AAAA</string>
@@ -327,8 +345,10 @@
     <string name="override_failed">无法读取或保存配置覆写。</string>
     <string name="settings_show_exit_ip">显示出口 IP</string>
     <string name="settings_show_exit_ip_desc">在首页通过 ip.sb、ipwho.is 或 ipinfo.io 查询公网 IP</string>
-    <string name="settings_start_on_boot">开机自启动</string>
-    <string name="settings_start_on_boot_desc">开机后自动连接 VPN。部分手机还需要在系统设置里允许 meowz-android 自启动。</string>
+    <string name="settings_start_on_boot">开机启动 MeowZ 代理</string>
+    <string name="settings_start_on_boot_desc">首次解锁后启动当前代理配置。部分手机还需在系统设置中允许 MeowZ 自启动。</string>
+    <string name="settings_boot_notification_channel">开机连接提醒</string>
+    <string name="settings_boot_save_failed">无法保存开机启动设置。</string>
     <string name="boot_connect_title">开机未能自动连接</string>
     <string name="boot_connect_text">点按以连接</string>
     <string name="settings_privacy_policy">隐私政策</string>
@@ -337,10 +357,10 @@
     <string name="settings_version_unavailable">不可用</string>
     <string name="settings_check_updates">检查更新</string>
     <string name="settings_updates_github">从 GitHub 查询最新版本</string>
-    <string name="settings_updates_play">在 Google Play 中打开 meowz-android</string>
+    <string name="settings_updates_play">在 Google Play 中打开 MeowZ</string>
     <string name="settings_update_latest">已是最新版本（%1$s）</string>
     <string name="settings_update_failed">检查更新失败：%1$s</string>
-    <string name="settings_update_available">meowz-android %1$s 已发布</string>
+    <string name="settings_update_available">MeowZ %1$s 已发布</string>
     <string name="settings_update_download">下载</string>
     <string name="settings_update_view">查看发布页</string>
     <string name="settings_update_later">稍后</string>
@@ -510,6 +530,9 @@
     <string name="fault_diagnostics_exit">进程退出</string>
     <string name="fault_diagnostics_binder">VPN 服务连接断开</string>
     <string name="fault_diagnostics_tun">TUN 转发异常退出</string>
+    <string name="fault_diagnostics_proxy_queue_retired">代理数据队列停止</string>
+    <string name="fault_diagnostics_proxy_queue_recovery">代理数据队列恢复</string>
+    <string name="fault_diagnostics_tun_transition">TUN 切换失败</string>
     <string name="fault_diagnostics_network">底层网络变化</string>
     <string name="fault_diagnostics_groups">代理分组刷新失败</string>
     <string name="connections_close_failed">无法关闭连接。</string>
@@ -555,7 +578,7 @@
     <string name="advanced_dns_fallback_cidrs">地址网段（CIDR，每行一个）</string>
     <string name="advanced_dns_fallback_invalid">请输入 1–8 个有效数字地址，以及有效的域名或 CIDR 条件。</string>
     <string name="advanced_dns_ipv6">IPv6 DNS 应答（AAAA）</string>
-    <string name="advanced_dns_ipv6_detail">仅控制 DNS 应答，不影响 IPv6 路由或 ZeroTier。使用内置 DNS 时，继承采用内置默认行为。</string>
+    <string name="advanced_dns_ipv6_detail">仅控制 DNS 应答，不影响 IPv6 路由或 RustTier。使用内置 DNS 时，继承采用内置默认行为。</string>
     <string name="advanced_nameserver_policy">DNS 上游策略</string>
     <string name="advanced_nameserver_policy_detail">策略用于发往上游的查询。本地生成的 Fake-IP 应答不会使用这些规则。</string>
     <string name="advanced_nameserver_policy_rows">有序规则</string>
@@ -587,7 +610,36 @@
     <string name="proxy_adaptive_unavailable">暂不可用</string>
     <string name="proxy_adaptive_site">测速站点</string>
     <string name="proxy_adaptive_waiting">等待测试</string>
-    <string name="proxy_adaptive_busy">测速忙碌或中断</string>
+    <string name="proxy_adaptive_busy">已有测速占用</string>
     <string name="proxy_adaptive_cancelled">已取消</string>
-    <string name="proxy_adaptive_skipped">已跳过</string>
+    <string name="proxy_adaptive_skipped">未执行</string>
+    <string name="proxy_adaptive_over_budget">未执行。一次分组测试最多选择四个节点方向。</string>
+    <string name="proxy_adaptive_unconfirmed">当前内核未能确认本次测速结果</string>
+    <string name="proxy_adaptive_empty_body">正文为空 · %1$d B · HTTP %2$d</string>
+    <string name="proxy_adaptive_short_body">下载正文短于目标 · %1$d B · HTTP %2$d</string>
+    <string name="proxy_adaptive_confirmed_bytes">%1$d B · HTTP %2$d</string>
+    <string name="rt_trial_enroll_title">授权 RustTier</string>
+    <string name="rt_trial_enroll_intro">RustTier 只能使用你选择的私有网络和地址范围。</string>
+    <string name="rt_trial_enroll_network">RustTier 网络 ID</string>
+    <string name="rt_trial_enroll_cidrs">私有 IPv4 网段（CIDR 格式）</string>
+    <string name="rt_trial_enroll_review_scope">配置：%1$s\n网络：%2$s\n私有网段：%3$s</string>
+    <string name="rt_trial_enroll_review">核对范围</string>
+    <string name="rt_trial_enroll_confirm">授权此网络</string>
+    <string name="rt_trial_enroll_stale">所选配置或网络已变化，请重新核对。</string>
+    <string name="rt_trial_enroll_failed">无法授权 RustTier，请检查配置、网络 ID 和私有网段。</string>
+    <string name="rt_trial_enroll_saved">RustTier 授权已保存。准备好后可在首页连接。</string>
+    <string name="proxy_group_retest_failed">组复测未完成，节点结果保留。</string>
+    <string name="proxy_adaptive_conflict">内核返回冲突</string>
+    <string name="proxy_adaptive_setup_timeout">拨号或 TLS 建连超时</string>
+    <string name="proxy_adaptive_transfer_timeout">传输超时</string>
+    <string name="proxy_adaptive_receipt_timeout">等待站点回执超时</string>
+    <string name="proxy_adaptive_upload_timeout">上传或等待站点回执超时</string>
+    <string name="proxy_adaptive_controller_timeout">等待内核响应超时</string>
+    <string name="proxy_adaptive_site_rejected">测速站点拒绝请求</string>
+    <string name="proxy_adaptive_partial">部分下载</string>
+    <string name="home_vpn_permission_declined">未授予 VPN 权限，请重新点击开关并按系统提示授权。</string>
+    <string name="settings_tun_active_and_saved">生效地址：%1$s。已保存待重连：%2$s</string>
+    <string name="settings_tun_saved_ranges">已保存网段：%1$s · %2$s</string>
+    <string name="settings_tun_save_for_reconnect">保存，重连后生效</string>
+    <string name="home_vpn_stop_refused">Android 未接受停止 VPN 的请求。请重试，或在系统 VPN 设置中断开。</string>
 </resources>

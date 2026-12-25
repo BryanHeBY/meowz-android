@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">meowz-android</string>
-    <string name="app_name_lite">meowz-android Lite</string>
+    <string name="app_name">MeowZ</string>
+    <string name="app_name_lite">MeowZ Lite</string>
 
     <!-- Tabs -->
     <string name="tab_home">Trang chủ</string>
@@ -36,7 +36,7 @@
     <string name="home_top_traffic">Lưu lượng nhiều nhất</string>
     <string name="home_vpn_toggle">Bật/tắt VPN</string>
     <!-- Quick Settings tile: it mirrors the switch above and reuses the home_* status strings. -->
-    <string name="tile_label">meowz-android VPN</string>
+    <string name="tile_label">MeowZ VPN</string>
     <string name="home_route_mode">Chế độ định tuyến</string>
     <string name="route_mode_rule">Quy tắc</string>
     <string name="route_mode_global">Toàn cục</string>
@@ -46,7 +46,7 @@
     <string name="home_exit_ip_failed">Không tra cứu được</string>
     <string name="home_exit_ip_retry">Nhấn để thử lại</string>
     <string name="home_exit_ip_refresh">Làm mới IP đầu ra</string>
-    <string name="home_exit_ip_bypassed">Proxy theo ứng dụng đang để meowz-android nằm ngoài VPN, nên đây là IP kết nối trực tiếp của bạn</string>
+    <string name="home_exit_ip_bypassed">Proxy theo ứng dụng đang để MeowZ nằm ngoài VPN, nên đây là IP kết nối trực tiếp của bạn</string>
 
     <!-- Proxy groups -->
     <string name="proxy_groups_title">Nhóm proxy</string>
@@ -217,6 +217,24 @@
     <string name="settings_engine">Lõi</string>
     <string name="settings_engine_offline">Kết nối VPN để sử dụng</string>
     <string name="settings_network">Mạng</string>
+    <string name="settings_tun_subnet">Mạng con TUN cục bộ</string>
+    <string name="settings_tun_active_summary">Địa chỉ đang dùng: %1$s</string>
+    <string name="settings_tun_next_summary">Lần kết nối sau: %1$s</string>
+    <string name="settings_tun_loading">Đang đọc cài đặt TUN…</string>
+    <string name="settings_tun_unsupported">Lõi này chỉ hỗ trợ các mạng con TUN mặc định.</string>
+    <string name="settings_tun_disconnected">Không có địa chỉ TUN cục bộ đang hoạt động.</string>
+    <string name="settings_tun_active_ipv4">Địa chỉ IPv4</string>
+    <string name="settings_tun_active_ipv6">Địa chỉ IPv6</string>
+    <string name="settings_tun_active_row">%1$s: %2$s</string>
+    <string name="settings_tun_copy">Sao chép %1$s</string>
+    <string name="settings_tun_details">Đây là các mạng con cục bộ, không phụ thuộc vào mạng phủ. Các thay đổi có hiệu lực ở lần kết nối tiếp theo. IPv6 tuân theo cài đặt trong hồ sơ.</string>
+    <string name="settings_tun_ipv4">Mạng con IPv4 riêng ở định dạng CIDR</string>
+    <string name="settings_tun_ipv6">Mạng con IPv6 cục bộ duy nhất ở định dạng CIDR</string>
+    <string name="settings_tun_ipv4_invalid">Nhập địa chỉ mạng của một mạng con IPv4 riêng, ví dụ 172.19.0.0/30. /31 và /32 quá nhỏ.</string>
+    <string name="settings_tun_ipv6_invalid">Nhập địa chỉ mạng của một mạng con IPv6 ULA có tiền tố từ /7 đến /126, ví dụ fdfe:dcba:9876::/126.</string>
+    <string name="settings_tun_overlap">Mạng con này trùng với mạng đang hoạt động %1$s. Hãy chọn dải địa chỉ khác.</string>
+    <string name="settings_tun_write_failed">Không lưu được các mạng con TUN cục bộ.</string>
+    <string name="settings_tun_reset">Dùng mặc định</string>
     <string name="settings_builtin_dns">DNS tích hợp</string>
     <string name="settings_builtin_dns_desc">Bỏ qua máy chủ DNS của cấu hình, dùng 119.29.29.29 và 223.5.5.5 qua TCP</string>
     <string name="settings_builtin_dns_failed">Không thể chuyển DNS: %1$s</string>
@@ -235,13 +253,13 @@
     <string name="override_quic_no_override">Không ghi đè</string>
     <string name="override_quic_block">Chặn UDP của ứng dụng đến cổng 443</string>
     <string name="override_quic_allow">Không chặn UDP của ứng dụng đến cổng 443</string>
-    <string name="override_quic_limit">Chỉ loại bỏ UDP của ứng dụng đến cổng đích 443 mà meowz chuyển tiếp. Các cổng khác và lưu lượng ZeroTier nằm ngoài cài đặt này.</string>
+    <string name="override_quic_limit">Chỉ loại bỏ UDP của ứng dụng đến cổng đích 443 mà meowz chuyển tiếp. Các cổng khác và lưu lượng RustTier nằm ngoài cài đặt này.</string>
     <string name="override_dns_hijack">Chặn tất cả yêu cầu DNS</string>
     <string name="override_dns_hijack_default">Mặc định của ứng dụng (bật)</string>
     <string name="override_dns_hijack_on">Bật</string>
     <string name="override_dns_hijack_off">Tắt</string>
     <string name="override_dns_hijack_help">Về việc chặn DNS</string>
-    <string name="override_dns_hijack_detail">Áp dụng vào lần kết nối VPN tiếp theo. meowz chặn các yêu cầu DNS thông thường đi qua VPN (cổng 53 UDP và TCP), nhưng không giải mã DNS mã hóa. Khi tắt, meowz vẫn xử lý yêu cầu đến máy chủ DNS của VPN. Máy chủ DNS thượng nguồn và tuyến ZeroTier không thay đổi.</string>
+    <string name="override_dns_hijack_detail">Áp dụng vào lần kết nối VPN tiếp theo. meowz chặn các yêu cầu DNS thông thường đi qua VPN (cổng 53 UDP và TCP), nhưng không giải mã DNS mã hóa. Khi tắt, meowz vẫn xử lý yêu cầu đến máy chủ DNS của VPN. Máy chủ DNS thượng nguồn và tuyến RustTier không thay đổi.</string>
     <string name="override_preview">Xem trước kết nối tiếp theo</string>
     <string name="override_ipv6_on">IPv6 qua VPN và bật AAAA</string>
     <string name="override_ipv6_off">Chặn IPv6 cho ứng dụng dùng VPN và tắt AAAA</string>
@@ -321,7 +339,7 @@
     <string name="settings_show_exit_ip">Hiển thị IP đầu ra</string>
     <string name="settings_show_exit_ip_desc">Tra cứu IP công khai qua ip.sb, ipwho.is hoặc ipinfo.io và hiển thị ở Trang chủ</string>
     <string name="settings_start_on_boot">Tự khởi động cùng máy</string>
-    <string name="settings_start_on_boot_desc">Kết nối VPN khi điện thoại khởi động. Một số điện thoại còn cần cho phép meowz-android tự khởi động trong cài đặt hệ thống.</string>
+    <string name="settings_start_on_boot_desc">Kết nối VPN khi điện thoại khởi động. Một số điện thoại còn cần cho phép MeowZ tự khởi động trong cài đặt hệ thống.</string>
     <string name="boot_connect_title">Không thể kết nối khi khởi động</string>
     <string name="boot_connect_text">Nhấn để kết nối</string>
     <string name="settings_privacy_policy">Chính sách quyền riêng tư</string>
@@ -330,10 +348,10 @@
     <string name="settings_version_unavailable">Không khả dụng</string>
     <string name="settings_check_updates">Kiểm tra cập nhật</string>
     <string name="settings_updates_github">Tìm bản phát hành mới nhất trên GitHub</string>
-    <string name="settings_updates_play">Mở meowz-android trên Google Play</string>
+    <string name="settings_updates_play">Mở MeowZ trên Google Play</string>
     <string name="settings_update_latest">Bạn đang dùng phiên bản mới nhất (%1$s)</string>
     <string name="settings_update_failed">Không thể kiểm tra cập nhật: %1$s</string>
-    <string name="settings_update_available">Đã có meowz-android %1$s</string>
+    <string name="settings_update_available">Đã có MeowZ %1$s</string>
     <string name="settings_update_download">Tải xuống</string>
     <string name="settings_update_view">Xem bản phát hành</string>
     <string name="settings_update_later">Để sau</string>
@@ -464,7 +482,6 @@
     <string name="perapp_save_failed">Không thể lưu lựa chọn ứng dụng</string>
     <string name="perapp_imported">Đã nhập %1$d ứng dụng, bỏ qua %2$d chưa cài đặt</string>
     <string name="perapp_import_invalid">Bảng nhớ tạm trống hoặc không phải danh sách ứng dụng</string>
-    <string name="perapp_import_no_matches">Không có ứng dụng nào trong số %1$d ứng dụng khả dụng. Đã giữ nguyên lựa chọn.</string>
     <string name="perapp_status">%1$s, %2$s</string>
     <string name="perapp_disabled_hint">Không có tác dụng khi chưa chọn ứng dụng nào</string>
     <string name="perapp_restart_required">kết nối lại VPN</string>
@@ -503,6 +520,9 @@
     <string name="fault_diagnostics_exit">Tiến trình đã thoát</string>
     <string name="fault_diagnostics_binder">Mất kết nối với dịch vụ VPN</string>
     <string name="fault_diagnostics_tun">Chuyển tiếp TUN dừng bất ngờ</string>
+    <string name="fault_diagnostics_proxy_queue_retired">Hàng đợi gói proxy đã dừng</string>
+    <string name="fault_diagnostics_proxy_queue_recovery">Khôi phục hàng đợi gói proxy</string>
+    <string name="fault_diagnostics_tun_transition">Chuyển đổi TUN thất bại</string>
     <string name="fault_diagnostics_network">Mạng nền đã thay đổi</string>
     <string name="fault_diagnostics_groups">Không thể làm mới nhóm proxy</string>
     <string name="connections_close_failed">Không thể đóng kết nối.</string>
@@ -555,7 +575,7 @@
     <string name="advanced_dns_fallback_cidrs">Mạng địa chỉ (CIDR, mỗi dòng một mục)</string>
     <string name="advanced_dns_fallback_invalid">Nhập 1–8 máy chủ dạng số hợp lệ và bộ lọc tên miền hoặc CIDR hợp lệ.</string>
     <string name="advanced_dns_ipv6">Câu trả lời DNS cho IPv6 (AAAA)</string>
-    <string name="advanced_dns_ipv6_detail">Chỉ điều khiển câu trả lời DNS, không ảnh hưởng đến định tuyến IPv6 hay ZeroTier. Khi dùng DNS tích hợp, tùy chọn kế thừa sẽ dùng hành vi mặc định của chế độ này.</string>
+    <string name="advanced_dns_ipv6_detail">Chỉ điều khiển câu trả lời DNS, không ảnh hưởng đến định tuyến IPv6 hay RustTier. Khi dùng DNS tích hợp, tùy chọn kế thừa sẽ dùng hành vi mặc định của chế độ này.</string>
     <string name="advanced_nameserver_policy">Chính sách máy chủ DNS</string>
     <string name="advanced_nameserver_policy_detail">Định tuyến truy vấn được gửi đến máy chủ thượng nguồn. Câu trả lời Fake-IP tạo cục bộ không dùng các quy tắc này.</string>
     <string name="advanced_nameserver_policy_rows">Quy tắc theo thứ tự</string>
@@ -587,7 +607,39 @@
     <string name="proxy_adaptive_unavailable">Không khả dụng</string>
     <string name="proxy_adaptive_site">Trang kiểm tra</string>
     <string name="proxy_adaptive_waiting">Đang chờ</string>
-    <string name="proxy_adaptive_busy">Kiểm tra đang bận hoặc bị gián đoạn</string>
+    <string name="proxy_adaptive_busy">Một phép đo tốc độ khác đang chạy</string>
     <string name="proxy_adaptive_cancelled">Đã hủy</string>
     <string name="proxy_adaptive_skipped">Đã bỏ qua</string>
+    <string name="rt_trial_enroll_title">Cho phép RustTier</string>
+    <string name="rt_trial_enroll_intro">RustTier chỉ sử dụng mạng riêng và dải địa chỉ bạn chọn.</string>
+    <string name="rt_trial_enroll_network">ID mạng RustTier</string>
+    <string name="rt_trial_enroll_cidrs">Dải IPv4 riêng ở dạng CIDR</string>
+    <string name="rt_trial_enroll_review_scope">Hồ sơ: %1$s\nMạng: %2$s\nDải riêng: %3$s</string>
+    <string name="rt_trial_enroll_review">Xem lại</string>
+    <string name="rt_trial_enroll_confirm">Cho phép mạng này</string>
+    <string name="rt_trial_enroll_stale">Hồ sơ hoặc mạng đã thay đổi. Hãy xem lại.</string>
+    <string name="rt_trial_enroll_failed">Không thể cấp quyền cho RustTier. Kiểm tra hồ sơ, ID mạng và dải địa chỉ riêng.</string>
+    <string name="rt_trial_enroll_saved">Đã lưu quyền RustTier. Kết nối từ màn hình chính khi sẵn sàng.</string>
+    <string name="proxy_group_retest_failed">Chưa kiểm tra lại xong nhóm. Kết quả các nút hiển thị bên dưới.</string>
+    <string name="proxy_adaptive_conflict">Bộ điều khiển báo xung đột</string>
+    <string name="proxy_adaptive_setup_timeout">Hết thời gian kết nối hoặc thiết lập TLS</string>
+    <string name="proxy_adaptive_transfer_timeout">Hết thời gian truyền dữ liệu</string>
+    <string name="proxy_adaptive_receipt_timeout">Hết thời gian chờ trang xác nhận</string>
+    <string name="proxy_adaptive_upload_timeout">Hết thời gian tải lên hoặc chờ trang xác nhận</string>
+    <string name="proxy_adaptive_controller_timeout">Hết thời gian chờ bộ điều khiển phản hồi</string>
+    <string name="proxy_adaptive_site_rejected">Trang đo đã từ chối yêu cầu</string>
+    <string name="proxy_adaptive_partial">Tải xuống một phần</string>
+    <string name="settings_boot_notification_channel">Thông báo kết nối khi khởi động</string>
+    <string name="settings_boot_save_failed">Không thể lưu cài đặt khởi động.</string>
+    <string name="perapp_import_no_matches">Không có ứng dụng nào trong số %1$d ứng dụng khả dụng. Đã giữ nguyên lựa chọn.</string>
+    <string name="proxy_adaptive_over_budget">Chưa chạy kiểm tra. Chọn tối đa bốn chiều cho mỗi lần kiểm tra nhóm.</string>
+    <string name="proxy_adaptive_unconfirmed">Không thể xác minh phép đo bằng lõi này.</string>
+    <string name="proxy_adaptive_empty_body">Phản hồi trống · %1$d B · HTTP %2$d</string>
+    <string name="proxy_adaptive_short_body">Tải xuống thiếu dữ liệu · %1$d B · HTTP %2$d</string>
+    <string name="proxy_adaptive_confirmed_bytes">Đã xác minh %1$d B · HTTP %2$d</string>
+    <string name="home_vpn_permission_declined">Chưa cấp quyền VPN. Chạm công tắc để thử lại.</string>
+    <string name="settings_tun_active_and_saved">Đang dùng: %1$s. Đã lưu để kết nối lại: %2$s</string>
+    <string name="settings_tun_saved_ranges">Dải đã lưu: %1$s · %2$s</string>
+    <string name="settings_tun_save_for_reconnect">Lưu cho lần kết nối sau</string>
+    <string name="home_vpn_stop_refused">Android không chấp nhận yêu cầu tắt VPN. Hãy thử lại hoặc ngắt kết nối trong cài đặt VPN.</string>
 </resources>

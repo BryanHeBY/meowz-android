@@ -1,14 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="tab_zerotier">شبكة ZeroTier</string>
-    <string name="zt_apps_title">توجيه التطبيقات عبر ZeroTier</string>
+    <string name="tab_zerotier">RustTier</string>
+    <string name="zt_apps_title">توجيه التطبيقات عبر RustTier</string>
     <string name="zt_apps_mode_all">كل التطبيقات مؤهلة</string>
     <string name="zt_apps_mode_allow">التطبيقات المحددة فقط مؤهلة (قائمة السماح)</string>
-    <string name="zt_apps_mode_exclude">تتجاوز التطبيقات المحددة شبكة ZeroTier (قائمة الحظر)</string>
-    <string name="zt_apps_scope">يؤثر هذا في مسارات ZeroTier فقط، ولا يغيّر قواعد meowz.</string>
-    <string name="zt_apps_none_allowed">لم تُحدد تطبيقات: لا يمكن لأي تطبيق استخدام ZeroTier.</string>
+    <string name="zt_apps_mode_exclude">تتجاوز التطبيقات المحددة شبكة RustTier (قائمة الحظر)</string>
+    <string name="zt_apps_scope">يؤثر هذا في مسارات RustTier فقط، ولا يغيّر قواعد meowz.</string>
+    <string name="zt_apps_none_allowed">لم تُحدد تطبيقات: لا يمكن لأي تطبيق استخدام RustTier.</string>
     <string name="home_proxy_forwarding">تمرير حركة المرور عبر meowz</string>
-    <string name="home_proxy_forwarding_scope">لهذه الجلسة فقط. عند الإيقاف تُحجب حركة مرور VPN غير المخصصة لـ ZeroTier ولا تمر مباشرة.</string>
-    <string name="home_proxy_forwarding_requires_zt">لإيقاف meowz مؤقتًا دون إيقاف VPN، اتصل أولًا بـ ZeroTier.</string>
+    <string name="home_proxy_forwarding_scope">لهذه الجلسة فقط. عند الإيقاف تُحجب حركة مرور VPN غير المخصصة لـ RustTier ولا تمر مباشرة.</string>
+    <string name="home_proxy_forwarding_requires_zt">لإيقاف meowz مؤقتًا دون إيقاف VPN، اتصل أولًا بـ RustTier.</string>
     <string name="home_proxy_forwarding_failed">تعذّر تغيير حالة تمرير meowz.</string>
+    <string name="zt_networks">الشبكات</string>
+    <string name="zt_peers">الأقران</string>
+    <string name="zt_diagnostics">التشخيص</string>
+    <string name="zt_copy_diagnostics">نسخ التشخيص</string>
+    <string name="zt_moon_orbits">مدارات Moon</string>
+    <string name="zt_node_id">معرّف العقدة</string>
+    <string name="zt_network_id">معرّف الشبكة</string>
+    <string name="zt_vpn_addresses">عنوان VPN</string>
+    <string name="zt_network_label">الاسم المحلي</string>
+    <string name="zt_edit_label">تعديل الاسم</string>
+    <string name="zt_add_network">إضافة شبكة</string>
+    <string name="zt_mtu">MTU</string>
 </resources>

@@ -1,14 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="tab_zerotier">ZeroTier</string>
-    <string name="zt_apps_title">Маршруты ZeroTier для приложений</string>
+    <string name="tab_zerotier">RustTier</string>
+    <string name="zt_apps_title">Маршруты RustTier для приложений</string>
     <string name="zt_apps_mode_all">Разрешены все приложения</string>
     <string name="zt_apps_mode_allow">Только выбранные приложения (список разрешений)</string>
-    <string name="zt_apps_mode_exclude">Выбранные приложения обходят ZeroTier (список исключений)</string>
-    <string name="zt_apps_scope">Настройка касается только маршрутов ZeroTier и не меняет правила meowz.</string>
-    <string name="zt_apps_none_allowed">Приложения не выбраны: ни одно не может использовать ZeroTier.</string>
+    <string name="zt_apps_mode_exclude">Выбранные приложения обходят RustTier (список исключений)</string>
+    <string name="zt_apps_scope">Настройка касается только маршрутов RustTier и не меняет правила meowz.</string>
+    <string name="zt_apps_none_allowed">Приложения не выбраны: ни одно не может использовать RustTier.</string>
     <string name="home_proxy_forwarding">Передача трафика meowz</string>
-    <string name="home_proxy_forwarding_scope">Только для текущего сеанса VPN. При выключении трафик VPN вне ZeroTier блокируется, а не отправляется напрямую.</string>
-    <string name="home_proxy_forwarding_requires_zt">Чтобы приостановить meowz, не отключая VPN, сначала подключите ZeroTier.</string>
+    <string name="home_proxy_forwarding_scope">Только для текущего сеанса VPN. При выключении трафик VPN вне RustTier блокируется, а не отправляется напрямую.</string>
+    <string name="home_proxy_forwarding_requires_zt">Чтобы приостановить meowz, не отключая VPN, сначала подключите RustTier.</string>
     <string name="home_proxy_forwarding_failed">Не удалось изменить состояние передачи трафика meowz.</string>
+    <string name="zt_networks">Сети</string>
+    <string name="zt_peers">Узлы</string>
+    <string name="zt_diagnostics">Диагностика</string>
+    <string name="zt_copy_diagnostics">Копировать диагностику</string>
+    <string name="zt_moon_orbits">Орбиты Moon</string>
+    <string name="zt_node_id">ID узла</string>
+    <string name="zt_network_id">ID сети</string>
+    <string name="zt_vpn_addresses">Адрес VPN</string>
+    <string name="zt_network_label">Локальное имя</string>
+    <string name="zt_edit_label">Изменить имя</string>
+    <string name="zt_add_network">Добавить сеть</string>
+    <string name="zt_mtu">MTU</string>
 </resources>

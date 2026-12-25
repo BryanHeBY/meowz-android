@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">meowz-android</string>
+    <string name="app_name">MeowZ</string>
     <string name="notification_channel_vpn">Состояние VPN</string>
     <string name="notification_connecting">Подключение…</string>
     <string name="notification_stop">Остановить</string>
@@ -12,4 +12,20 @@
     <string name="notification_compact_traffic">%1$s · Всего %2$s</string>
     <string name="notification_proxy_totals">Всего meowz ↑ %1$s  ↓ %2$s</string>
     <string name="notification_connected_duration">Время подключения: %1$s</string>
+    <string name="tun_start_permission">Android не предоставил разрешение на VPN.</string>
+    <string name="tun_start_overlap">Диапазон TUN пересекается с локальной сетью.</string>
+    <string name="tun_start_android">Android не смог создать интерфейс VPN.</string>
+    <string name="tun_start_native">Не удалось запустить обработку пакетов VPN.</string>
+    <string name="tun_start_rusttier">Не удалось запустить RustTier на интерфейсе VPN.</string>
+    <string name="tun_start_physical">Для подключения недоступна физическая сеть.</string>
+    <string name="vpn_start_select_profile">Сначала выберите подписку или локальный профиль.</string>
+    <string name="vpn_start_pipeline_failed">Не удалось запустить маршрутизацию VPN.</string>
+    <string name="vpn_start_core_failed">Движок прокси не запустился.</string>
+    <string name="vpn_proxy_reader_stopped">Обработка пакетов прокси остановилась.</string>
+    <string name="vpn_permission_revoked">Разрешение на VPN отозвано.</string>
+    <string name="vpn_rusttier_app_rules_need_direct">Для правил RustTier требуется доступный прямой маршрут.</string>
+    <string name="vpn_rusttier_app_rules_empty">Правила RustTier не допускают ни одного приложения. Проверьте выбор и подключитесь снова.</string>
+    <string name="vpn_app_capture_unavailable">Не удалось применить текущий список приложений.</string>
+    <string name="vpn_rusttier_app_rules_invalid">Не удалось прочитать правила приложений RustTier.</string>
+    <string name="vpn_proxy_app_rules_empty">Правила прокси не допускают ни одного приложения. Проверьте выбор и подключитесь снова.</string>
 </resources>

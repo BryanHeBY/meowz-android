@@ -12,8 +12,8 @@
   quantities (zero, one, two, few, many, other).
 -->
 <resources>
-    <string name="app_name">meowz-android</string>
-    <string name="app_name_lite">meowz-android Lite</string>
+    <string name="app_name">MeowZ</string>
+    <string name="app_name_lite">MeowZ Lite</string>
 
     <!-- Tabs -->
     <string name="tab_home">الرئيسية</string>
@@ -48,7 +48,7 @@
     <string name="home_top_traffic">الأعلى استهلاكًا</string>
     <string name="home_vpn_toggle">تشغيل VPN أو إيقافه</string>
     <!-- Quick Settings tile: it mirrors the switch above and reuses the home_* status strings. -->
-    <string name="tile_label">meowz-android VPN</string>
+    <string name="tile_label">MeowZ VPN</string>
     <string name="home_route_mode">وضع التوجيه</string>
     <string name="route_mode_rule">قواعد</string>
     <string name="route_mode_global">شامل</string>
@@ -58,7 +58,7 @@
     <string name="home_exit_ip_failed">تعذّر التحقق</string>
     <string name="home_exit_ip_retry">انقر لإعادة المحاولة</string>
     <string name="home_exit_ip_refresh">تحديث عنوان IP الخارجي</string>
-    <string name="home_exit_ip_bypassed">يُبقي إعداد «بروكسي لكل تطبيق» تطبيق meowz-android خارج VPN، لذا فهذا هو عنوان IP المباشر الخاص بك</string>
+    <string name="home_exit_ip_bypassed">يُبقي إعداد «بروكسي لكل تطبيق» تطبيق MeowZ خارج VPN، لذا فهذا هو عنوان IP المباشر الخاص بك</string>
 
     <!-- Proxy groups -->
     <string name="proxy_groups_title">مجموعات البروكسي</string>
@@ -269,6 +269,24 @@
     <string name="settings_engine">النواة</string>
     <string name="settings_engine_offline">اتصل بشبكة VPN لاستخدام هذه الميزة</string>
     <string name="settings_network">الشبكة</string>
+    <string name="settings_tun_subnet">شبكة TUN الفرعية المحلية</string>
+    <string name="settings_tun_active_summary">العنوان النشط: \u2068%1$s\u2069</string>
+    <string name="settings_tun_next_summary">الاتصال التالي: \u2068%1$s\u2069</string>
+    <string name="settings_tun_loading">جارٍ قراءة إعدادات TUN…</string>
+    <string name="settings_tun_unsupported">يدعم هذا المحرك شبكات TUN الفرعية الافتراضية فقط.</string>
+    <string name="settings_tun_disconnected">لا يوجد عنوان TUN محلي نشط.</string>
+    <string name="settings_tun_active_ipv4">عنوان IPv4</string>
+    <string name="settings_tun_active_ipv6">عنوان IPv6</string>
+    <string name="settings_tun_active_row">\u200F\u2068%1$s\u2069: \u2068%2$s\u2069</string>
+    <string name="settings_tun_copy">نسخ \u2068%1$s\u2069</string>
+    <string name="settings_tun_details">تخص هذه الشبكات الجهاز المحلي ولا تعتمد على أي شبكة تراكبية. تُطبق التغييرات عند الاتصال التالي، ويتبع IPv6 إعداد الملف الشخصي.</string>
+    <string name="settings_tun_ipv4">شبكة IPv4 فرعية خاصة بصيغة CIDR</string>
+    <string name="settings_tun_ipv6">شبكة IPv6 فرعية محلية فريدة بصيغة CIDR</string>
+    <string name="settings_tun_ipv4_invalid">أدخل شبكة IPv4 خاصة تبدأ عند حدود الشبكة، مثل 172.19.0.0/30. البادئتان /31 و/32 أضيق من اللازم.</string>
+    <string name="settings_tun_ipv6_invalid">أدخل شبكة IPv6 محلية فريدة تبدأ عند حدود الشبكة وببادئة من /7 إلى /126، مثل fdfe:dcba:9876::/126.</string>
+    <string name="settings_tun_overlap">تتداخل هذه الشبكة الفرعية مع الشبكة النشطة \u2068%1$s\u2069. اختر نطاقًا آخر.</string>
+    <string name="settings_tun_write_failed">تعذر حفظ شبكات TUN الفرعية المحلية.</string>
+    <string name="settings_tun_reset">استخدام القيم الافتراضية</string>
     <string name="settings_builtin_dns">\u200FDNS المدمج</string>
     <string name="settings_builtin_dns_desc">تجاهل خوادم DNS في ملف التعريف واستخدام 119.29.29.29 و223.5.5.5 عبر TCP</string>
     <string name="settings_builtin_dns_failed">تعذّر تبديل DNS: \u2068%1$s\u2069</string>
@@ -287,13 +305,13 @@
     <string name="override_quic_no_override">بلا تجاوز</string>
     <string name="override_quic_block">حظر UDP للتطبيقات إلى المنفذ 443</string>
     <string name="override_quic_allow">السماح بـ UDP للتطبيقات إلى المنفذ 443</string>
-    <string name="override_quic_limit">يُسقط فقط حزم UDP للتطبيقات التي يمررها meowz إلى منفذ الوجهة 443. لا يشمل هذا الإعداد المنافذ الأخرى أو حركة ZeroTier.</string>
+    <string name="override_quic_limit">يُسقط فقط حزم UDP للتطبيقات التي يمررها meowz إلى منفذ الوجهة 443. لا يشمل هذا الإعداد المنافذ الأخرى أو حركة RustTier.</string>
     <string name="override_dns_hijack">اعتراض جميع طلبات DNS</string>
     <string name="override_dns_hijack_default">الإعداد الافتراضي للتطبيق (مفعّل)</string>
     <string name="override_dns_hijack_on">تشغيل</string>
     <string name="override_dns_hijack_off">إيقاف</string>
     <string name="override_dns_hijack_help">حول اعتراض DNS</string>
-    <string name="override_dns_hijack_detail">يُطبّق عند الاتصال التالي بالـ VPN. يعترض meowz طلبات DNS العادية التي تمر عبر الـ VPN (المنفذ 53 عبر UDP وTCP)، ولا يفك تشفير DNS المشفّر. عند الإيقاف، يستمر meowz في معالجة طلبات خادم DNS للـ VPN. لا تتغيّر خوادم DNS العليا أو مسارات ZeroTier.</string>
+    <string name="override_dns_hijack_detail">يُطبّق عند الاتصال التالي بالـ VPN. يعترض meowz طلبات DNS العادية التي تمر عبر الـ VPN (المنفذ 53 عبر UDP وTCP)، ولا يفك تشفير DNS المشفّر. عند الإيقاف، يستمر meowz في معالجة طلبات خادم DNS للـ VPN. لا تتغيّر خوادم DNS العليا أو مسارات RustTier.</string>
     <string name="override_preview">معاينة الاتصال التالي</string>
     <string name="override_ipv6_on">\u200FIPv6 عبر VPN وسجلات AAAA مفعّلة</string>
     <string name="override_ipv6_off">\u200FIPv6 محظور لتطبيقات VPN وسجلات AAAA معطّلة</string>
@@ -373,7 +391,7 @@
     <string name="settings_show_exit_ip">عرض عنوان IP الخارجي</string>
     <string name="settings_show_exit_ip_desc">يستعلم عن عنوان IP العام لديك عبر ip.sb أو ipwho.is أو ipinfo.io ويعرضه في «الرئيسية»</string>
     <string name="settings_start_on_boot">التشغيل عند بدء الجهاز</string>
-    <string name="settings_start_on_boot_desc">يتصل بشبكة VPN عند تشغيل الهاتف. تحتاج بعض الهواتف أيضًا إلى السماح لتطبيق meowz-android بالتشغيل التلقائي في إعدادات النظام.</string>
+    <string name="settings_start_on_boot_desc">يتصل بشبكة VPN عند تشغيل الهاتف. تحتاج بعض الهواتف أيضًا إلى السماح لتطبيق MeowZ بالتشغيل التلقائي في إعدادات النظام.</string>
     <string name="boot_connect_title">تعذّر الاتصال عند بدء التشغيل</string>
     <string name="boot_connect_text">انقر للاتصال</string>
     <string name="settings_privacy_policy">سياسة الخصوصية</string>
@@ -382,10 +400,10 @@
     <string name="settings_version_unavailable">غير متاح</string>
     <string name="settings_check_updates">البحث عن تحديثات</string>
     <string name="settings_updates_github">يستعلم من GitHub عن أحدث إصدار</string>
-    <string name="settings_updates_play">يفتح صفحة meowz-android في Google Play</string>
+    <string name="settings_updates_play">يفتح صفحة MeowZ في Google Play</string>
     <string name="settings_update_latest">أنت تستخدم أحدث إصدار (\u2068%1$s\u2069)</string>
     <string name="settings_update_failed">تعذّر البحث عن تحديثات: \u2068%1$s\u2069</string>
-    <string name="settings_update_available">يتوفر الإصدار \u2068%1$s\u2069 من meowz-android</string>
+    <string name="settings_update_available">يتوفر الإصدار \u2068%1$s\u2069 من MeowZ</string>
     <string name="settings_update_download">تنزيل</string>
     <string name="settings_update_view">عرض الإصدار</string>
     <string name="settings_update_later">لاحقًا</string>
@@ -521,7 +539,6 @@
     <string name="perapp_save_failed">تعذر حفظ اختيار التطبيقات</string>
     <string name="perapp_imported">تم استيراد %1$d تطبيقات وتخطي %2$d غير مثبتة</string>
     <string name="perapp_import_invalid">الحافظة فارغة أو ليست قائمة تطبيقات</string>
-    <string name="perapp_import_no_matches">لا يتوفر أي من التطبيقات البالغ عددها %1$d. تم الاحتفاظ باختيارك.</string>
     <string name="perapp_status">\u2068%1$s\u2069، \u2068%2$s\u2069</string>
     <string name="perapp_disabled_hint">معطّل إلى أن تحدِّد تطبيقًا واحدًا على الأقل</string>
     <string name="perapp_restart_required">أعِد اتصال VPN</string>
@@ -565,6 +582,9 @@
     <string name="fault_diagnostics_exit">انتهت العملية</string>
     <string name="fault_diagnostics_binder">انقطع اتصال خدمة VPN</string>
     <string name="fault_diagnostics_tun">توقف تمرير TUN بشكل غير متوقع</string>
+    <string name="fault_diagnostics_proxy_queue_retired">توقف طابور حزم الوكيل</string>
+    <string name="fault_diagnostics_proxy_queue_recovery">استعادة طابور حزم الوكيل</string>
+    <string name="fault_diagnostics_tun_transition">فشل تبديل TUN</string>
     <string name="fault_diagnostics_network">تغيرت الشبكة الأساسية</string>
     <string name="fault_diagnostics_groups">تعذر تحديث مجموعات الوكيل</string>
     <string name="connections_close_failed">تعذّر إغلاق الاتصالات.</string>
@@ -617,7 +637,7 @@
     <string name="advanced_dns_fallback_cidrs">شبكات العناوين (CIDR، واحدة لكل سطر)</string>
     <string name="advanced_dns_fallback_invalid">أدخل من 1 إلى 8 خوادم رقمية صالحة ومرشحات نطاق أو CIDR صالحة.</string>
     <string name="advanced_dns_ipv6">إجابات DNS لبروتوكول IPv6 (AAAA)</string>
-    <string name="advanced_dns_ipv6_detail">يتحكم في إجابات DNS فقط، دون تأثير على توجيه IPv6 أو ZeroTier. عند استخدام DNS المدمج، يؤدي التوريث إلى استخدام السلوك الافتراضي المدمج.</string>
+    <string name="advanced_dns_ipv6_detail">يتحكم في إجابات DNS فقط، دون تأثير على توجيه IPv6 أو RustTier. عند استخدام DNS المدمج، يؤدي التوريث إلى استخدام السلوك الافتراضي المدمج.</string>
     <string name="advanced_nameserver_policy">سياسة خوادم DNS</string>
     <string name="advanced_nameserver_policy_detail">توجّه الاستعلامات التي تصل إلى خادم علوي. إجابات Fake-IP المحلية لا تستخدم هذه القواعد.</string>
     <string name="advanced_nameserver_policy_rows">القواعد بالترتيب</string>
@@ -649,7 +669,39 @@
     <string name="proxy_adaptive_unavailable">غير متاح</string>
     <string name="proxy_adaptive_site">موقع الاختبار</string>
     <string name="proxy_adaptive_waiting">في الانتظار</string>
-    <string name="proxy_adaptive_busy">الاختبار مشغول أو متوقف</string>
+    <string name="proxy_adaptive_busy">هناك اختبار سرعة آخر قيد التشغيل</string>
     <string name="proxy_adaptive_cancelled">أُلغي</string>
     <string name="proxy_adaptive_skipped">تُخطي</string>
+    <string name="rt_trial_enroll_title">تفويض RustTier</string>
+    <string name="rt_trial_enroll_intro">سيستخدم RustTier الشبكة الخاصة ونطاقات العناوين التي تختارها فقط.</string>
+    <string name="rt_trial_enroll_network">معرّف شبكة RustTier</string>
+    <string name="rt_trial_enroll_cidrs">نطاقات IPv4 الخاصة بتنسيق CIDR</string>
+    <string name="rt_trial_enroll_review_scope">الملف: \u2068%1$s\u2069\nالشبكة: \u2068%2$s\u2069\nالنطاقات الخاصة: \u2068%3$s\u2069</string>
+    <string name="rt_trial_enroll_review">مراجعة</string>
+    <string name="rt_trial_enroll_confirm">تفويض هذه الشبكة</string>
+    <string name="rt_trial_enroll_stale">تغيّر الملف أو الشبكة المختارة. راجعها مجددًا.</string>
+    <string name="rt_trial_enroll_failed">تعذّر تفويض RustTier. تحقّق من الملف ومعرّف الشبكة والنطاقات الخاصة.</string>
+    <string name="rt_trial_enroll_saved">حُفظ تفويض RustTier. اتصل من الشاشة الرئيسية عندما تكون جاهزًا.</string>
+    <string name="proxy_group_retest_failed">لم تكتمل إعادة اختبار المجموعة. تظهر نتائج العقد أدناه.</string>
+    <string name="proxy_adaptive_conflict">أبلغ المحرك عن تعارض</string>
+    <string name="proxy_adaptive_setup_timeout">انتهت مهلة الاتصال أو إعداد TLS</string>
+    <string name="proxy_adaptive_transfer_timeout">انتهت مهلة النقل</string>
+    <string name="proxy_adaptive_receipt_timeout">انتهت مهلة انتظار تأكيد الموقع</string>
+    <string name="proxy_adaptive_upload_timeout">انتهت مهلة الرفع أو انتظار تأكيد الموقع</string>
+    <string name="proxy_adaptive_controller_timeout">انتهت مهلة انتظار رد المحرك</string>
+    <string name="proxy_adaptive_site_rejected">رفض موقع الاختبار الطلب</string>
+    <string name="proxy_adaptive_partial">تنزيل جزئي</string>
+    <string name="settings_boot_notification_channel">تنبيهات الاتصال عند بدء التشغيل</string>
+    <string name="settings_boot_save_failed">تعذر حفظ إعداد بدء التشغيل.</string>
+    <string name="perapp_import_no_matches">لا يتوفر أي من التطبيقات البالغ عددها %1$d. تم الاحتفاظ باختيارك.</string>
+    <string name="proxy_adaptive_over_budget">لم يُشغّل الاختبار. اختر أربعة اتجاهات على الأكثر لكل اختبار مجموعة.</string>
+    <string name="proxy_adaptive_unconfirmed">تعذر التحقق من القياس باستخدام هذا المحرك.</string>
+    <string name="proxy_adaptive_empty_body">استجابة فارغة · %1$d بايت · HTTP %2$d</string>
+    <string name="proxy_adaptive_short_body">تنزيل غير مكتمل · %1$d بايت · HTTP %2$d</string>
+    <string name="proxy_adaptive_confirmed_bytes">تم تأكيد %1$d بايت · HTTP %2$d</string>
+    <string name="home_vpn_permission_declined">لم يُمنح إذن VPN. اضغط على المفتاح لإعادة المحاولة.</string>
+    <string name="settings_tun_active_and_saved">نشط: \u2068%1$s\u2069. محفوظ لإعادة الاتصال: \u2068%2$s\u2069</string>
+    <string name="settings_tun_saved_ranges">النطاقات المحفوظة: \u2068%1$s\u2069 · \u2068%2$s\u2069</string>
+    <string name="settings_tun_save_for_reconnect">حفظ للاتصال التالي</string>
+    <string name="home_vpn_stop_refused">لم يقبل Android طلب إيقاف VPN. أعد المحاولة أو افصل الاتصال من إعدادات VPN.</string>
 </resources>

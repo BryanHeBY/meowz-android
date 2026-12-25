@@ -1,14 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="tab_zerotier">شبکه ZeroTier</string>
-    <string name="zt_apps_title">مسیریابی برنامه‌ها از طریق ZeroTier</string>
+    <string name="tab_zerotier">RustTier</string>
+    <string name="zt_apps_title">مسیریابی برنامه‌ها از طریق RustTier</string>
     <string name="zt_apps_mode_all">همهٔ برنامه‌ها مجازند</string>
     <string name="zt_apps_mode_allow">فقط برنامه‌های انتخاب‌شده مجازند (فهرست مجاز)</string>
-    <string name="zt_apps_mode_exclude">برنامه‌های انتخاب‌شده از ZeroTier عبور نمی‌کنند (فهرست مسدود)</string>
-    <string name="zt_apps_scope">این تنظیم فقط بر مسیرهای ZeroTier اثر دارد و قوانین meowz را تغییر نمی‌دهد.</string>
-    <string name="zt_apps_none_allowed">برنامه‌ای انتخاب نشده است؛ هیچ برنامه‌ای نمی‌تواند از ZeroTier استفاده کند.</string>
+    <string name="zt_apps_mode_exclude">برنامه‌های انتخاب‌شده از RustTier عبور نمی‌کنند (فهرست مسدود)</string>
+    <string name="zt_apps_scope">این تنظیم فقط بر مسیرهای RustTier اثر دارد و قوانین meowz را تغییر نمی‌دهد.</string>
+    <string name="zt_apps_none_allowed">برنامه‌ای انتخاب نشده است؛ هیچ برنامه‌ای نمی‌تواند از RustTier استفاده کند.</string>
     <string name="home_proxy_forwarding">ارسال ترافیک meowz</string>
-    <string name="home_proxy_forwarding_scope">فقط در این نشست. با خاموش کردن، ترافیک تحت پوشش VPN که از ZeroTier نیست مسدود می‌شود و مستقیم نمی‌رود.</string>
-    <string name="home_proxy_forwarding_requires_zt">برای توقف موقت meowz بدون قطع VPN، ابتدا به ZeroTier وصل شوید.</string>
+    <string name="home_proxy_forwarding_scope">فقط در این نشست. با خاموش کردن، ترافیک تحت پوشش VPN که از RustTier نیست مسدود می‌شود و مستقیم نمی‌رود.</string>
+    <string name="home_proxy_forwarding_requires_zt">برای توقف موقت meowz بدون قطع VPN، ابتدا به RustTier وصل شوید.</string>
     <string name="home_proxy_forwarding_failed">تغییر وضعیت ارسال ترافیک meowz ممکن نبود.</string>
+    <string name="zt_networks">شبکه‌ها</string>
+    <string name="zt_peers">همتاها</string>
+    <string name="zt_diagnostics">عیب‌یابی</string>
+    <string name="zt_copy_diagnostics">کپی اطلاعات عیب‌یابی</string>
+    <string name="zt_moon_orbits">مدارهای Moon</string>
+    <string name="zt_node_id">شناسه گره</string>
+    <string name="zt_network_id">شناسه شبکه</string>
+    <string name="zt_vpn_addresses">نشانی VPN</string>
+    <string name="zt_network_label">نام محلی</string>
+    <string name="zt_edit_label">ویرایش نام</string>
+    <string name="zt_add_network">افزودن شبکه</string>
+    <string name="zt_mtu">MTU</string>
 </resources>

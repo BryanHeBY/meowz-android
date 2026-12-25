@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vpn_rusttier_address_lan_conflict">RustTier assigned this phone the same IP address as its current LAN connection. Switch networks or change the assigned address, then retry.</string>
+</resources>

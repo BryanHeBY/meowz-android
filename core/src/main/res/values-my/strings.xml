@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">meowz-android</string>
+    <string name="app_name">MeowZ</string>
     <string name="notification_channel_vpn">VPN အခြေအနေ</string>
     <string name="notification_connecting">ချိတ်ဆက်နေသည်…</string>
     <string name="notification_stop">ရပ်ရန်</string>
@@ -12,4 +12,20 @@
     <string name="notification_compact_traffic">%1$s · စုစုပေါင်း %2$s</string>
     <string name="notification_proxy_totals">meowz စုစုပေါင်း ↑ %1$s  ↓ %2$s</string>
     <string name="notification_connected_duration">ချိတ်ဆက်ချိန် %1$s</string>
+    <string name="tun_start_permission">Android က VPN ခွင့်ပြုချက် မပေးပါ။</string>
+    <string name="tun_start_overlap">TUN အပိုင်းနှင့် ဒေသတွင်းကွန်ရက် ထပ်နေပါသည်။</string>
+    <string name="tun_start_android">Android က VPN အင်တာဖေ့စ် မဖန်တီးနိုင်ပါ။</string>
+    <string name="tun_start_native">VPN ပက်ကက် လုပ်ဆောင်မှု မစတင်နိုင်ပါ။</string>
+    <string name="tun_start_rusttier">VPN အင်တာဖေ့စ်ပေါ်တွင် RustTier မစတင်နိုင်ပါ။</string>
+    <string name="tun_start_physical">ချိတ်ဆက်ရန် ရုပ်ပိုင်းကွန်ရက် မရနိုင်ပါ။</string>
+    <string name="vpn_start_select_profile">စာရင်းသွင်းမှု သို့မဟုတ် ဒေသတွင်း ပရိုဖိုင်ကို ဦးစွာရွေးပါ။</string>
+    <string name="vpn_start_pipeline_failed">VPN လမ်းကြောင်းလွှဲခြင်း မစတင်နိုင်ပါ။</string>
+    <string name="vpn_start_core_failed">ပရောက်စီအင်ဂျင် မစတင်နိုင်ပါ။</string>
+    <string name="vpn_proxy_reader_stopped">ပရောက်စီ ပက်ကက် လုပ်ဆောင်မှု ရပ်သွားပါသည်။</string>
+    <string name="vpn_permission_revoked">VPN ခွင့်ပြုချက် ပြန်ရုပ်သိမ်းခံရပါသည်။</string>
+    <string name="vpn_rusttier_app_rules_need_direct">RustTier အက်ပ် စည်းမျဉ်းအတွက် တိုက်ရိုက်လမ်းကြောင်း လိုပါသည်။</string>
+    <string name="vpn_rusttier_app_rules_empty">RustTier စည်းမျဉ်းက အက်ပ်တစ်ခုမျှ မခွင့်ပြုပါ။ ရွေးချယ်မှုကို စစ်ပြီး ပြန်ချိတ်ပါ။</string>
+    <string name="vpn_app_capture_unavailable">အက်ပ်ရွေးချယ်မှုကို အသုံးမချနိုင်ပါ။</string>
+    <string name="vpn_rusttier_app_rules_invalid">RustTier အက်ပ် စည်းမျဉ်းများကို မဖတ်နိုင်ပါ။</string>
+    <string name="vpn_proxy_app_rules_empty">ပရောက်စီ စည်းမျဉ်းက အက်ပ်တစ်ခုမျှ မခွင့်ပြုပါ။ ရွေးချယ်မှုကို စစ်ပြီး ပြန်ချိတ်ပါ။</string>
 </resources>

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hosted private trial catalog. English fallback applies to other locales. -->
+<resources>
+    <string name="boot_rusttier_setup">Open MeowZ and connect to a RustTier network once.</string>
+    <plurals name="perapp_rule_attention">
+        <item quantity="one">%1$s · Review %2$d app selection. Your list is kept.</item>
+        <item quantity="other">%1$s · Review %2$d app selections. Your list is kept.</item>
+    </plurals>
+    <string name="perapp_rule_uninstalled">This app is uninstalled for the current user</string>
+    <string name="perapp_rule_missing_or_hidden">This app is unavailable or hidden from MeowZ</string>
+    <string name="perapp_rule_shared_conflict">Apps sharing this Android identity have conflicting rules</string>
+    <string name="perapp_rule_unverified">Android app identity could not be verified</string>
+    <string name="perapp_rule_view_issue">Review the app selection for %1$s</string>
+    <string name="tab_rusttier">RustTier</string>
+    <string name="rt_hosted_connect_failed">Could not apply the RustTier routes. Open the network details or try connecting again.</string>
+    <string name="perapp_currently_applied">Applied to the current connection</string>
+    <string name="tile_stop_shared_vpn">Disconnect MeowZ and RustTier</string>
+</resources>

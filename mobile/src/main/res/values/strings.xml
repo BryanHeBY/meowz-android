@@ -10,8 +10,8 @@
   enforces it.
 -->
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="app_name">meowz-android</string>
-    <string name="app_name_lite">meowz-android Lite</string>
+    <string name="app_name">MeowZ</string>
+    <string name="app_name_lite">MeowZ Lite</string>
     <color name="ic_launcher_background">#27BCFD</color>
 
     <!-- Tabs -->
@@ -47,7 +47,7 @@
     <string name="home_top_traffic">Top Traffic</string>
     <string name="home_vpn_toggle">Toggle VPN</string>
     <!-- Quick Settings tile: it mirrors the switch above and reuses the home_* status strings. -->
-    <string name="tile_label">meowz-android VPN</string>
+    <string name="tile_label">MeowZ VPN</string>
     <string name="home_route_mode">Route Mode</string>
     <string name="route_mode_rule">Rule</string>
     <string name="route_mode_global">Global</string>
@@ -57,7 +57,7 @@
     <string name="home_exit_ip_failed">Lookup failed</string>
     <string name="home_exit_ip_retry">Tap to retry</string>
     <string name="home_exit_ip_refresh">Refresh exit IP</string>
-    <string name="home_exit_ip_bypassed">Per-app proxy leaves meowz-android outside the VPN, so this is your direct IP</string>
+    <string name="home_exit_ip_bypassed">Per-app proxy leaves MeowZ outside the VPN, so this is your direct IP</string>
 
     <!-- Proxy groups -->
     <string name="proxy_groups_title">Proxy Groups</string>
@@ -155,7 +155,7 @@
         <item quantity="one">Could not update %1$d rule set</item>
         <item quantity="other">Could not update %1$d rule sets</item>
     </plurals>
-    <string name="subs_imported">Imported \"%1$s\"</string>
+    <string name="subs_imported">Imported %1$s. Check node reachability in Proxy Groups.</string>
     <string name="subs_import_failed">Import failed: %1$s</string>
     <string name="subs_link_title">Add subscription from link?</string>
     <string name="subs_link_warning">Only add subscriptions you trust: the config decides where your traffic goes.</string>
@@ -236,6 +236,24 @@
     <string name="settings_engine">Engine</string>
     <string name="settings_engine_offline">Connect the VPN to use this</string>
     <string name="settings_network">Network</string>
+    <string name="settings_tun_subnet">Local TUN subnet</string>
+    <string name="settings_tun_active_summary">Active address: %1$s</string>
+    <string name="settings_tun_next_summary">Next connection: %1$s</string>
+    <string name="settings_tun_loading">Reading the TUN settings…</string>
+    <string name="settings_tun_unsupported">This engine only supports the default TUN subnets.</string>
+    <string name="settings_tun_disconnected">There is no active local TUN address.</string>
+    <string name="settings_tun_active_ipv4">IPv4 address</string>
+    <string name="settings_tun_active_ipv6">IPv6 address</string>
+    <string name="settings_tun_active_row">%1$s: %2$s</string>
+    <string name="settings_tun_copy">Copy %1$s</string>
+    <string name="settings_tun_details">These are local subnets, independent of any mesh network. Changes take effect the next time you connect. IPv6 follows the profile setting.</string>
+    <string name="settings_tun_ipv4">Private IPv4 subnet in CIDR form</string>
+    <string name="settings_tun_ipv6">Unique local IPv6 subnet in CIDR form</string>
+    <string name="settings_tun_ipv4_invalid">Enter a network-aligned private IPv4 subnet, such as 172.19.0.0/30. A /31 or /32 is too small.</string>
+    <string name="settings_tun_ipv6_invalid">Enter a network-aligned IPv6 ULA subnet with a /7 to /126 prefix, such as fdfe:dcba:9876::/126.</string>
+    <string name="settings_tun_overlap">This subnet overlaps the active network %1$s. Choose a different range.</string>
+    <string name="settings_tun_write_failed">Could not save the local TUN subnets.</string>
+    <string name="settings_tun_reset">Use defaults</string>
     <string name="settings_builtin_dns">Built-in DNS</string>
     <string name="settings_builtin_dns_desc">Ignore the profile\'s nameservers and use 119.29.29.29 and 223.5.5.5 over TCP</string>
     <string name="settings_builtin_dns_failed">Could not switch DNS: %1$s</string>
@@ -254,13 +272,13 @@
     <string name="override_quic_no_override">No override</string>
     <string name="override_quic_block">Block app UDP to port 443</string>
     <string name="override_quic_allow">Do not block app UDP to port 443</string>
-    <string name="override_quic_limit">Drops app UDP to destination port 443 only on flows meowz forwards. Other ports and ZeroTier traffic are outside this setting.</string>
+    <string name="override_quic_limit">Drops app UDP to destination port 443 only on flows meowz forwards. Other ports and RustTier traffic are outside this setting.</string>
     <string name="override_dns_hijack">Intercept all DNS requests</string>
     <string name="override_dns_hijack_default">App default (on)</string>
     <string name="override_dns_hijack_on">On</string>
     <string name="override_dns_hijack_off">Off</string>
     <string name="override_dns_hijack_help">About DNS interception</string>
-    <string name="override_dns_hijack_detail">Applies the next time you connect the VPN. meowz intercepts ordinary DNS (UDP and TCP port 53) routed through the VPN. It does not decrypt encrypted DNS such as DoH, DoT, or DoQ. When off, requests to the VPN DNS server are still handled by meowz. DNS upstreams and ZeroTier routes do not change.</string>
+    <string name="override_dns_hijack_detail">Applies the next time you connect the VPN. meowz intercepts ordinary DNS (UDP and TCP port 53) routed through the VPN. It does not decrypt encrypted DNS such as DoH, DoT, or DoQ. When off, requests to the VPN DNS server are still handled by meowz. DNS upstreams and RustTier routes do not change.</string>
     <string name="override_preview">Next connection preview</string>
     <string name="override_ipv6_on">IPv6 through the VPN and AAAA enabled</string>
     <string name="override_ipv6_off">IPv6 blocked for VPN apps and AAAA disabled</string>
@@ -346,8 +364,10 @@
     <string name="override_failed">Could not read or save configuration overrides.</string>
     <string name="settings_show_exit_ip">Show exit IP</string>
     <string name="settings_show_exit_ip_desc">Looks up your public IP on Home via ip.sb, ipwho.is or ipinfo.io</string>
-    <string name="settings_start_on_boot">Start on boot</string>
-    <string name="settings_start_on_boot_desc">Connects the VPN when the phone starts. Some phones also need auto-start allowed for meowz-android in system settings.</string>
+    <string name="settings_start_on_boot">Start MeowZ proxy on boot</string>
+    <string name="settings_start_on_boot_desc">Starts the selected proxy profile after the first unlock. Some phones also require system auto-start permission.</string>
+    <string name="settings_boot_notification_channel">Startup connection alerts</string>
+    <string name="settings_boot_save_failed">Could not save the startup setting.</string>
     <string name="boot_connect_title">Could not connect at startup</string>
     <string name="boot_connect_text">Tap to connect</string>
     <string name="settings_privacy_policy">Privacy Policy</string>
@@ -356,10 +376,10 @@
     <string name="settings_version_unavailable">Not available</string>
     <string name="settings_check_updates">Check for updates</string>
     <string name="settings_updates_github">Asks GitHub for the latest release</string>
-    <string name="settings_updates_play">Opens meowz-android on Google Play</string>
+    <string name="settings_updates_play">Opens MeowZ on Google Play</string>
     <string name="settings_update_latest">You are on the latest version (%1$s)</string>
     <string name="settings_update_failed">Update check failed: %1$s</string>
-    <string name="settings_update_available">meowz-android %1$s is available</string>
+    <string name="settings_update_available">MeowZ %1$s is available</string>
     <string name="settings_update_download">Download</string>
     <string name="settings_update_view">View release</string>
     <string name="settings_update_later">Later</string>
@@ -531,6 +551,9 @@
     <string name="fault_diagnostics_exit">Process exited</string>
     <string name="fault_diagnostics_binder">VPN service connection lost</string>
     <string name="fault_diagnostics_tun">TUN forwarding stopped unexpectedly</string>
+    <string name="fault_diagnostics_proxy_queue_retired">Proxy packet queue stopped</string>
+    <string name="fault_diagnostics_proxy_queue_recovery">Proxy packet queue recovery</string>
+    <string name="fault_diagnostics_tun_transition">TUN transition failed</string>
     <string name="fault_diagnostics_network">Underlying network changed</string>
     <string name="fault_diagnostics_groups">Proxy groups could not refresh</string>
     <string name="connections_close_failed">Could not close connections.</string>
@@ -576,7 +599,7 @@
     <string name="advanced_dns_fallback_cidrs">Address networks (CIDR, one per line)</string>
     <string name="advanced_dns_fallback_invalid">Enter 1–8 valid numeric servers and valid domain or CIDR filters.</string>
     <string name="advanced_dns_ipv6">IPv6 DNS answers (AAAA)</string>
-    <string name="advanced_dns_ipv6_detail">Controls DNS answers only, not IPv6 routing or ZeroTier. In Built-in DNS, inheriting uses the Built-in default.</string>
+    <string name="advanced_dns_ipv6_detail">Controls DNS answers only, not IPv6 routing or RustTier. In Built-in DNS, inheriting uses the Built-in default.</string>
     <string name="advanced_nameserver_policy">DNS nameserver policy</string>
     <string name="advanced_nameserver_policy_detail">Routes queries that reach an upstream. Fake-IP answers generated locally do not use these rules.</string>
     <string name="advanced_nameserver_policy_rows">Ordered rules</string>
@@ -608,7 +631,36 @@
     <string name="proxy_adaptive_unavailable">Unavailable</string>
     <string name="proxy_adaptive_site">Test site</string>
     <string name="proxy_adaptive_waiting">Waiting</string>
-    <string name="proxy_adaptive_busy">Test busy or interrupted</string>
+    <string name="proxy_adaptive_busy">Another speed test is active</string>
     <string name="proxy_adaptive_cancelled">Cancelled</string>
-    <string name="proxy_adaptive_skipped">Skipped</string>
+    <string name="proxy_adaptive_skipped">Not run</string>
+    <string name="proxy_adaptive_over_budget">Not run. Select up to four node directions per group test.</string>
+    <string name="proxy_adaptive_unconfirmed">Unable to verify the measurement with this core.</string>
+    <string name="proxy_adaptive_empty_body">Empty response · %1$d B · HTTP %2$d</string>
+    <string name="proxy_adaptive_short_body">Short download · %1$d B · HTTP %2$d</string>
+    <string name="proxy_adaptive_confirmed_bytes">%1$d B · HTTP %2$d</string>
+    <string name="rt_trial_enroll_title">Authorize RustTier</string>
+    <string name="rt_trial_enroll_intro">Allow RustTier to use only the private network and address ranges you choose.</string>
+    <string name="rt_trial_enroll_network">RustTier network ID</string>
+    <string name="rt_trial_enroll_cidrs">Private IPv4 ranges in CIDR form</string>
+    <string name="rt_trial_enroll_review_scope">Profile: %1$s\nNetwork: %2$s\nPrivate ranges: %3$s</string>
+    <string name="rt_trial_enroll_review">Review</string>
+    <string name="rt_trial_enroll_confirm">Authorize this network</string>
+    <string name="rt_trial_enroll_stale">The selected profile or network changed. Review it again.</string>
+    <string name="rt_trial_enroll_failed">Could not authorize RustTier. Check the profile, network ID, and private ranges.</string>
+    <string name="rt_trial_enroll_saved">RustTier authorization saved. Connect from Home when ready.</string>
+    <string name="proxy_group_retest_failed">Group retest did not finish. Member results are shown below.</string>
+    <string name="proxy_adaptive_conflict">Controller reported a conflict</string>
+    <string name="proxy_adaptive_setup_timeout">Connection or TLS setup timed out</string>
+    <string name="proxy_adaptive_transfer_timeout">Transfer timed out</string>
+    <string name="proxy_adaptive_receipt_timeout">Site confirmation timed out</string>
+    <string name="proxy_adaptive_upload_timeout">Upload or site confirmation timed out</string>
+    <string name="proxy_adaptive_controller_timeout">Controller response timed out</string>
+    <string name="proxy_adaptive_site_rejected">Test site rejected the request</string>
+    <string name="proxy_adaptive_partial">Partial download</string>
+    <string name="home_vpn_permission_declined">VPN permission was not granted. Tap the switch to try again.</string>
+    <string name="settings_tun_active_and_saved">Active: %1$s. Saved for reconnect: %2$s</string>
+    <string name="settings_tun_saved_ranges">Saved ranges: %1$s · %2$s</string>
+    <string name="settings_tun_save_for_reconnect">Save for next connection</string>
+    <string name="home_vpn_stop_refused">Android did not accept the VPN stop request. Retry or disconnect in system VPN settings.</string>
 </resources>

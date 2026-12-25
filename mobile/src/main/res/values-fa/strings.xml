@@ -8,8 +8,8 @@
   enforces both for every RTL locale.
 -->
 <resources>
-    <string name="app_name">meowz-android</string>
-    <string name="app_name_lite">meowz-android Lite</string>
+    <string name="app_name">MeowZ</string>
+    <string name="app_name_lite">MeowZ Lite</string>
 
     <!-- Tabs -->
     <string name="tab_home">خانه</string>
@@ -44,7 +44,7 @@
     <string name="home_top_traffic">بیشترین ترافیک</string>
     <string name="home_vpn_toggle">روشن یا خاموش کردن VPN</string>
     <!-- Quick Settings tile: it mirrors the switch above and reuses the home_* status strings. -->
-    <string name="tile_label">meowz-android VPN</string>
+    <string name="tile_label">MeowZ VPN</string>
     <string name="home_route_mode">حالت مسیریابی</string>
     <string name="route_mode_rule">قوانین</string>
     <string name="route_mode_global">سراسری</string>
@@ -54,7 +54,7 @@
     <string name="home_exit_ip_failed">بررسی ناموفق بود</string>
     <string name="home_exit_ip_retry">برای تلاش دوباره ضربه بزنید</string>
     <string name="home_exit_ip_refresh">تازه‌سازی آی‌پی خروجی</string>
-    <string name="home_exit_ip_bypassed">پروکسی به تفکیک برنامه، meowz-android را از VPN مستثنا می‌کند؛ پس این آی‌پی مستقیم شماست</string>
+    <string name="home_exit_ip_bypassed">پروکسی به تفکیک برنامه، MeowZ را از VPN مستثنا می‌کند؛ پس این آی‌پی مستقیم شماست</string>
 
     <!-- Proxy groups -->
     <string name="proxy_groups_title">گروه‌های پروکسی</string>
@@ -233,6 +233,24 @@
     <string name="settings_engine">هسته</string>
     <string name="settings_engine_offline">پس از اتصال VPN در دسترس است</string>
     <string name="settings_network">شبکه</string>
+    <string name="settings_tun_subnet">زیرشبکهٔ محلی TUN</string>
+    <string name="settings_tun_active_summary">نشانی فعال: \u2068%1$s\u2069</string>
+    <string name="settings_tun_next_summary">اتصال بعدی: \u2068%1$s\u2069</string>
+    <string name="settings_tun_loading">در حال خواندن تنظیمات TUN…</string>
+    <string name="settings_tun_unsupported">این موتور فقط از زیرشبکه‌های پیش‌فرض TUN پشتیبانی می‌کند.</string>
+    <string name="settings_tun_disconnected">در حال حاضر نشانی محلی TUN فعال نیست.</string>
+    <string name="settings_tun_active_ipv4">نشانی IPv4</string>
+    <string name="settings_tun_active_ipv6">نشانی IPv6</string>
+    <string name="settings_tun_active_row">\u200F\u2068%1$s\u2069: \u2068%2$s\u2069</string>
+    <string name="settings_tun_copy">کپی \u2068%1$s\u2069</string>
+    <string name="settings_tun_details">این زیرشبکه‌ها برای دستگاه محلی و مستقل از شبکه‌های هم‌پوشان هستند. تغییرات در اتصال بعدی اعمال می‌شوند. IPv6 از تنظیم نمایه پیروی می‌کند.</string>
+    <string name="settings_tun_ipv4">زیرشبکهٔ خصوصی IPv4 در قالب CIDR</string>
+    <string name="settings_tun_ipv6">زیرشبکهٔ محلی یکتای IPv6 در قالب CIDR</string>
+    <string name="settings_tun_ipv4_invalid">یک زیرشبکهٔ خصوصی IPv4 با نشانی آغاز منطبق بر مرز شبکه وارد کنید؛ مانند 172.19.0.0/30. پیشوندهای /31 و /32 بیش از حد کوچک‌اند.</string>
+    <string name="settings_tun_ipv6_invalid">یک زیرشبکهٔ محلی یکتای IPv6 با نشانی آغاز منطبق بر مرز شبکه و پیشوند /7 تا /126 وارد کنید؛ مانند fdfe:dcba:9876::/126.</string>
+    <string name="settings_tun_overlap">این زیرشبکه با شبکهٔ فعال \u2068%1$s\u2069 هم‌پوشانی دارد. محدودهٔ دیگری انتخاب کنید.</string>
+    <string name="settings_tun_write_failed">ذخیرهٔ زیرشبکه‌های محلی TUN ممکن نبود.</string>
+    <string name="settings_tun_reset">استفاده از پیش‌فرض‌ها</string>
     <string name="settings_builtin_dns">\u200FDNS داخلی</string>
     <string name="settings_builtin_dns_desc">به‌جای سرورهای DNS پروفایل، از 119.29.29.29 و 223.5.5.5 روی TCP استفاده می‌شود</string>
     <string name="settings_builtin_dns_failed">تغییر DNS ناموفق بود: \u2068%1$s\u2069</string>
@@ -251,13 +269,13 @@
     <string name="override_quic_no_override">بدون بازنویسی</string>
     <string name="override_quic_block">مسدود کردن UDP برنامه‌ها به پورت ۴۴۳</string>
     <string name="override_quic_allow">باز گذاشتن UDP برنامه‌ها به پورت ۴۴۳</string>
-    <string name="override_quic_limit">فقط بسته‌های UDP برنامه‌ها به پورت مقصد ۴۴۳ که meowz هدایت می‌کند حذف می‌شوند. پورت‌های دیگر و ترافیک ZeroTier خارج از این تنظیم هستند.</string>
+    <string name="override_quic_limit">فقط بسته‌های UDP برنامه‌ها به پورت مقصد ۴۴۳ که meowz هدایت می‌کند حذف می‌شوند. پورت‌های دیگر و ترافیک RustTier خارج از این تنظیم هستند.</string>
     <string name="override_dns_hijack">رهگیری همه درخواست‌های DNS</string>
     <string name="override_dns_hijack_default">پیش‌فرض برنامه (روشن)</string>
     <string name="override_dns_hijack_on">روشن</string>
     <string name="override_dns_hijack_off">خاموش</string>
     <string name="override_dns_hijack_help">درباره رهگیری DNS</string>
-    <string name="override_dns_hijack_detail">در اتصال بعدی وی‌پی‌ان اعمال می‌شود. meowz درخواست‌های معمولی DNS را که از وی‌پی‌ان عبور می‌کنند رهگیری می‌کند (درگاه ۵۳ در UDP و TCP)، اما DNS رمزگذاری‌شده را رمزگشایی نمی‌کند. در حالت خاموش، meowz همچنان درخواست‌های سرور DNS وی‌پی‌ان را پردازش می‌کند. سرورهای بالادستی DNS و مسیرهای ZeroTier تغییر نمی‌کنند.</string>
+    <string name="override_dns_hijack_detail">در اتصال بعدی وی‌پی‌ان اعمال می‌شود. meowz درخواست‌های معمولی DNS را که از وی‌پی‌ان عبور می‌کنند رهگیری می‌کند (درگاه ۵۳ در UDP و TCP)، اما DNS رمزگذاری‌شده را رمزگشایی نمی‌کند. در حالت خاموش، meowz همچنان درخواست‌های سرور DNS وی‌پی‌ان را پردازش می‌کند. سرورهای بالادستی DNS و مسیرهای RustTier تغییر نمی‌کنند.</string>
     <string name="override_preview">پیش‌نمایش اتصال بعدی</string>
     <string name="override_ipv6_on">\u200FIPv6 از طریق VPN و AAAA فعال</string>
     <string name="override_ipv6_off">\u200FIPv6 برای برنامه‌های VPN مسدود و AAAA غیرفعال است</string>
@@ -337,7 +355,7 @@
     <string name="settings_show_exit_ip">نمایش آی‌پی خروجی</string>
     <string name="settings_show_exit_ip_desc">آی‌پی عمومی شما را در صفحهٔ خانه از طریق ip.sb یا ipwho.is یا ipinfo.io بررسی می‌کند</string>
     <string name="settings_start_on_boot">اجرا هنگام روشن شدن</string>
-    <string name="settings_start_on_boot_desc">با روشن شدن گوشی، VPN را وصل می‌کند. در برخی گوشی‌ها باید اجرای خودکار meowz-android را هم در تنظیمات سیستم مجاز کنید.</string>
+    <string name="settings_start_on_boot_desc">با روشن شدن گوشی، VPN را وصل می‌کند. در برخی گوشی‌ها باید اجرای خودکار MeowZ را هم در تنظیمات سیستم مجاز کنید.</string>
     <string name="boot_connect_title">اتصال هنگام روشن شدن انجام نشد</string>
     <string name="boot_connect_text">برای اتصال ضربه بزنید</string>
     <string name="settings_privacy_policy">سیاست حفظ حریم خصوصی</string>
@@ -346,10 +364,10 @@
     <string name="settings_version_unavailable">در دسترس نیست</string>
     <string name="settings_check_updates">بررسی به‌روزرسانی</string>
     <string name="settings_updates_github">آخرین نسخه را از GitHub بررسی می‌کند</string>
-    <string name="settings_updates_play">صفحهٔ meowz-android را در Google Play باز می‌کند</string>
+    <string name="settings_updates_play">صفحهٔ MeowZ را در Google Play باز می‌کند</string>
     <string name="settings_update_latest">از آخرین نسخه استفاده می‌کنید (\u2068%1$s\u2069)</string>
     <string name="settings_update_failed">بررسی به‌روزرسانی ناموفق بود: \u2068%1$s\u2069</string>
-    <string name="settings_update_available">نسخهٔ \u2068%1$s\u2069 از meowz-android در دسترس است</string>
+    <string name="settings_update_available">نسخهٔ \u2068%1$s\u2069 از MeowZ در دسترس است</string>
     <string name="settings_update_download">دانلود</string>
     <string name="settings_update_view">مشاهدهٔ نسخه</string>
     <string name="settings_update_later">بعداً</string>
@@ -481,7 +499,6 @@
     <string name="perapp_save_failed">ذخیره انتخاب برنامه‌ها ممکن نشد</string>
     <string name="perapp_imported">تعداد %1$d برنامه وارد شد، %2$d برنامهٔ نصب‌نشده نادیده گرفته شد</string>
     <string name="perapp_import_invalid">کلیپ‌بورد خالی است یا فهرست برنامه نیست</string>
-    <string name="perapp_import_no_matches">هیچ‌یک از %1$d برنامه در دسترس نیست. انتخاب شما حفظ شد.</string>
     <string name="perapp_status">\u2068%1$s\u2069 — \u2068%2$s\u2069</string>
     <string name="perapp_disabled_hint">تا وقتی برنامه‌ای انتخاب نشده، غیرفعال است</string>
     <string name="perapp_restart_required">اتصال مجدد VPN لازم است</string>
@@ -521,6 +538,9 @@
     <string name="fault_diagnostics_exit">فرایند پایان یافت</string>
     <string name="fault_diagnostics_binder">ارتباط با سرویس VPN قطع شد</string>
     <string name="fault_diagnostics_tun">انتقال TUN غیرمنتظره متوقف شد</string>
+    <string name="fault_diagnostics_proxy_queue_retired">صف بسته‌های پراکسی متوقف شد</string>
+    <string name="fault_diagnostics_proxy_queue_recovery">بازیابی صف بسته‌های پراکسی</string>
+    <string name="fault_diagnostics_tun_transition">تغییر وضعیت TUN ناموفق بود</string>
     <string name="fault_diagnostics_network">شبکهٔ زیربنایی تغییر کرد</string>
     <string name="fault_diagnostics_groups">به‌روزرسانی گروه‌های پراکسی ناموفق بود</string>
     <string name="connections_close_failed">بستن اتصال‌ها ممکن نبود.</string>
@@ -573,7 +593,7 @@
     <string name="advanced_dns_fallback_cidrs">شبکه‌های نشانی (CIDR، یک مورد در هر خط)</string>
     <string name="advanced_dns_fallback_invalid">۱ تا ۸ سرور عددی معتبر و فیلترهای معتبر دامنه یا CIDR وارد کنید.</string>
     <string name="advanced_dns_ipv6">پاسخ‌های DNS برای IPv6 (AAAA)</string>
-    <string name="advanced_dns_ipv6_detail">فقط پاسخ‌های DNS را کنترل می‌کند، نه مسیریابی IPv6 یا ZeroTier. در DNS داخلی، ارث‌بری از رفتار پیش‌فرض داخلی استفاده می‌کند.</string>
+    <string name="advanced_dns_ipv6_detail">فقط پاسخ‌های DNS را کنترل می‌کند، نه مسیریابی IPv6 یا RustTier. در DNS داخلی، ارث‌بری از رفتار پیش‌فرض داخلی استفاده می‌کند.</string>
     <string name="advanced_nameserver_policy">سیاست سرورهای DNS</string>
     <string name="advanced_nameserver_policy_detail">درخواست‌هایی را که به بالادست می‌رسند مسیریابی می‌کند. پاسخ‌های محلی Fake-IP از این قواعد استفاده نمی‌کنند.</string>
     <string name="advanced_nameserver_policy_rows">قواعد مرتب</string>
@@ -605,7 +625,39 @@
     <string name="proxy_adaptive_unavailable">در دسترس نیست</string>
     <string name="proxy_adaptive_site">سایت آزمون</string>
     <string name="proxy_adaptive_waiting">در انتظار</string>
-    <string name="proxy_adaptive_busy">آزمون مشغول یا متوقف است</string>
+    <string name="proxy_adaptive_busy">آزمون سرعت دیگری در حال اجراست</string>
     <string name="proxy_adaptive_cancelled">لغو شد</string>
     <string name="proxy_adaptive_skipped">رد شد</string>
+    <string name="rt_trial_enroll_title">مجوز RustTier</string>
+    <string name="rt_trial_enroll_intro">شبکهٔ RustTier فقط از شبکهٔ خصوصی و محدوده‌های انتخابی شما استفاده می‌کند.</string>
+    <string name="rt_trial_enroll_network">شناسهٔ شبکهٔ RustTier</string>
+    <string name="rt_trial_enroll_cidrs">محدوده‌های خصوصی IPv4 در قالب CIDR</string>
+    <string name="rt_trial_enroll_review_scope">نمایه: \u2068%1$s\u2069\nشبکه: \u2068%2$s\u2069\nمحدوده‌های خصوصی: \u2068%3$s\u2069</string>
+    <string name="rt_trial_enroll_review">بازبینی</string>
+    <string name="rt_trial_enroll_confirm">مجوز این شبکه</string>
+    <string name="rt_trial_enroll_stale">نمایه یا شبکهٔ انتخابی تغییر کرده است. دوباره بازبینی کنید.</string>
+    <string name="rt_trial_enroll_failed">صدور مجوز RustTier ممکن نشد. نمایه، شناسهٔ شبکه و محدوده‌های خصوصی را بررسی کنید.</string>
+    <string name="rt_trial_enroll_saved">مجوز RustTier ذخیره شد. پس از آمادگی از صفحهٔ اصلی وصل شوید.</string>
+    <string name="proxy_group_retest_failed">آزمون دوبارهٔ گروه کامل نشد. نتیجهٔ گره‌ها در پایین است.</string>
+    <string name="proxy_adaptive_conflict">موتور تداخل گزارش کرد</string>
+    <string name="proxy_adaptive_setup_timeout">مهلت اتصال یا برقراری TLS تمام شد</string>
+    <string name="proxy_adaptive_transfer_timeout">مهلت انتقال تمام شد</string>
+    <string name="proxy_adaptive_receipt_timeout">مهلت تأیید سایت تمام شد</string>
+    <string name="proxy_adaptive_upload_timeout">مهلت بارگذاری یا تأیید سایت تمام شد</string>
+    <string name="proxy_adaptive_controller_timeout">مهلت پاسخ موتور تمام شد</string>
+    <string name="proxy_adaptive_site_rejected">سایت آزمون درخواست را رد کرد</string>
+    <string name="proxy_adaptive_partial">دریافت جزئی</string>
+    <string name="settings_boot_notification_channel">هشدارهای اتصال هنگام راه‌اندازی</string>
+    <string name="settings_boot_save_failed">تنظیم راه‌اندازی ذخیره نشد.</string>
+    <string name="perapp_import_no_matches">هیچ‌یک از %1$d برنامه در دسترس نیست. انتخاب شما حفظ شد.</string>
+    <string name="proxy_adaptive_over_budget">آزمایش اجرا نشد. برای هر آزمایش گروهی حداکثر چهار جهت انتخاب کنید.</string>
+    <string name="proxy_adaptive_unconfirmed">تأیید اندازه‌گیری با این هسته ممکن نبود.</string>
+    <string name="proxy_adaptive_empty_body">پاسخ خالی · %1$d بایت · HTTP %2$d</string>
+    <string name="proxy_adaptive_short_body">بارگیری ناقص · %1$d بایت · HTTP %2$d</string>
+    <string name="proxy_adaptive_confirmed_bytes">تأیید %1$d بایت · HTTP %2$d</string>
+    <string name="home_vpn_permission_declined">مجوز VPN داده نشد. برای تلاش دوباره روی کلید بزنید.</string>
+    <string name="settings_tun_active_and_saved">فعال: \u2068%1$s\u2069. ذخیره‌شده برای اتصال دوباره: \u2068%2$s\u2069</string>
+    <string name="settings_tun_saved_ranges">محدوده‌های ذخیره‌شده: \u2068%1$s\u2069 · \u2068%2$s\u2069</string>
+    <string name="settings_tun_save_for_reconnect">ذخیره برای اتصال بعدی</string>
+    <string name="home_vpn_stop_refused">درخواست توقف VPN پذیرفته نشد. دوباره تلاش کنید یا در تنظیمات VPN اتصال را قطع کنید.</string>
 </resources>

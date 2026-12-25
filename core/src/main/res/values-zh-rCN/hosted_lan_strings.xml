@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vpn_rusttier_address_lan_conflict">RustTier 分配给这台手机的 IP 地址与它在当前局域网上的 IP 地址相同。请切换网络或修改分配地址后重试。</string>
+</resources>

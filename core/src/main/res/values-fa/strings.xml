@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">meowz-android</string>
+    <string name="app_name">MeowZ</string>
     <string name="notification_channel_vpn">وضعیت VPN</string>
     <string name="notification_connecting">در حال اتصال…</string>
     <string name="notification_stop">توقف</string>
@@ -12,4 +12,20 @@
     <string name="notification_compact_traffic">\u2068%1$s\u2069 · مجموع \u2068%2$s\u2069</string>
     <string name="notification_proxy_totals">مجموع meowz ↑ \u2068%1$s\u2069  ↓ \u2068%2$s\u2069</string>
     <string name="notification_connected_duration">مدت اتصال \u2068%1$s\u2069</string>
+    <string name="tun_start_permission">\u200FAndroid مجوز VPN را نداد.</string>
+    <string name="tun_start_overlap">محدودهٔ TUN با شبکهٔ محلی هم‌پوشانی دارد.</string>
+    <string name="tun_start_android">\u200FAndroid نتوانست رابط VPN را ایجاد کند.</string>
+    <string name="tun_start_native">پردازش بسته‌های VPN شروع نشد.</string>
+    <string name="tun_start_rusttier">\u200FRustTier روی رابط VPN شروع نشد.</string>
+    <string name="tun_start_physical">شبکهٔ فیزیکی برای شروع اتصال در دسترس نبود.</string>
+    <string name="vpn_start_select_profile">ابتدا یک اشتراک یا نمایهٔ محلی انتخاب کنید.</string>
+    <string name="vpn_start_pipeline_failed">مسیریابی ترافیک VPN شروع نشد.</string>
+    <string name="vpn_start_core_failed">هستهٔ پراکسی شروع نشد.</string>
+    <string name="vpn_proxy_reader_stopped">پردازش بسته‌های پراکسی متوقف شد.</string>
+    <string name="vpn_permission_revoked">مجوز VPN لغو شد.</string>
+    <string name="vpn_rusttier_app_rules_need_direct">قواعد برنامهٔ RustTier به مسیر مستقیم در دسترس نیاز دارند.</string>
+    <string name="vpn_rusttier_app_rules_empty">قواعد کنونی RustTier به هیچ برنامه‌ای اجازه نمی‌دهند. انتخاب را بررسی و دوباره وصل شوید.</string>
+    <string name="vpn_app_capture_unavailable">اعمال انتخاب فعلی برنامه‌ها ممکن نبود.</string>
+    <string name="vpn_rusttier_app_rules_invalid">خواندن قواعد برنامه‌های RustTier ممکن نبود.</string>
+    <string name="vpn_proxy_app_rules_empty">قواعد کنونی پراکسی به هیچ برنامه‌ای اجازه نمی‌دهند. انتخاب را بررسی و دوباره وصل شوید.</string>
 </resources>

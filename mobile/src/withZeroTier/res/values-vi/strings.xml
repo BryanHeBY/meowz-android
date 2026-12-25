@@ -1,14 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="tab_zerotier">ZeroTier</string>
-    <string name="zt_apps_title">Định tuyến theo ứng dụng ZeroTier</string>
+    <string name="tab_zerotier">RustTier</string>
+    <string name="zt_apps_title">Định tuyến theo ứng dụng RustTier</string>
     <string name="zt_apps_mode_all">Mọi ứng dụng đều có thể sử dụng</string>
     <string name="zt_apps_mode_allow">Chỉ ứng dụng đã chọn được phép (danh sách cho phép)</string>
-    <string name="zt_apps_mode_exclude">Ứng dụng đã chọn bỏ qua ZeroTier (danh sách chặn)</string>
-    <string name="zt_apps_scope">Chỉ ảnh hưởng đến các tuyến ZeroTier, không thay đổi quy tắc meowz.</string>
-    <string name="zt_apps_none_allowed">Chưa chọn ứng dụng: không ứng dụng nào có thể dùng ZeroTier.</string>
+    <string name="zt_apps_mode_exclude">Ứng dụng đã chọn bỏ qua RustTier (danh sách chặn)</string>
+    <string name="zt_apps_scope">Chỉ ảnh hưởng đến các tuyến RustTier, không thay đổi quy tắc meowz.</string>
+    <string name="zt_apps_none_allowed">Chưa chọn ứng dụng: không ứng dụng nào có thể dùng RustTier.</string>
     <string name="home_proxy_forwarding">Chuyển tiếp lưu lượng meowz</string>
-    <string name="home_proxy_forwarding_scope">Chỉ áp dụng cho phiên VPN này. Khi tắt, lưu lượng do VPN xử lý mà không qua ZeroTier sẽ bị chặn, không đi trực tiếp.</string>
-    <string name="home_proxy_forwarding_requires_zt">Để tạm dừng meowz mà không dừng VPN, hãy kết nối ZeroTier trước.</string>
+    <string name="home_proxy_forwarding_scope">Chỉ áp dụng cho phiên VPN này. Khi tắt, lưu lượng do VPN xử lý mà không qua RustTier sẽ bị chặn, không đi trực tiếp.</string>
+    <string name="home_proxy_forwarding_requires_zt">Để tạm dừng meowz mà không dừng VPN, hãy kết nối RustTier trước.</string>
     <string name="home_proxy_forwarding_failed">Không thể thay đổi trạng thái chuyển tiếp của meowz.</string>
+    <string name="zt_networks">Mạng</string>
+    <string name="zt_peers">Nút ngang hàng</string>
+    <string name="zt_diagnostics">Chẩn đoán</string>
+    <string name="zt_copy_diagnostics">Sao chép chẩn đoán</string>
+    <string name="zt_moon_orbits">Quỹ đạo Moon</string>
+    <string name="zt_node_id">ID nút</string>
+    <string name="zt_network_id">ID mạng</string>
+    <string name="zt_vpn_addresses">Địa chỉ VPN</string>
+    <string name="zt_network_label">Tên cục bộ</string>
+    <string name="zt_edit_label">Sửa tên</string>
+    <string name="zt_add_network">Thêm mạng</string>
+    <string name="zt_mtu">MTU</string>
 </resources>
