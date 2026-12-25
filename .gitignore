@@ -47,3 +47,5 @@ fastlane/report.xml
 .codex-attachments/
 local-qa/
 core/src/main/jniLibs/
+__pycache__/
+*.pyc

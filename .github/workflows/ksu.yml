@@ -15,7 +15,25 @@ permissions:
   contents: read
 
 jobs:
+  resolve-kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      meowz_sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - name: Resolve single MeowZ dev commit SHA
+        id: resolve
+        run: |
+          sha=$(git ls-remote https://github.com/BryanHeBY/MeowZ.git refs/heads/dev | awk '{print $1}')
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Failed to resolve MeowZ dev SHA (got '$sha')"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Resolved MeowZ commit: $sha"
+
   ksu-daemon-host:
+    needs: resolve-kernel
     runs-on: ubuntu-24.04
     timeout-minutes: 30
 
@@ -25,11 +43,11 @@ jobs:
         with:
           path: meowz-android
 
-      - name: Checkout MeowZ (dev)
+      - name: Checkout MeowZ (${{ needs.resolve-kernel.outputs.meowz_sha }})
         uses: actions/checkout@v4
         with:
           repository: BryanHeBY/MeowZ
-          ref: dev
+          ref: ${{ needs.resolve-kernel.outputs.meowz_sha }}
           path: MeowZ
           persist-credentials: false
 
@@ -64,10 +82,13 @@ jobs:
       - name: Unit & integration tests
         run: cargo test --manifest-path meowz-android/ksu-daemon/Cargo.toml
 
-      - name: Verify packaging shell scripts
-        run: python3 meowz-android/packaging/android-kernelsu/test_package.py
+      - name: Verify packaging shell scripts and APK validator tests
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 meowz-android/packaging/android-kernelsu/test_package.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest meowz-android/tools/test_verify_android_edition.py
 
   ksu-module-package:
+    needs: resolve-kernel
     runs-on: ubuntu-24.04
     timeout-minutes: 45
 
@@ -77,11 +98,11 @@ jobs:
         with:
           path: meowz-android
 
-      - name: Checkout MeowZ (dev)
+      - name: Checkout MeowZ (${{ needs.resolve-kernel.outputs.meowz_sha }})
         uses: actions/checkout@v4
         with:
           repository: BryanHeBY/MeowZ
-          ref: dev
+          ref: ${{ needs.resolve-kernel.outputs.meowz_sha }}
           path: MeowZ
           persist-credentials: false
 
@@ -166,6 +187,8 @@ jobs:
             --expected-apk "$RUNNER_TEMP/meowz-ksu-test.apk"
           bt="$ANDROID_HOME/build-tools/36.0.0"
           "$bt/apksigner" verify --print-certs "$RUNNER_TEMP/meowz-ksu-test.apk" | grep "SHA-256"
+          echo "MEOWZ_COMMIT=${{ needs.resolve-kernel.outputs.meowz_sha }}"
+          echo "MEOWZ_ANDROID_COMMIT=${{ github.sha }}"
           sha256sum "$RUNNER_TEMP/meowz-ksu-test.apk" \
             meowz-android/ksu-daemon/target/aarch64-linux-android/release/meowz-daemon \
             meowz-android/ksu-daemon/target/meowz-ksu-module.zip

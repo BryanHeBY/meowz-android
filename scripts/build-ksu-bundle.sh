@@ -88,11 +88,11 @@ ALIGNED_TMP=$(mktemp "$OUT_DIR/.aligned.XXXXXX.apk")
 trap 'rm -f "$ALIGNED_TMP"' EXIT
 
 "$BT_DIR/zipalign" -P 16 -f 4 "$APK_INPUT" "$ALIGNED_TMP"
-"$BT_DIR/apksigner" sign \
+KS_PASS="$KS_PASS" KS_KEY_PASS="$KS_KEY_PASS" "$BT_DIR/apksigner" sign \
     --ks "$KS_PATH" \
-    --ks-pass "pass:$KS_PASS" \
+    --ks-pass env:KS_PASS \
     --ks-key-alias "$KS_ALIAS" \
-    --key-pass "pass:$KS_KEY_PASS" \
+    --key-pass env:KS_KEY_PASS \
     --v4-signing-enabled false \
     --out "$STANDALONE_APK" \
     "$ALIGNED_TMP"
@@ -102,6 +102,14 @@ CERT_SHA256=$(printf '%s\n' "$CERT_OUTPUT" | awk '/Signer #1 certificate SHA-256
 if [[ -z "$CERT_SHA256" ]]; then
     echo "Failed to extract signer certificate SHA-256" >&2
     exit 1
+fi
+if [[ -n "${EXPECTED_CERT_SHA256:-}" ]]; then
+    NORM_EXPECTED=$(printf '%s' "$EXPECTED_CERT_SHA256" | tr '[:upper:]' '[:lower:]' | tr -d ': ')
+    NORM_ACTUAL=$(printf '%s' "$CERT_SHA256" | tr '[:upper:]' '[:lower:]' | tr -d ': ')
+    if [[ "$NORM_EXPECTED" != "$NORM_ACTUAL" ]]; then
+        echo "Certificate SHA-256 mismatch: expected $NORM_EXPECTED, got $NORM_ACTUAL" >&2
+        exit 1
+    fi
 fi
 python3 "$REPO_ROOT/tools/verify-android-edition.py" ksu "$STANDALONE_APK" --aapt "$BT_DIR/aapt" "${VERIFY_ARGS[@]}"
 
@@ -122,9 +130,11 @@ cp -f "$MODULE_ZIP" "$REPO_ROOT/ksu-daemon/target/meowz-ksu-module.zip"
 echo "=== [4/4] Verifying ZIP integrity & byte-identical APK ==="
 python3 "$REPO_ROOT/packaging/android-kernelsu/test_package.py" "$MODULE_ZIP" --expected-apk "$STANDALONE_APK"
 
+MEOWZ_DIR="${MEOWZ_DIR:-$REPO_ROOT/../MeowZ}"
+MEOWZ_SHA=$(git -C "$MEOWZ_DIR" rev-parse HEAD 2>/dev/null || echo "unknown")
 BADGING=$("$BT_DIR/aapt" dump badging "$STANDALONE_APK")
 RECEIPT_PATH="$OUT_DIR/BUILD_RECEIPT.json"
-python3 - "$RECEIPT_PATH" "$GIT_SHA" "$VERSION" "$BUILD_TYPE" "$SIGNING_SOURCE" "$CERT_SHA256" \
+python3 - "$RECEIPT_PATH" "$GIT_SHA" "$MEOWZ_SHA" "$VERSION" "$BUILD_TYPE" "$SIGNING_SOURCE" "$CERT_SHA256" \
     "$STANDALONE_APK" "$DAEMON_BIN" "$MODULE_ZIP" "$BADGING" <<'PY'
 import hashlib
 import json
@@ -136,6 +146,7 @@ from zipfile import ZipFile
 (
     receipt_path,
     git_sha,
+    meowz_sha,
     version,
     build_type,
     signing_source,
@@ -164,6 +175,7 @@ assert embedded_sha == apk_sha, "Embedded APK digest does not match standalone A
 
 receipt = {
     "gitCommit": git_sha,
+    "meowzKernelCommit": meowz_sha,
     "moduleVersion": version,
     "buildType": build_type,
     "packageId": package_id,

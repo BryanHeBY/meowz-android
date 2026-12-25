@@ -147,7 +147,8 @@ rules:
 SUBEOF
 
 printf '%s\n' 'meowz-android VPN HTTP probe' > "$SUB_DIR/vpn-probe.txt"
-python3 -m http.server "$SUB_PORT" --directory "$SUB_DIR" &
+HTTPD_LOG="$SUB_DIR/httpd.log"
+python3 -u -m http.server "$SUB_PORT" --directory "$SUB_DIR" >"$HTTPD_LOG" 2>&1 &
 HTTPD_PID=$!
 sleep 1
 kill -0 "$HTTPD_PID" 2>/dev/null || fail "HTTP server failed to start"
@@ -431,9 +432,11 @@ info "Step 8: Verifying VPN connection..."
 # engine can take well over 30s on a cold or heavily loaded emulator, and a
 # blind sleep turns that into a spurious "tun0 not found".
 info "  Waiting for tun0 (up to ${TUN_WAIT_SECS:-60}s)..."
+TUN_UP_AT=""
 for i in $(seq 1 "${TUN_WAIT_SECS:-60}"); do
     if "$ADB" shell ip addr show tun0 2>/dev/null | grep -q "inet "; then
         info "  tun0 is up after ${i}s"
+        TUN_UP_AT=$(date +%s)
         break
     fi
     sleep 1
@@ -469,12 +472,35 @@ fi
 
 ensure_emulator
 info "  Test 3: HTTP through the VPN..."
-HTTP_OUT=$("$ADB" shell "{ printf 'GET /vpn-probe.txt HTTP/1.0\r\nHost: $PROBE_HOST\r\nConnection: close\r\n\r\n'; sleep 2; } | nc -w 8 $PROBE_IP $SUB_PORT" | tr -d '\r' || true)
+HTTP_START=$(date +%s)
+HTTP_RAW_FILE="$SUB_DIR/http-response.txt"
+HTTP_NC_RC=0
+if ! "$ADB" shell "{ printf 'GET /vpn-probe.txt HTTP/1.0\r\nHost: $PROBE_HOST\r\nConnection: close\r\n\r\n'; sleep 2; } | nc -w 8 $PROBE_IP $SUB_PORT" >"$HTTP_RAW_FILE" 2>&1; then
+    HTTP_NC_RC=$?
+fi
+HTTP_END=$(date +%s)
+HTTP_OUT=$(tr -d '\r' < "$HTTP_RAW_FILE")
+HTTP_STATUS=$(printf '%s\n' "$HTTP_OUT" | grep -E '^HTTP/' | head -n 1 || true)
+HTTP_BYTES=$(wc -c < "$HTTP_RAW_FILE" | tr -d ' ')
+HTTP_ELAPSED=$((HTTP_END - HTTP_START))
+SINCE_TUN="unknown"
+if [[ -n "$TUN_UP_AT" ]]; then
+    SINCE_TUN="$((HTTP_START - TUN_UP_AT))s"
+fi
 TEST_NAMES+=("VPN HTTP response")
 if grep -qE '^HTTP/1\.[01] 200 ' <<< "$HTTP_OUT" && grep -Fxq 'meowz-android VPN HTTP probe' <<< "$HTTP_OUT"; then
     TEST_RESULTS+=("PASS"); TEST_DETAILS+=("local fixture returned"); PASS=$((PASS + 1))
 else
-    TEST_RESULTS+=("FAIL"); TEST_DETAILS+=("missing fixture response")
+    TEST_RESULTS+=("FAIL"); TEST_DETAILS+=("rc=$HTTP_NC_RC status=${HTTP_STATUS:-none} len=$HTTP_BYTES")
+    info "  HTTP probe diagnostics: nc_rc=$HTTP_NC_RC elapsed=${HTTP_ELAPSED}s since_tun_up=$SINCE_TUN status='${HTTP_STATUS:-none}' bytes=$HTTP_BYTES"
+    info "  HTTP raw response (first 20 lines):"
+    head -n 20 "$HTTP_RAW_FILE" | sed 's/^/    /' || true
+    info "  Fixture HTTP server log (matching /vpn-probe.txt):"
+    grep -n "vpn-probe" "$HTTPD_LOG" | sed 's/^/    /' || info "    (no /vpn-probe.txt request received by fixture server)"
+    info "  Fixture HTTP server tail:"
+    tail -n 20 "$HTTPD_LOG" | sed 's/^/    /' || true
+    info "  Recent proxy/tunnel logcat lines:"
+    grep -iE "vpn-smoke|vpn-probe|test-ss|MATCH|dial" "$LOGCAT_FILE" | tail -n 20 | sed 's/^/    /' || true
 fi
 
 # Stop logcat collection

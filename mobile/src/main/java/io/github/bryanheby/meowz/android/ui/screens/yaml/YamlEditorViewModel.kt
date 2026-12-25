@@ -7,6 +7,7 @@ import io.github.bryanheby.meowz.android.analytics.Analytics
 import io.github.bryanheby.meowz.android.contract.MeowzConfigValidator
 import io.github.bryanheby.meowz.android.contract.MeowzProfileStore
 import io.github.bryanheby.meowz.android.ui.nav.Dest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -75,14 +76,21 @@ class YamlEditorViewModel(
 
     init {
         viewModelScope.launch {
-            val profile = profiles.getById(profileId)
-            _profileName.value = profile?.name.orEmpty()
-            // Before the text: the editor view is created once, when the text
-            // arrives, and takes its editability from that first composition.
-            _readOnly.value = profile?.url.orEmpty().isNotEmpty()
-            _initialText.value = profile?.yamlContent.orEmpty()
-            _canRevert.value = !profile?.yamlBackup.isNullOrEmpty() &&
-                profile?.yamlBackup != profile?.yamlContent
+            try {
+                val profile = profiles.getById(profileId)
+                _profileName.value = profile?.name.orEmpty()
+                // Before the text: the editor view is created once, when the text
+                // arrives, and takes its editability from that first composition.
+                _readOnly.value = profile?.url.orEmpty().isNotEmpty()
+                _initialText.value = profile?.yamlContent.orEmpty()
+                _canRevert.value = !profile?.yamlBackup.isNullOrEmpty() &&
+                    profile?.yamlBackup != profile?.yamlContent
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                saveError.value = error.message?.takeIf(String::isNotBlank) ?: error::class.java.simpleName
+                _initialText.value = ""
+            }
         }
     }
 
@@ -108,13 +116,17 @@ class YamlEditorViewModel(
                 }
                 profiles.updateYaml(profileId, text)
                 analytics.profileYamlEdit()
-                val backup = profiles.getById(profileId)?.yamlBackup
+                val backup = runCatching { profiles.getById(profileId)?.yamlBackup }.getOrNull()
                 _canRevert.value = !backup.isNullOrEmpty() && backup != text
                 _initialText.value = text
                 if (revision == editRevision) {
                     _dirty.value = false
                     onDone()
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                saveError.value = error.message?.takeIf(String::isNotBlank) ?: error::class.java.simpleName
             } finally {
                 saving = false
             }
@@ -122,13 +134,23 @@ class YamlEditorViewModel(
     }
 
     fun revert(onDone: (String) -> Unit) {
+        if (saving) return
+        saving = true
         viewModelScope.launch {
-            val reverted = profiles.revertYaml(profileId)
-            analytics.profileYamlRevert()
-            _initialText.value = reverted
-            _dirty.value = false
-            _canRevert.value = false
-            onDone(reverted)
+            try {
+                val reverted = profiles.revertYaml(profileId)
+                analytics.profileYamlRevert()
+                _initialText.value = reverted
+                _dirty.value = false
+                _canRevert.value = false
+                onDone(reverted)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                saveError.value = error.message?.takeIf(String::isNotBlank) ?: error::class.java.simpleName
+            } finally {
+                saving = false
+            }
         }
     }
 
@@ -143,13 +165,20 @@ class YamlEditorViewModel(
         if (duplicating) return
         duplicating = true
         viewModelScope.launch {
-            val copy = profiles.duplicate(profileId, name)
-            if (copy == null) {
+            try {
+                val copy = profiles.duplicate(profileId, name)
+                if (copy == null) {
+                    return@launch
+                }
+                analytics.profileDuplicate()
+                onDone(copy.id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                saveError.value = error.message?.takeIf(String::isNotBlank) ?: error::class.java.simpleName
+            } finally {
                 duplicating = false
-                return@launch
             }
-            analytics.profileDuplicate()
-            onDone(copy.id)
         }
     }
 
