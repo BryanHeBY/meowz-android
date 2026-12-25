@@ -13,7 +13,10 @@ internal class HostedProxyQueueRecovery(
         this.attachment == attachment && failedAttachment == attachment
 
     /** Owned by one installation and engine, rather than by an individual failed queue. */
-    class Budget(private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000L }) {
+    class Budget(
+        internal val maxAttempts: Int = DEFAULT_MAX_ATTEMPTS,
+        private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000L },
+    ) {
         private var path: Any? = null
         private var attempts = 0
         private var restoredAt: Long? = null
@@ -30,7 +33,7 @@ internal class HostedProxyQueueRecovery(
                 path = currentPath
                 attempts = 0
             }
-            if (attempts >= MAX_ATTEMPTS) return null
+            if (attempts >= maxAttempts) return null
             return ++attempts
         }
 
@@ -68,13 +71,18 @@ internal class HostedProxyQueueRecovery(
                 return true
             }
             if (currentPath() != path) continue
-            if (attempt >= MAX_ATTEMPTS) return false
-            delay(250L * attempt)
+            if (attempt >= budget.maxAttempts) return false
+            delay(backoffDelayMs(attempt))
         }
         return true
     }
 
     private companion object {
-        const val MAX_ATTEMPTS = 3
+        const val DEFAULT_MAX_ATTEMPTS = 5
+        const val BASE_BACKOFF_MS = 250L
+        const val MAX_BACKOFF_MS = 2_000L
+
+        fun backoffDelayMs(attempt: Int): Long =
+            (BASE_BACKOFF_MS * (1L shl (attempt - 1).coerceAtMost(3))).coerceAtMost(MAX_BACKOFF_MS)
     }
 }

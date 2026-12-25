@@ -337,4 +337,79 @@ class PhysicalNetworkEpochsTest {
         successor.select("a")
         assertFalse(successor.isCurrent(first))
     }
+
+    @Test
+    fun dnsOnlyUpdatePreservesProxyEgressEpochWithoutFlickerWhileFencingLossAndEgressChanges() {
+        var accept = true
+        var acceptReset = true
+        var insideDnsOnlyPublish: Pair<Long, PhysicalNetworkEpochs.EgressPath<String>?>? = null
+        var insideEgressChangePublish: Pair<Long, PhysicalNetworkEpochs.EgressPath<String>?>? = null
+        var captureDnsOnly = false
+        var captureEgress = false
+        lateinit var observed: PhysicalNetworkEpochs<String>
+        observed = PhysicalNetworkEpochs(
+            onEgressChanged = { _, _ -> acceptReset },
+            publishRevision = { _, _ ->
+                if (captureDnsOnly) {
+                    insideDnsOnlyPublish = observed.proxyEgressEpoch to observed.currentEgressPath()
+                }
+                if (captureEgress) {
+                    insideEgressChangePublish = observed.proxyEgressEpoch to observed.currentEgressPath()
+                }
+                accept
+            },
+        )
+        observed.select("wifi")
+        observed.update("wifi", links())
+        val initialEpoch = observed.proxyEgressEpoch
+        val initialPath = requireNotNull(observed.currentEgressPath())
+        assertTrue(initialEpoch > 0L)
+        assertTrue(observed.isCurrentEgressPath(initialPath))
+
+        captureDnsOnly = true
+        assertEquals(UnderlayChange.DnsOnly, observed.update("wifi", links(servers = listOf("198.51.100.53"))))
+        captureDnsOnly = false
+        assertEquals(initialEpoch to initialPath, insideDnsOnlyPublish)
+        assertEquals(initialEpoch, observed.proxyEgressEpoch)
+        assertTrue(observed.isCurrentEgressPath(initialPath))
+
+        // A rejected DNS-only publication must still fence the proxy egress path.
+        accept = false
+        assertEquals(UnderlayChange.DnsOnly, observed.update("wifi", links(privateActive = true)))
+        assertEquals(0L, observed.proxyEgressEpoch)
+        assertNull(observed.currentEgressPath())
+        assertFalse(observed.isCurrentEgressPath(initialPath))
+
+        accept = true
+        observed.update("wifi", links(privateActive = true))
+        val restoredPath = requireNotNull(observed.currentEgressPath())
+        assertEquals(initialEpoch, observed.proxyEgressEpoch)
+        assertTrue(observed.isCurrentEgressPath(restoredPath))
+
+        // Egress change fences immediately before publishRevision runs.
+        captureEgress = true
+        acceptReset = false
+        assertEquals(UnderlayChange.Egress, observed.update("wifi", links(gateway = "192.0.2.99", privateActive = true)))
+        captureEgress = false
+        assertEquals(0L to null, insideEgressChangePublish)
+        assertEquals(0L, observed.proxyEgressEpoch)
+        assertNull(observed.currentEgressPath())
+
+        acceptReset = true
+        observed.update("wifi", links(gateway = "192.0.2.99", privateActive = true))
+        val newEgressPath = requireNotNull(observed.currentEgressPath())
+        assertTrue(newEgressPath.egressEpoch > initialEpoch)
+        assertFalse(observed.isCurrentEgressPath(initialPath))
+
+        observed.selecting("cell")
+        assertEquals(0L, observed.proxyEgressEpoch)
+        assertNull(observed.currentEgressPath())
+
+        observed.select("cell")
+        val cellPath = requireNotNull(observed.currentEgressPath())
+        assertEquals("cell", cellPath.network)
+        observed.retire()
+        assertEquals(0L, observed.proxyEgressEpoch)
+        assertNull(observed.currentEgressPath())
+    }
 }

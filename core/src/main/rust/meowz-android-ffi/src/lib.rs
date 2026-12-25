@@ -139,6 +139,7 @@ struct Run {
     dns: live_dns::Dns,
     dns_generation: u64,
     network_generation: u64,
+    egress_fence_epoch: u64,
     data_dir: String,
     stats: Option<(Instant, i64, i64)>,
 }
@@ -366,6 +367,7 @@ fn start(options: StartOptions, mut dns: live_dns::Dns, host: Arc<host::Host>) -
         dns,
         dns_generation: 0,
         network_generation: 0,
+        egress_fence_epoch: 0,
         data_dir: home,
         stats: None,
     };
@@ -530,15 +532,19 @@ core_jni! { fn nativeValidateConfig(mut env: JNIEnv, _class: JClass, yaml: JStri
     })())
 } }
 
-core_jni! { fn nativeAdvanceDirectDnsForRun(mut env: JNIEnv, _class: JClass, ticket: JString, revision: jlong, _available: jboolean) -> jboolean {
+core_jni! { fn nativeAdvanceDirectDnsForRun(mut env: JNIEnv, _class: JClass, ticket: JString, revision: jlong, available: jboolean) -> jboolean {
     let Ok(ticket) = read(&mut env, &ticket) else { return JNI_FALSE; };
     let Ok(revision) = u64::try_from(revision) else { return JNI_FALSE; };
     let mut slot = RUN.lock();
     let Some(run) = slot.as_mut().filter(|run| run.ready() && run.matches(&ticket)) else { return JNI_FALSE; };
     if unsafe { meowz_engine_set_network_generation(run.engine, revision) } != OK { return JNI_FALSE; }
     run.dns_generation = revision;
+    hosted_proxy_packets::advance_egress_fence_for_availability(
+        &mut run.egress_fence_epoch,
+        available != JNI_FALSE,
+    );
     #[cfg(meowz_rusttier_private_trial)]
-    if _available == JNI_FALSE {
+    if available == JNI_FALSE {
         if let Some(worker) = run.attachment.as_ref().and_then(|a|a.private_worker.as_ref()) {
             worker.fence();
         }
@@ -570,6 +576,7 @@ fn reset_outbound_for_run(
         return false;
     }
     run.network_generation = generation;
+    run.egress_fence_epoch = run.egress_fence_epoch.wrapping_add(1);
     #[cfg(meowz_rusttier_private_trial)]
     if let Some(worker) = run
         .attachment

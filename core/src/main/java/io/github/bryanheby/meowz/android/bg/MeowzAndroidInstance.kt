@@ -157,6 +157,10 @@ class MeowzAndroidInstance(profile: ClashProfile) {
     }
     internal fun isCurrentDirectDnsPath(path: PhysicalNetworkEpochs.Path<Network>): Boolean =
         physicalPaths?.isCurrent(path) == true
+    internal fun proxyEgressPath(): PhysicalNetworkEpochs.EgressPath<Network>? =
+        physicalPaths?.currentEgressPath()
+    internal fun isCurrentProxyEgressPath(path: PhysicalNetworkEpochs.EgressPath<Network>): Boolean =
+        physicalPaths?.isCurrentEgressPath(path) == true
     internal var controllerEndpoint: ControllerEndpoint? = null
         private set
 
@@ -301,9 +305,9 @@ class MeowzAndroidInstance(profile: ClashProfile) {
         Timber.d("MeowzAndroidInstance: tun2socks started")
     }
 
-    // A publication in progress has no usable path, even if the next DNS
-    // revision is already reserved. Existing queues detect this immediately.
-    internal fun hostedProxyRevision(): Long = directDnsPath()?.dnsEpoch ?: 0L
+    // A real egress transition or loss fences the proxy queue immediately,
+    // while DNS-only metadata refreshes preserve the live egress epoch.
+    internal fun hostedProxyRevision(): Long = physicalPaths?.proxyEgressEpoch ?: 0L
 
     internal fun hostedProxyQueue(config: String, attachment: Long): org.rusttier.android.MeowzHostedPacketActor.ProxyQueue {
         val revision = hostedProxyRevision()

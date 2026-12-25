@@ -12,15 +12,30 @@ const WOULD_BLOCK: meowz_status = MEOWZ_WOULD_BLOCK as _;
 pub(super) struct Wake {
     fd: OwnedFd,
     network_generation: u64,
-    dns_generation: u64,
+    egress_fence_epoch: u64,
     mtu: u16,
     // Reuse the attachment-sized buffer under the existing RUN/attachment lease.
     // The readiness callback only touches the wake descriptor.
     packet_buffer: Mutex<Vec<i8>>,
 }
 
+pub(super) fn advance_egress_fence_for_availability(egress_fence_epoch: &mut u64, available: bool) {
+    if !available {
+        *egress_fence_epoch = egress_fence_epoch.wrapping_add(1);
+    }
+}
+
+fn wake_matches_run(
+    wake_network_gen: u64,
+    wake_egress_fence: u64,
+    run_network_gen: u64,
+    run_egress_fence: u64,
+) -> bool {
+    wake_network_gen == run_network_gen && wake_egress_fence == run_egress_fence
+}
+
 impl Wake {
-    fn create(network_generation: u64, dns_generation: u64, mtu: u16) -> Result<Self> {
+    fn create(network_generation: u64, egress_fence_epoch: u64, mtu: u16) -> Result<Self> {
         let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
         if fd < 0 {
             return Err(std::io::Error::last_os_error())
@@ -29,10 +44,19 @@ impl Wake {
         Ok(Self {
             fd: unsafe { OwnedFd::from_raw_fd(fd) },
             network_generation,
-            dns_generation,
+            egress_fence_epoch,
             mtu,
             packet_buffer: Mutex::new(vec![0; usize::from(mtu)]),
         })
+    }
+
+    fn matches_egress(&self, network_generation: u64, egress_fence_epoch: u64) -> bool {
+        wake_matches_run(
+            self.network_generation,
+            self.egress_fence_epoch,
+            network_generation,
+            egress_fence_epoch,
+        )
     }
 }
 
@@ -76,8 +100,7 @@ fn attachment<'a>(run: &'a Run, ticket: &str, id: jlong) -> Option<&'a Attachmen
         context.id == id
             && context.notify.load(Ordering::Acquire)
             && context.hosted_packet_wake.as_ref().is_some_and(|wake| {
-                wake.network_generation == run.network_generation
-                    && wake.dns_generation == run.dns_generation
+                wake.matches_egress(run.network_generation, run.egress_fence_epoch)
             })
     })
 }
@@ -100,7 +123,7 @@ core_jni! { fn nativeOpenHostedProxyPackets(
         let plan = tun_address_plan::Plan::read(&config, run.ipv6, tun_address_plan::supported())?;
         let mut context = Box::new(AttachmentContext {
             host: run.host.clone(), id, notify: AtomicBool::new(false),
-            hosted_packet_wake: Some(Wake::create(run.network_generation, run.dns_generation, mtu)?),
+            hosted_packet_wake: Some(Wake::create(run.network_generation, run.egress_fence_epoch, mtu)?),
             #[cfg(meowz_rusttier_private_trial)]
             private_packets_ready: Arc::new(tokio::sync::Notify::new()),
         });
@@ -227,5 +250,44 @@ mod tests {
         ] {
             assert!(configured_mtu(&json!({"hosted_packet_mtu": value})).is_err());
         }
+    }
+
+    #[test]
+    fn dns_only_advance_keeps_hosted_packet_wake_valid() {
+        let wake_net = 2u64;
+        let wake_fence = 10u64;
+        let mut run_fence = wake_fence;
+
+        advance_egress_fence_for_availability(&mut run_fence, true);
+        assert_eq!(run_fence, wake_fence);
+        assert!(wake_matches_run(wake_net, wake_fence, wake_net, run_fence));
+    }
+
+    #[test]
+    fn offline_fence_and_egress_reset_invalidate_hosted_packet_wake() {
+        let wake_net = 2u64;
+        let wake_fence = 10u64;
+        let mut run_fence = wake_fence;
+
+        advance_egress_fence_for_availability(&mut run_fence, false);
+        assert_eq!(run_fence, wake_fence + 1);
+        assert!(!wake_matches_run(wake_net, wake_fence, wake_net, run_fence));
+
+        // Even a same-generation outbound reset advances the fence.
+        let mut reset_fence = wake_fence;
+        reset_fence = reset_fence.wrapping_add(1);
+        assert!(!wake_matches_run(
+            wake_net,
+            wake_fence,
+            wake_net,
+            reset_fence
+        ));
+        // A network generation advance also invalidates even if fence matched.
+        assert!(!wake_matches_run(
+            wake_net,
+            wake_fence,
+            wake_net + 1,
+            wake_fence
+        ));
     }
 }

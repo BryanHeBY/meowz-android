@@ -23,6 +23,7 @@ internal class PhysicalNetworkEpochs<N : Any>(
     private val publishRevision: (Long, Boolean) -> Boolean = { _, _ -> true },
 ) {
     data class Path<N>(val network: N, val egressEpoch: Long, val dnsEpoch: Long, private val owner: Any)
+    data class EgressPath<N>(val network: N, val egressEpoch: Long, private val owner: Any)
 
     private val owner = Any()
     private var link: UnderlayLinks? = null
@@ -30,6 +31,9 @@ internal class PhysicalNetworkEpochs<N : Any>(
     var observedNetwork: N? = null
         private set
     private var egressEpoch = 0L
+    @Volatile var proxyEgressEpoch = 0L
+        private set
+    @Volatile private var publishedEgressPath: EgressPath<N>? = null
     @Volatile var dnsEpoch = 0L
         private set
     private var selected = false
@@ -38,6 +42,9 @@ internal class PhysicalNetworkEpochs<N : Any>(
 
     private val availability = MutableStateFlow<Path<N>?>(null)
     val current get() = availability.value
+
+    fun currentEgressPath(): EgressPath<N>? = publishedEgressPath
+    fun isCurrentEgressPath(path: EgressPath<N>): Boolean = publishedEgressPath == path
 
     suspend fun awaitCurrent(timeoutMillis: Long): Path<N>? =
         withTimeoutOrNull(timeoutMillis) { availability.filterNotNull().first() }
@@ -99,6 +106,13 @@ internal class PhysicalNetworkEpochs<N : Any>(
         // Native must accept this revision before it can see a reply on it.
         // Java DNS callbacks read current without taking this monitor. Fence
         // the old path before the synchronous native publication can block.
+        // DNS-only refreshes keep the published egress path live unless the
+        // revision publication itself is rejected.
+        val egressChanging = network == null || egressResetPending || proxyEgressEpoch != egressEpoch
+        if (egressChanging) {
+            proxyEgressEpoch = 0L
+            publishedEgressPath = null
+        }
         availability.value = null
         val revision = ++dnsEpoch
         val accepted = publishRevision(revision, network != null)
@@ -107,8 +121,16 @@ internal class PhysicalNetworkEpochs<N : Any>(
             // accepted notice, even if its LinkProperties are identical.
             if (!egressResetPending || onEgressChanged(network, revision)) {
                 egressResetPending = false
+                proxyEgressEpoch = egressEpoch
+                publishedEgressPath = EgressPath(network, egressEpoch, owner)
                 availability.value = Path(network, egressEpoch, revision, owner)
+            } else {
+                proxyEgressEpoch = 0L
+                publishedEgressPath = null
             }
+        } else {
+            proxyEgressEpoch = 0L
+            publishedEgressPath = null
         }
         // Wake the packet owner after publication; waking before the reset can
         // leave a newly opened queue asleep on the previous generation.

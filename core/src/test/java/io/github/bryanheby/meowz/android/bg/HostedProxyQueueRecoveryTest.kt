@@ -74,7 +74,17 @@ class HostedProxyQueueRecoveryTest {
             false
         }
         assertFalse(result)
-        assertEquals(3, attempts)
+        assertEquals(5, attempts)
+    }
+
+    @Test fun exponentialBackoffWaits250Then500Then1000Then2000AndRecoversOnFifthAttempt() = runTest {
+        val attemptTimes = mutableListOf<Long>()
+        val result = HostedProxyQueueRecovery(7).run({ true }, { 1 }, { 1 }) {
+            attemptTimes += testScheduler.currentTime
+            attemptTimes.size == 5
+        }
+        assertTrue(result)
+        assertEquals(listOf(0L, 250L, 750L, 1_750L, 3_750L), attemptTimes)
     }
 
     @Test fun explicitOffOrReplacedInstallationEndsAnOfflineWaitWithoutReopening() = runTest {
@@ -93,7 +103,7 @@ class HostedProxyQueueRecoveryTest {
     @Test fun successfulReplacementDoesNotResetTheBudgetForAnotherImmediateExit() = runTest {
         val budget = HostedProxyQueueRecovery.Budget { testScheduler.currentTime }
         var attempts = 0
-        repeat(3) { index ->
+        repeat(5) { index ->
             val recovered = HostedProxyQueueRecovery(7L + index, budget).run({ true }, { 1 }, { 1 }) {
                 attempts++
                 true
@@ -102,35 +112,35 @@ class HostedProxyQueueRecoveryTest {
             advanceTimeBy(29_999)
         }
 
-        assertFalse(HostedProxyQueueRecovery(10, budget).run({ true }, { 1 }, { 1 }) {
+        assertFalse(HostedProxyQueueRecovery(12, budget).run({ true }, { 1 }, { 1 }) {
             error("same path exhausted its budget across replacements")
         })
-        assertEquals(3, attempts)
+        assertEquals(5, attempts)
     }
 
     @Test fun aQueueThatWasStableForThirtySecondsRestoresTheBudget() = runTest {
         val budget = HostedProxyQueueRecovery.Budget { testScheduler.currentTime }
-        repeat(3) { index ->
+        repeat(5) { index ->
             assertTrue(HostedProxyQueueRecovery(7L + index, budget).run({ true }, { 1 }, { 1 }) { true })
         }
         advanceTimeBy(30_000)
 
         var attempts = 0
-        assertTrue(HostedProxyQueueRecovery(10, budget).run({ true }, { 1 }, { 1 }) {
-            ++attempts == 3
+        assertTrue(HostedProxyQueueRecovery(12, budget).run({ true }, { 1 }, { 1 }) {
+            ++attempts == 5
         })
-        assertEquals(3, attempts)
+        assertEquals(5, attempts)
     }
 
     @Test fun timeSpentWaitingOfflineDoesNotResetAnExhaustedBudget() = runTest {
         val budget = HostedProxyQueueRecovery.Budget { testScheduler.currentTime }
-        repeat(3) { index ->
+        repeat(5) { index ->
             assertTrue(HostedProxyQueueRecovery(7L + index, budget).run({ true }, { 1 }, { 1 }) { true })
         }
 
         var path: Int? = null
         val result = async {
-            HostedProxyQueueRecovery(10, budget).run({ true }, { path }, { path }) {
+            HostedProxyQueueRecovery(12, budget).run({ true }, { path }, { path }) {
                 error("offline waiting is not a healthy interval")
             }
         }
@@ -144,24 +154,24 @@ class HostedProxyQueueRecoveryTest {
 
     @Test fun aNewUsablePhysicalPathHasItsOwnBudget() = runTest {
         val budget = HostedProxyQueueRecovery.Budget { testScheduler.currentTime }
-        repeat(3) { index ->
+        repeat(5) { index ->
             assertTrue(HostedProxyQueueRecovery(7L + index, budget).run({ true }, { 1 }, { 1 }) { true })
         }
 
         var attempts = 0
-        assertTrue(HostedProxyQueueRecovery(10, budget).run({ true }, { 2 }, { 2 }) {
-            ++attempts == 3
+        assertTrue(HostedProxyQueueRecovery(12, budget).run({ true }, { 2 }, { 2 }) {
+            ++attempts == 5
         })
-        assertEquals(3, attempts)
+        assertEquals(5, attempts)
     }
 
     @Test fun aStalePathSnapshotCannotResetTheCurrentPathsBudget() = runTest {
         val budget = HostedProxyQueueRecovery.Budget { testScheduler.currentTime }
-        repeat(3) { index ->
+        repeat(5) { index ->
             assertTrue(HostedProxyQueueRecovery(7L + index, budget).run({ true }, { 1 }, { 1 }) { true })
         }
         var snapshots = 0
-        assertFalse(HostedProxyQueueRecovery(10, budget).run({ true }, { if (snapshots++ == 0) 2 else 1 }, { 1 }) {
+        assertFalse(HostedProxyQueueRecovery(12, budget).run({ true }, { if (snapshots++ == 0) 2 else 1 }, { 1 }) {
             error("only the actual current path can start a replacement")
         })
         assertEquals(2, snapshots)

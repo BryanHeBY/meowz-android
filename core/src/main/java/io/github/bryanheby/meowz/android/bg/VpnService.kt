@@ -1027,11 +1027,11 @@ class VpnService : BaseVpnService(), BaseService.Interface {
 
     /** The engine and the host receive independently ordered Android
      * notifications. Reuse a proxy-only TUN only on its actual current plan. */
-    private fun canReuseDirectProxyTun(installed: HostedInstallation, path: PhysicalNetworkEpochs.Path<Network>): Boolean {
+    private fun canReuseDirectProxyTun(installed: HostedInstallation, network: Network): Boolean {
         if (!supportsHostedRoutes(Build.VERSION.SDK_INT)) return true
         val observed = hostedPhysical.value ?: return false
-        if (observed.network != path.network || !sameHostedLan(installed.physicalLan, observed.links)) return false
-        val links = getSystemService(ConnectivityManager::class.java).getLinkProperties(path.network) ?: return false
+        if (observed.network != network || !sameHostedLan(installed.physicalLan, observed.links)) return false
+        val links = getSystemService(ConnectivityManager::class.java).getLinkProperties(network) ?: return false
         return sameHostedLan(installed.physicalLan, links)
     }
 
@@ -1059,10 +1059,14 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                         engine.awaitRustTierPhysicalPath(1_000)?.takeIf {
                             // A changed physical LAN requires the normal TUN plan
                             // transaction, not a restart on an outdated plan.
-                            installed.routes != null || canReuseDirectProxyTun(installed, it)
+                            installed.routes != null || canReuseDirectProxyTun(installed, it.network)
+                        }?.let { resolved ->
+                            engine.proxyEgressPath()?.takeIf {
+                                it.network == resolved.network && it.egressEpoch == resolved.egressEpoch
+                            }
                         }
                     },
-                    currentPath = engine::directDnsPath,
+                    currentPath = engine::proxyEgressPath,
                     replace = { path -> tunChanges.withLock { replaceHostedProxyQueue(recovery, engine, path) } },
                 )
                 if (!completed) tunChanges.withLock {
@@ -1088,12 +1092,12 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     private suspend fun replaceHostedProxyQueue(
         recovery: HostedProxyQueueRecovery,
         engine: MeowzAndroidInstance,
-        path: PhysicalNetworkEpochs.Path<Network>,
+        path: PhysicalNetworkEpochs.EgressPath<Network>,
     ): Boolean = withContext(kotlinx.coroutines.NonCancellable) {
         if (!currentProxyRecovery(recovery, engine)) return@withContext true
         val installed = checkNotNull(active)
         val owner = installed.routes?.owner
-        if (!engine.isCurrentDirectDnsPath(path)) return@withContext false
+        if (!engine.isCurrentProxyEgressPath(path)) return@withContext false
         if (!withContext(Dispatchers.IO) { engine.stopTun2Socks(recovery.attachment) }) return@withContext false
         if (owner == null) {
             ownedAttachment = 0
@@ -1101,10 +1105,10 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             failedProxyAttachment = 0
         }
         if (!currentProxyRecovery(recovery, engine)) return@withContext true
-        if (!engine.isCurrentDirectDnsPath(path)) return@withContext false
+        if (!engine.isCurrentProxyEgressPath(path)) return@withContext false
 
         if (owner == null) {
-            if (!canReuseDirectProxyTun(installed, path)) return@withContext false
+            if (!canReuseDirectProxyTun(installed, path.network)) return@withContext false
             val attached = try {
                 attachTun(installed.fd, installed.plan)
                 true
@@ -1114,7 +1118,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             recovery.attachment = ownedAttachment
             failedProxyAttachment = ownedAttachment
             if (!attached || !currentProxyRecovery(recovery, engine) ||
-                !engine.isCurrentDirectDnsPath(path) || !canReuseDirectProxyTun(installed, path) ||
+                !engine.isCurrentProxyEgressPath(path) || !canReuseDirectProxyTun(installed, path.network) ||
                 !engine.ownsTunAttachment(ownedAttachment)
             ) {
                 if (stopTunAttachment()) {
@@ -1143,10 +1147,10 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             }
         }
         val staged = replacement != null && currentProxyRecovery(recovery, engine) &&
-            engine.isCurrentDirectDnsPath(path) && replacement.isCurrent() &&
+            engine.isCurrentProxyEgressPath(path) && replacement.isCurrent() &&
             engine.ownsTunAttachment(replacementId) && owner.replaceProxyQueue(replacement)
-        val adopted = staged && replacement!!.awaitAdoption(1_000) == true &&
-            currentProxyRecovery(recovery, engine) && engine.isCurrentDirectDnsPath(path) &&
+        val adopted = staged && replacement!!.awaitAdoption(2_000) == true &&
+            currentProxyRecovery(recovery, engine) && engine.isCurrentProxyEgressPath(path) &&
             engine.ownsTunAttachment(replacementId) && owner.ownsProxyQueue(replacement)
         if (!adopted) {
             if (staged) owner.cancelProxyReplacement(checkNotNull(replacement))
@@ -1165,7 +1169,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         failedProxyAttachment = null
         data.setForwarding(ForwardingControl.PROXY or ForwardingControl.OVERLAY)
         publishModes()
-        android.util.Log.i("MeowzSharedVpn", "Proxy queue recovered attachment=$replacementId revision=${path.dnsEpoch}")
+        android.util.Log.i("MeowzSharedVpn", "Proxy queue recovered attachment=$replacementId egressEpoch=${path.egressEpoch}")
         FaultDiagnostics.record(FaultProcess.VPN, FaultKind.PROXY_QUEUE_RECOVERY, ProxyQueueRecoveryEvent.Restored.code)
         true
     }
