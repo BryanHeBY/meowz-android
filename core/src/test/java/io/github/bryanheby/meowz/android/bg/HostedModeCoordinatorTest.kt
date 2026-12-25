@@ -151,4 +151,26 @@ class HostedModeCoordinatorTest {
         for (sdk in listOf(24, 28, 29, 32)) assertFalse(supportsHostedRoutes(sdk))
         for (sdk in listOf(33, 36)) assertTrue(supportsHostedRoutes(sdk))
     }
+
+    @Test
+    fun nonRecoveryInstallClearsMatchingChannelFailuresWhileRecoveryPreservesThem() {
+        val coordinator = HostedModeCoordinator()
+        val proxy = coordinator.requestProxy(true)
+        coordinator.reject(proxy, Failure(Channel.System, "route_install_failed"), rollbackDesired = false)
+        assertEquals("route_install_failed", coordinator.proxyFailure)
+        assertEquals("route_install_failed", coordinator.systemFailure)
+
+        assertTrue(coordinator.installed(proxy, proxy.desired, recovery = false))
+        assertNull(coordinator.proxyFailure)
+        assertNull(coordinator.systemFailure)
+
+        val rt = coordinator.requestRustTier(id)
+        coordinator.reject(rt, Failure(Channel.RustTier, "route_install_failed"), rollbackDesired = false)
+        assertEquals("route_install_failed", coordinator.rustTierFailure)
+        assertTrue(coordinator.installed(rt, Mode(proxy = true), recovery = true))
+        assertEquals("route_install_failed", coordinator.rustTierFailure)
+
+        assertTrue(coordinator.installed(rt, rt.desired, recovery = false))
+        assertNull(coordinator.rustTierFailure)
+    }
 }

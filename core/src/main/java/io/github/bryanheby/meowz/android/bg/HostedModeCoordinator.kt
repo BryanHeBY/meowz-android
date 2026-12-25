@@ -90,6 +90,11 @@ internal class HostedModeCoordinator {
         installationGeneration = candidate.generation.takeIf { mode.hasTun }
         installationSequence = if (mode.hasTun) ++installationCounter else null
         installationCameFromRecovery = recovery && mode.hasTun
+        if (!recovery) {
+            if (mode.proxy == candidate.desired.proxy) proxyFailure = null
+            if (mode.rustTier == candidate.desired.rustTier) rustTierFailure = null
+            if (mode == candidate.desired) systemFailure = null
+        }
         return true
     }
 
