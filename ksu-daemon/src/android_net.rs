@@ -864,6 +864,27 @@ fn iface_matches_pattern(pattern: &str, name: &str) -> bool {
     }
 }
 
+pub fn should_include_route_in_bypass(
+    table: u32,
+    oif: Option<u32>,
+    bypass_indices: &HashSet<u32>,
+    exclude_table: u32,
+) -> bool {
+    if oif.is_some_and(|idx| bypass_indices.contains(&idx)) {
+        return true;
+    }
+    // Only include oif-less routes from non-system, non-netd custom tables (< 1000,
+    // e.g. RustTier table 250); never pull Android netd per-uplink tables (>= 1000)
+    // or routes explicitly bound to non-bypass uplinks like wlan0 / rmnet_data0.
+    oif.is_none()
+        && table != 0
+        && table < 1000
+        && table != 253
+        && table != 254
+        && table != 255
+        && table != exclude_table
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn discover_dynamic_bypass_cidrs(
     bypass_ifaces: &[String],
@@ -1429,15 +1450,7 @@ mod tun_routing {
                             _ => {}
                         }
                     }
-                    // Foreign non-system routing tables (e.g. RustTier table 250)
-                    // or routes whose egress device is a discovered bypass iface.
-                    let is_foreign_table = table != 0
-                        && table != 253
-                        && table != 254
-                        && table != 255
-                        && table != exclude_table;
-                    let is_bypass_oif = oif.is_some_and(|idx| bypass_indices.contains(&idx));
-                    if !is_foreign_table && !is_bypass_oif {
+                    if !should_include_route_in_bypass(table, oif, bypass_indices, exclude_table) {
                         continue;
                     }
                     match dst {
@@ -2490,5 +2503,58 @@ mod tests {
                 "missing default bypass pattern {pat}"
             );
         }
+    }
+
+    #[test]
+    fn route_bypass_filter_includes_rt_and_lxc_but_skips_netd_uplink_tables() {
+        let zt_idx = 11u32;
+        let lxc_idx = 12u32;
+        let wlan_idx = 21u32;
+        let rmnet_idx = 22u32;
+        let bypass_indices: HashSet<u32> = [zt_idx, lxc_idx].into_iter().collect();
+        let exclude_table = 251u32;
+
+        assert!(should_include_route_in_bypass(
+            250,
+            Some(zt_idx),
+            &bypass_indices,
+            exclude_table
+        ));
+        assert!(should_include_route_in_bypass(
+            254,
+            Some(lxc_idx),
+            &bypass_indices,
+            exclude_table
+        ));
+        assert!(should_include_route_in_bypass(
+            250,
+            None,
+            &bypass_indices,
+            exclude_table
+        ));
+        assert!(!should_include_route_in_bypass(
+            1021,
+            Some(rmnet_idx),
+            &bypass_indices,
+            exclude_table
+        ));
+        assert!(!should_include_route_in_bypass(
+            1020,
+            Some(wlan_idx),
+            &bypass_indices,
+            exclude_table
+        ));
+        assert!(!should_include_route_in_bypass(
+            1021,
+            None,
+            &bypass_indices,
+            exclude_table
+        ));
+        assert!(!should_include_route_in_bypass(
+            251,
+            None,
+            &bypass_indices,
+            exclude_table
+        ));
     }
 }
