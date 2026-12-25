@@ -293,6 +293,10 @@ pub struct KsuStatusResponse {
     pub traffic: KsuTrafficSummaryDto,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_stats: Option<KsuSessionStatsDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_profile_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apply_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

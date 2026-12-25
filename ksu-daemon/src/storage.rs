@@ -653,6 +653,7 @@ impl Store {
             .ok_or_else(|| StoreError::NotFound(format!("Profile {id} not found")))?;
         meta.name = name;
         meta.url = url;
+        meta.last_updated = now_millis().max(meta.last_updated.saturating_add(1));
         let dto = self.hydrate_profile_unlocked(meta);
         self.save_profiles_index_unlocked(&idx)?;
         Ok(dto)
@@ -753,33 +754,52 @@ impl Store {
             write_text_atomic(&backup_path, &current_yaml)?;
         }
         write_text_atomic(&self.profile_yaml_path(id), yaml_content)?;
-        meta.last_updated = now_millis();
+        meta.last_updated = now_millis().max(meta.last_updated.saturating_add(1));
         let dto = self.hydrate_profile_unlocked(meta);
         self.save_profiles_index_unlocked(&idx)?;
         Ok(dto)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_refreshed_profile(
         &self,
         id: i64,
         yaml_content: &str,
         user_info: Option<KsuSubscriptionUserInfoDto>,
+        expected_url: &str,
+        expected_last_updated: i64,
+        expected_yaml: &str,
         only_if_unedited: bool,
     ) -> Result<(String, Option<KsuProfileDto>), StoreError> {
+        if yaml_content.trim().is_empty() {
+            return Err(StoreError::InvalidInput(
+                "Subscription payload must not be empty".into(),
+            ));
+        }
         let _guard = self.lock.lock();
         let mut idx = self.load_profiles_index_unlocked()?;
         let Some(meta) = idx.profiles.iter_mut().find(|m| m.id == id) else {
             return Ok(("Removed".into(), None));
         };
-        if only_if_unedited && self.profile_backup_path(id).exists() {
+        if only_if_unedited && (!meta.auto_update || self.profile_backup_path(id).exists()) {
             return Ok(("Skipped".into(), Some(self.hydrate_profile_unlocked(meta))));
+        }
+        let current_yaml = read_text_nofollow(&self.profile_yaml_path(id)).unwrap_or_default();
+        if meta.url != expected_url
+            || meta.last_updated != expected_last_updated
+            || current_yaml != expected_yaml
+        {
+            return Ok((
+                "Superseded".into(),
+                Some(self.hydrate_profile_unlocked(meta)),
+            ));
         }
         write_text_atomic(&self.profile_yaml_path(id), yaml_content)?;
         let _ = fs::remove_file(self.profile_backup_path(id));
         if let Some(info) = user_info {
             meta.user_info = info;
         }
-        meta.last_updated = now_millis();
+        meta.last_updated = now_millis().max(meta.last_updated.saturating_add(1));
         let dto = self.hydrate_profile_unlocked(meta);
         self.save_profiles_index_unlocked(&idx)?;
         Ok(("Updated".into(), Some(dto)))

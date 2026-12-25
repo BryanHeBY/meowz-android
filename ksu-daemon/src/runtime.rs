@@ -127,7 +127,62 @@ enum ProbeSlot {
     Running(CancellationToken),
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct TrafficAccountant {
+    daily_tx: u64,
+    daily_rx: u64,
+    profile_tx: u64,
+    profile_rx: u64,
+}
+
+pub(crate) fn flush_traffic_accounting(
+    store: &Store,
+    profile_id: i64,
+    accountant: &Mutex<TrafficAccountant>,
+    total_tx: u64,
+    total_rx: u64,
+) {
+    let mut cursor = accountant.lock();
+    let daily_dtx = total_tx.saturating_sub(cursor.daily_tx);
+    let daily_drx = total_rx.saturating_sub(cursor.daily_rx);
+    if daily_dtx > 0 || daily_drx > 0 {
+        match store.add_daily_traffic(daily_dtx, daily_drx) {
+            Ok(()) => {
+                cursor.daily_tx = total_tx;
+                cursor.daily_rx = total_rx;
+            }
+            Err(err) => warn!("failed flushing daily traffic delta: {err:#}"),
+        }
+    }
+    let prof_dtx = total_tx.saturating_sub(cursor.profile_tx);
+    let prof_drx = total_rx.saturating_sub(cursor.profile_rx);
+    if prof_dtx > 0 || prof_drx > 0 {
+        match store.add_profile_traffic(profile_id, prof_dtx, prof_drx) {
+            Ok(()) => {
+                cursor.profile_tx = total_tx;
+                cursor.profile_rx = total_rx;
+            }
+            Err(err) => warn!("failed flushing profile {profile_id} traffic delta: {err:#}"),
+        }
+    }
+}
+
+pub(crate) async fn wait_tun_ready(
+    ready_rx: tokio::sync::oneshot::Receiver<()>,
+    timeout: Duration,
+) -> Result<()> {
+    match tokio::time::timeout(timeout, ready_rx).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => Err(anyhow!("Kernel TUN worker exited before signaling ready")),
+        Err(_) => Err(anyhow!(
+            "Kernel TUN worker timed out waiting for ready signal after {}s",
+            timeout.as_secs()
+        )),
+    }
+}
+
 struct RunningHandle {
+    run_id: String,
     profile_id: i64,
     actual_mode: KsuProxyMode,
     use_v6: bool,
@@ -151,8 +206,7 @@ struct RunningHandle {
     api_shutdown: CancellationToken,
     stop_token: CancellationToken,
     tasks: JoinSet<()>,
-    last_tx: u64,
-    last_rx: u64,
+    traffic_accountant: Arc<Mutex<TrafficAccountant>>,
 }
 
 pub struct EngineManager {
@@ -198,6 +252,12 @@ impl EngineManager {
         let stored = self.store.load_settings().unwrap_or_default();
         let snap = self.runtime_state.read().clone();
         let caps = self.capabilities.read().clone();
+        let selected_profile_id = self
+            .store
+            .get_selected_profile()
+            .ok()
+            .flatten()
+            .map(|p| p.id);
         KsuStatusResponse {
             daemon_version: DAEMON_VERSION.into(),
             engine_version: ENGINE_VERSION.into(),
@@ -209,6 +269,8 @@ impl EngineManager {
             settings: stored.settings,
             traffic: snap.traffic,
             session_stats: snap.session_stats,
+            selected_profile_id,
+            apply_error: None,
         }
     }
 
@@ -240,12 +302,72 @@ impl EngineManager {
     pub async fn reload(self: &Arc<Self>) -> Result<KsuStatusResponse> {
         let _guard = self.lifecycle_lock.lock().await;
         let current_profile = self.running.lock().await.as_ref().map(|h| h.profile_id);
-        if current_profile.is_some() {
+        if let Some(pid) = current_profile {
+            // Pre-validate the candidate profile BEFORE stopping the running
+            // engine so an invalid YAML leaves the last good version running.
+            self.prevalidate_profile_for_reload(pid)?;
             self.stop_locked().await;
-            self.start_locked(current_profile).await
+            self.start_locked(Some(pid)).await
         } else {
             Ok(self.status())
         }
+    }
+
+    fn prevalidate_profile_for_reload(&self, profile_id: i64) -> Result<()> {
+        let stored = self.store.load_settings()?;
+        let profile = self
+            .store
+            .get_profile(profile_id)?
+            .ok_or_else(|| anyhow!("Profile {profile_id} not found"))?;
+        let global_ov = self.store.load_override(None)?;
+        let profile_ov = self.store.load_override(Some(profile.id))?;
+        let effective_ov = profile_ov.with_inherited(&global_ov);
+        let dns_saved = self.store.load_dns()?;
+        let (dns_mode, dns_owner) =
+            if dns_saved.invalid || dns_saved.settings_json.trim().is_empty() {
+                (DnsUpstreams::Inherit, None)
+            } else {
+                DnsUpstreams::decode_scoped(&dns_saved.settings_json)
+                    .unwrap_or((DnsUpstreams::Inherit, None))
+            };
+        let effective_dns_mode = if dns_mode.require_scope(dns_owner, profile.id).is_ok() {
+            dns_mode
+        } else {
+            DnsUpstreams::Inherit
+        };
+        let (effective_yaml, _) = prepare_runtime_yaml(
+            &profile.yaml_content,
+            &effective_ov,
+            &effective_dns_mode,
+            &stored.settings,
+        )?;
+        let _ = meowz_config::parse_raw_yaml(&effective_yaml)
+            .context("parse effective runtime YAML")?;
+        Ok(())
+    }
+
+    pub(crate) async fn handle_unexpected_worker_exit(
+        self: &Arc<Self>,
+        exited_run_id: &str,
+        reason: String,
+    ) {
+        let _guard = self.lifecycle_lock.lock().await;
+        let matches = self
+            .running
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|h| h.run_id == exited_run_id);
+        if !matches {
+            return;
+        }
+        error!("active engine worker exited unexpectedly (run_id={exited_run_id}): {reason}");
+        self.store.record_fault("TUN_WORKER_EXITED", 1);
+        self.stop_locked().await;
+        let mut snap = self.runtime_state.write();
+        snap.state = KsuServiceState::Stopped;
+        snap.last_error = Some(reason);
+        snap.last_error_code = Some("worker_exited".into());
     }
 
     pub async fn apply_settings_patch(
@@ -265,6 +387,7 @@ impl EngineManager {
                 };
             }
         }
+        let mut apply_error: Option<String> = None;
         let running_profile = self.running.lock().await.as_ref().map(|h| h.profile_id);
         if let Some(pid) = running_profile {
             let restart_needed = prev.mode != next.mode
@@ -277,7 +400,9 @@ impl EngineManager {
             if restart_needed {
                 self.stop_locked().await;
                 if let Err(err) = self.start_locked(Some(pid)).await {
-                    warn!("restart after settings change failed: {err:#}");
+                    let msg = format!("{err:#}");
+                    warn!("restart after settings change failed: {msg}");
+                    apply_error = Some(msg);
                 }
             } else {
                 let mut guard = self.running.lock().await;
@@ -300,7 +425,12 @@ impl EngineManager {
                                     uid_filter,
                                 );
                                 if let Err(err) = fw.update(plan) {
-                                    warn!("live TPROXY firewall update failed: {err}");
+                                    let msg = format!("live TPROXY firewall update failed: {err}");
+                                    warn!("{msg}");
+                                    let mut snap = self.runtime_state.write();
+                                    snap.last_error = Some(msg.clone());
+                                    snap.last_error_code = Some("apply_failed".into());
+                                    apply_error = Some(msg);
                                 }
                             }
                         }
@@ -308,7 +438,9 @@ impl EngineManager {
                 }
             }
         }
-        Ok(self.status())
+        let mut status = self.status();
+        status.apply_error = apply_error;
+        Ok(status)
     }
 
     async fn start_locked(self: &Arc<Self>, profile_id: Option<i64>) -> Result<KsuStatusResponse> {
@@ -350,7 +482,7 @@ impl EngineManager {
             snap.last_error_code = None;
         }
 
-        let result = self.boot_engine(&profile, &settings).await;
+        let result = self.boot_engine(&profile, &settings, run_id.clone()).await;
         match result {
             Ok(handle) => {
                 let actual_mode = handle.actual_mode;
@@ -433,6 +565,7 @@ impl EngineManager {
         self: &Arc<Self>,
         profile: &crate::protocol::KsuProfileDto,
         settings: &KsuSettingsDto,
+        run_id: String,
     ) -> Result<RunningHandle> {
         let global_ov = self.store.load_override(None)?;
         let profile_ov = self.store.load_override(Some(profile.id))?;
@@ -622,207 +755,255 @@ impl EngineManager {
         let mut system_proxy_guard = None;
         let mut use_v6 = effective_flags.ipv6_enabled;
 
-        let setup_res: Result<()> = match settings.mode {
-            KsuProxyMode::Tproxy => {
-                let mixed_tcp = if settings.mixed_port > 0 {
-                    Some(bind_mixed_listener(settings).await?)
-                } else {
-                    None
-                };
-                let (caps, caps_dto) = probe_capabilities(&self.daemon_cfg);
-                *self.capabilities.write() = caps_dto;
-                use_v6 = effective_flags.ipv6_enabled && caps.v6.is_some();
-                let addr_v4 =
-                    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), settings.tproxy_port);
-                let tcp_v4 = bind_tcp_with_options(addr_v4, true, true, Some(&protect_fn))
-                    .map_err(|e| map_bind_err(e, addr_v4, "TCP", "tproxy"))?;
-                let listener_v4 = TProxyListener::new(
-                    tunnel.clone(),
-                    addr_v4,
-                    false,
-                    None,
-                    "ksu-tproxy-v4".into(),
-                )
-                .with_firewall(false)
-                .with_transparent(true)
-                .with_udp(true, Duration::from_secs(60))
-                .with_forwarding_flags(Arc::clone(&forwarding_flags))
-                .with_v6_only(true)
-                .with_socket_protect(protect_fn.clone())
-                .prepare(addr_v4)
-                .await
-                .map_err(|e| map_prepare_err(e, addr_v4, "UDP", "tproxy"))?;
-
-                let mut v6_pair = None;
-                if use_v6 {
-                    let addr_v6 =
-                        SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), settings.tproxy_port);
-                    match bind_tcp_with_options(addr_v6, true, true, Some(&protect_fn)) {
-                        Ok(tcp_v6) => {
-                            let listener_v6 = TProxyListener::new(
-                                tunnel.clone(),
-                                addr_v6,
-                                false,
-                                None,
-                                "ksu-tproxy-v6".into(),
-                            )
-                            .with_firewall(false)
-                            .with_transparent(true)
-                            .with_udp(true, Duration::from_secs(60))
-                            .with_forwarding_flags(Arc::clone(&forwarding_flags))
-                            .with_v6_only(true)
-                            .with_socket_protect(protect_fn.clone())
-                            .prepare(addr_v6)
-                            .await
-                            .map_err(|e| map_prepare_err(e, addr_v6, "UDP", "tproxy"))?;
-                            v6_pair = Some((listener_v6, tcp_v6));
-                        }
-                        Err(err) => {
-                            warn!("IPv6 TPROXY listener unavailable: {err}");
-                            use_v6 = false;
-                        }
-                    }
-                }
-
-                let plan = build_tproxy_firewall_plan(
-                    &self.daemon_cfg,
-                    settings.tproxy_port,
-                    use_v6,
-                    &effective_flags,
-                    uid_filter,
-                );
-                let pref = firewall_pref_from_str(&self.daemon_cfg.firewall_backend);
-                mark_tproxy_owned(&data_dir, &self.daemon_cfg)
-                    .context("record owned TPROXY state")?;
-                match TproxyFirewall::apply(plan, pref) {
-                    Ok(fw) => tproxy_firewall = Some(fw),
-                    Err(err) => {
-                        clear_tproxy_owned(&data_dir);
-                        return Err(err).context("apply dual-backend TPROXY firewall");
-                    }
-                }
-
-                spawn_scoped_tproxy(&mut tasks, listener_v4, tcp_v4, stop_token.clone());
-                if let Some((l6, t6)) = v6_pair {
-                    spawn_scoped_tproxy(&mut tasks, l6, t6, stop_token.clone());
-                }
-                if let Some(tcp) = mixed_tcp {
-                    spawn_scoped_mixed_listener(
-                        &mut tasks,
+        // Use an async block so `?` inside any branch always flows into the
+        // centralized rollback block below instead of returning early.
+        let setup_res: Result<()> = async {
+            match settings.mode {
+                KsuProxyMode::Tproxy => {
+                    let mixed_tcp = if settings.mixed_port > 0 {
+                        Some(bind_mixed_listener(settings).await?)
+                    } else {
+                        None
+                    };
+                    let (caps, caps_dto) = probe_capabilities(&self.daemon_cfg);
+                    *self.capabilities.write() = caps_dto;
+                    use_v6 = effective_flags.ipv6_enabled && caps.v6.is_some();
+                    let addr_v4 =
+                        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), settings.tproxy_port);
+                    let tcp_v4 = bind_tcp_with_options(addr_v4, true, true, Some(&protect_fn))
+                        .map_err(|e| map_bind_err(e, addr_v4, "TCP", "tproxy"))?;
+                    let listener_v4 = TProxyListener::new(
                         tunnel.clone(),
-                        tcp,
-                        stop_token.clone(),
-                    );
-                }
-                Ok(())
-            }
-            KsuProxyMode::Tun => {
-                let mixed_tcp = if settings.mixed_port > 0 {
-                    Some(bind_mixed_listener(settings).await?)
-                } else {
-                    None
-                };
-                let tun_plan = settings
-                    .tun_address_plan
-                    .as_ref()
-                    .and_then(|p| TunAddressPlan::parse(&p.ipv4_subnet, &p.ipv6_subnet).ok())
-                    .unwrap_or_default();
-                let device = KernelTunDevice::open().context("open /dev/tun")?;
-                mark_tun_owned(&data_dir, &self.daemon_cfg).context("record owned TUN state")?;
-                let guard = match KernelTunGuard::setup(
-                    device.name(),
-                    &tun_plan,
-                    use_v6,
-                    &self.daemon_cfg,
-                    &effective_flags,
-                    &uid_filter,
-                ) {
-                    Ok(g) => g,
-                    Err(err) => {
-                        clear_tun_owned(&data_dir);
-                        return Err(err).context("configure Kernel TUN routing");
-                    }
-                };
-                tun_guard = Some(guard);
-
-                let tun_cfg = TunListenerConfig {
-                    device: Some(device.name().to_owned()),
-                    mtu: KernelTunDevice::mtu(),
-                    inet4_address: tun_plan.inet4_net(),
-                    inet6_address: use_v6.then(|| tun_plan.inet6_net()),
-                    auto_route: false,
-                    route_scope: TunRouteScope::Global,
-                    outbound_interface: None,
-                    dns_hijack: effective_flags.dns_hijacking,
-                    udp_timeout: Duration::from_secs(60),
-                    max_connections: 256,
-                    stack: TunStack::Lwip,
-                };
-                let forwarding = TunForwarding {
-                    stub: Some(IpAddr::V4(tun_plan.ipv4_dns)),
-                    flags: Arc::clone(&forwarding_flags),
-                    wire_dns: None,
-                };
-                let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
-                let tun_stop = stop_token.clone();
-                let tun_tunnel = tunnel.clone();
-                tasks.spawn(async move {
-                    if let Err(err) = tun_embedded::run_with_scope(
-                        tun_tunnel,
-                        tun_cfg,
-                        forwarding,
-                        device,
-                        tun_stop.cancelled_owned(),
-                        ready_tx,
+                        addr_v4,
+                        false,
                         None,
+                        "ksu-tproxy-v4".into(),
                     )
+                    .with_firewall(false)
+                    .with_transparent(true)
+                    .with_udp(true, Duration::from_secs(60))
+                    .with_forwarding_flags(Arc::clone(&forwarding_flags))
+                    .with_v6_only(true)
+                    .with_socket_protect(protect_fn.clone())
+                    .prepare(addr_v4)
                     .await
-                    {
-                        warn!("Kernel TUN forwarding exited: {err}");
+                    .map_err(|e| map_prepare_err(e, addr_v4, "UDP", "tproxy"))?;
+
+                    let mut v6_pair = None;
+                    if use_v6 {
+                        let addr_v6 =
+                            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), settings.tproxy_port);
+                        match bind_tcp_with_options(addr_v6, true, true, Some(&protect_fn)) {
+                            Ok(tcp_v6) => {
+                                let listener_v6 = TProxyListener::new(
+                                    tunnel.clone(),
+                                    addr_v6,
+                                    false,
+                                    None,
+                                    "ksu-tproxy-v6".into(),
+                                )
+                                .with_firewall(false)
+                                .with_transparent(true)
+                                .with_udp(true, Duration::from_secs(60))
+                                .with_forwarding_flags(Arc::clone(&forwarding_flags))
+                                .with_v6_only(true)
+                                .with_socket_protect(protect_fn.clone())
+                                .prepare(addr_v6)
+                                .await
+                                .map_err(|e| map_prepare_err(e, addr_v6, "UDP", "tproxy"))?;
+                                v6_pair = Some((listener_v6, tcp_v6));
+                            }
+                            Err(err) => {
+                                warn!("IPv6 TPROXY listener unavailable: {err}");
+                                use_v6 = false;
+                            }
+                        }
                     }
-                });
-                let _ = tokio::time::timeout(Duration::from_secs(5), ready_rx).await;
-                if let Some(tcp) = mixed_tcp {
-                    spawn_scoped_mixed_listener(
+
+                    let plan = build_tproxy_firewall_plan(
+                        &self.daemon_cfg,
+                        settings.tproxy_port,
+                        use_v6,
+                        &effective_flags,
+                        uid_filter,
+                    );
+                    let pref = firewall_pref_from_str(&self.daemon_cfg.firewall_backend);
+                    mark_tproxy_owned(&data_dir, &self.daemon_cfg)
+                        .context("record owned TPROXY state")?;
+                    match TproxyFirewall::apply(plan, pref) {
+                        Ok(fw) => tproxy_firewall = Some(fw),
+                        Err(err) => {
+                            clear_tproxy_owned(&data_dir);
+                            return Err(err).context("apply dual-backend TPROXY firewall");
+                        }
+                    }
+
+                    spawn_scoped_tproxy(
                         &mut tasks,
-                        tunnel.clone(),
-                        tcp,
+                        Arc::clone(self),
+                        run_id.clone(),
+                        listener_v4,
+                        tcp_v4,
                         stop_token.clone(),
                     );
+                    if let Some((l6, t6)) = v6_pair {
+                        spawn_scoped_tproxy(
+                            &mut tasks,
+                            Arc::clone(self),
+                            run_id.clone(),
+                            l6,
+                            t6,
+                            stop_token.clone(),
+                        );
+                    }
+                    if let Some(tcp) = mixed_tcp {
+                        spawn_scoped_mixed_listener(
+                            &mut tasks,
+                            Arc::clone(self),
+                            run_id.clone(),
+                            tunnel.clone(),
+                            tcp,
+                            stop_token.clone(),
+                        );
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
-            KsuProxyMode::SystemProxy => {
-                let mixed_tcp = bind_mixed_listener(settings).await?;
-                spawn_scoped_mixed_listener(
-                    &mut tasks,
-                    tunnel.clone(),
-                    mixed_tcp,
-                    stop_token.clone(),
-                );
-                if settings.system_proxy_auto_set {
-                    system_proxy_guard = Some(
-                        SystemProxyGuard::enable(&data_dir, settings.mixed_port)
-                            .context("enable Android global http_proxy")?,
+                KsuProxyMode::Tun => {
+                    let mixed_tcp = if settings.mixed_port > 0 {
+                        Some(bind_mixed_listener(settings).await?)
+                    } else {
+                        None
+                    };
+                    let tun_plan = settings
+                        .tun_address_plan
+                        .as_ref()
+                        .and_then(|p| TunAddressPlan::parse(&p.ipv4_subnet, &p.ipv6_subnet).ok())
+                        .unwrap_or_default();
+                    let device = KernelTunDevice::open().context("open /dev/tun")?;
+                    mark_tun_owned(&data_dir, &self.daemon_cfg)
+                        .context("record owned TUN state")?;
+                    let guard = match KernelTunGuard::setup(
+                        device.name(),
+                        &tun_plan,
+                        use_v6,
+                        &self.daemon_cfg,
+                        &effective_flags,
+                        &uid_filter,
+                    ) {
+                        Ok(g) => g,
+                        Err(err) => {
+                            clear_tun_owned(&data_dir);
+                            return Err(err).context("configure Kernel TUN routing");
+                        }
+                    };
+                    tun_guard = Some(guard);
+
+                    let tun_cfg = TunListenerConfig {
+                        device: Some(device.name().to_owned()),
+                        mtu: KernelTunDevice::mtu(),
+                        inet4_address: tun_plan.inet4_net(),
+                        inet6_address: use_v6.then(|| tun_plan.inet6_net()),
+                        auto_route: false,
+                        route_scope: TunRouteScope::Global,
+                        outbound_interface: None,
+                        dns_hijack: effective_flags.dns_hijacking,
+                        udp_timeout: Duration::from_secs(60),
+                        max_connections: 256,
+                        stack: TunStack::Lwip,
+                    };
+                    let forwarding = TunForwarding {
+                        stub: Some(IpAddr::V4(tun_plan.ipv4_dns)),
+                        flags: Arc::clone(&forwarding_flags),
+                        wire_dns: None,
+                    };
+                    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+                    let tun_stop = stop_token.clone();
+                    let tun_tunnel = tunnel.clone();
+                    let exit_mgr = Arc::clone(self);
+                    let exit_run_id = run_id.clone();
+                    tasks.spawn(async move {
+                        let res = tun_embedded::run_with_scope(
+                            tun_tunnel,
+                            tun_cfg,
+                            forwarding,
+                            device,
+                            tun_stop.clone().cancelled_owned(),
+                            ready_tx,
+                            None,
+                        )
+                        .await;
+                        if !tun_stop.is_cancelled() {
+                            let reason = match res {
+                                Ok(()) => "Kernel TUN forwarding stopped unexpectedly".into(),
+                                Err(err) => format!("Kernel TUN forwarding exited: {err}"),
+                            };
+                            warn!("{reason}");
+                            // Spawn detached so stop_locked() awaiting tasks.shutdown() cannot deadlock.
+                            tokio::spawn(async move {
+                                exit_mgr
+                                    .handle_unexpected_worker_exit(&exit_run_id, reason)
+                                    .await;
+                            });
+                        }
+                    });
+                    wait_tun_ready(ready_rx, Duration::from_secs(5)).await?;
+                    if let Some(tcp) = mixed_tcp {
+                        spawn_scoped_mixed_listener(
+                            &mut tasks,
+                            Arc::clone(self),
+                            run_id.clone(),
+                            tunnel.clone(),
+                            tcp,
+                            stop_token.clone(),
+                        );
+                    }
+                    Ok(())
+                }
+                KsuProxyMode::SystemProxy => {
+                    let mixed_tcp = bind_mixed_listener(settings).await?;
+                    spawn_scoped_mixed_listener(
+                        &mut tasks,
+                        Arc::clone(self),
+                        run_id.clone(),
+                        tunnel.clone(),
+                        mixed_tcp,
+                        stop_token.clone(),
                     );
+                    if settings.system_proxy_auto_set {
+                        system_proxy_guard = Some(
+                            SystemProxyGuard::enable(&data_dir, settings.mixed_port)
+                                .context("enable Android global http_proxy")?,
+                        );
+                    }
+                    Ok(())
                 }
-                Ok(())
             }
-        };
+        }
+        .await;
 
         if let Err(err) = setup_res {
             api_shutdown.cancel();
             stop_token.cancel();
-            let had_tproxy = tproxy_firewall.is_some();
-            let had_tun = tun_guard.is_some();
-            drop(tproxy_firewall);
-            drop(tun_guard);
-            drop(system_proxy_guard);
-            if had_tproxy {
-                clear_tproxy_owned(&data_dir);
+            if let Some(mut fw) = tproxy_firewall.take() {
+                match fw.teardown() {
+                    Ok(()) => clear_tproxy_owned(&data_dir),
+                    Err(teardown_err) => {
+                        warn!("TPROXY rollback teardown failed (retaining retry record): {teardown_err}");
+                    }
+                }
             }
-            if had_tun {
-                clear_tun_owned(&data_dir);
+            if let Some(mut tun) = tun_guard.take() {
+                match tun.teardown() {
+                    Ok(()) => clear_tun_owned(&data_dir),
+                    Err(teardown_err) => {
+                        warn!(
+                            "TUN rollback teardown failed (retaining retry record): {teardown_err}"
+                        );
+                    }
+                }
+            }
+            if let Some(mut sp) = system_proxy_guard.take() {
+                sp.disable();
             }
             tasks.shutdown().await;
             tunnel.statistics().close_all_connections();
@@ -838,11 +1019,16 @@ impl EngineManager {
         meowz_common::logbook::engine_started("KernelSU daemon configuration");
         meowz_config::proxy_provider::spawn_deferred_initial_fetches(&proxy_providers);
 
+        let traffic_accountant = Arc::new(Mutex::new(TrafficAccountant::default()));
+
         // Periodic traffic sampler updating runtime snapshot & daily totals.
+        // Reads lock-free monotonic `Statistics::snapshot()` so totals stay
+        // fresh with zero /traffic subscribers without disturbing WS 1 Hz rates.
         {
             let mgr = Arc::clone(self);
             let sampler_tunnel = tunnel.clone();
             let sampler_stop = stop_token.clone();
+            let accountant = Arc::clone(&traffic_accountant);
             let pid = profile.id;
             tasks.spawn(async move {
                 let mut tick = tokio::time::interval(Duration::from_secs(2));
@@ -855,8 +1041,7 @@ impl EngineManager {
                         biased;
                         () = sampler_stop.cancelled() => break,
                         _ = tick.tick() => {
-                            let (_, _, tx_raw, rx_raw) =
-                                sampler_tunnel.statistics().traffic_snapshot();
+                            let (tx_raw, rx_raw) = sampler_tunnel.statistics().snapshot();
                             let tx = u64::try_from(tx_raw).unwrap_or(0);
                             let rx = u64::try_from(rx_raw).unwrap_or(0);
                             let dt = last_at.elapsed().as_secs_f64().max(0.1);
@@ -874,13 +1059,10 @@ impl EngineManager {
                                     rx_total: rx,
                                 };
                                 if let Some(ss) = rt.session_stats.as_mut() {
-                                    ss.wifi_ethernet = ByteTotalsDto { upload: tx, download: rx };
+                                    ss.other = ByteTotalsDto { upload: tx, download: rx };
                                 }
                             }
-                            if dtx > 0 || drx > 0 {
-                                let _ = mgr.store.add_daily_traffic(dtx, drx);
-                                let _ = mgr.store.add_profile_traffic(pid, dtx, drx);
-                            }
+                            flush_traffic_accounting(&mgr.store, pid, &accountant, tx, rx);
                         }
                     }
                 }
@@ -896,6 +1078,7 @@ impl EngineManager {
         let require_geoip = effective_flags.require_geoip;
         let dns_proxy_checks = effective_flags.dns_proxy_checks;
         Ok(RunningHandle {
+            run_id,
             profile_id: profile.id,
             actual_mode: settings.mode,
             use_v6,
@@ -919,8 +1102,7 @@ impl EngineManager {
             api_shutdown,
             stop_token,
             tasks,
-            last_tx: 0,
-            last_rx: 0,
+            traffic_accountant,
         })
     }
 
@@ -933,14 +1115,18 @@ impl EngineManager {
         *self.active_clash_router.write() = None;
         handle.api_shutdown.cancel();
 
-        // 2. Remove OS traffic-diversion guards first.
+        // 2. Remove OS traffic-diversion guards first; retain retry state on teardown error.
         if let Some(mut fw) = handle.tproxy_firewall.take() {
-            let _ = fw.teardown();
-            clear_tproxy_owned(self.store.data_dir());
+            match fw.teardown() {
+                Ok(()) => clear_tproxy_owned(self.store.data_dir()),
+                Err(err) => warn!("TPROXY teardown failed (retaining retry record): {err}"),
+            }
         }
         if let Some(mut tun) = handle.tun_guard.take() {
-            let _ = tun.teardown();
-            clear_tun_owned(self.store.data_dir());
+            match tun.teardown() {
+                Ok(()) => clear_tun_owned(self.store.data_dir()),
+                Err(err) => warn!("TUN teardown failed (retaining retry record): {err}"),
+            }
         }
         if let Some(mut sp) = handle.system_proxy_guard.take() {
             sp.disable();
@@ -950,19 +1136,17 @@ impl EngineManager {
         handle.stop_token.cancel();
         handle.tasks.shutdown().await;
 
-        // 4. Close remaining tunnel connections and flush final counters.
-        handle.tunnel.statistics().sample_traffic();
-        let (_, _, tx_raw, rx_raw) = handle.tunnel.statistics().traffic_snapshot();
+        // 4. Close remaining tunnel connections and flush final counters using shared cursor.
+        let (tx_raw, rx_raw) = handle.tunnel.statistics().snapshot();
         let tx_total = u64::try_from(tx_raw).unwrap_or(0);
         let rx_total = u64::try_from(rx_raw).unwrap_or(0);
-        let dtx = tx_total.saturating_sub(handle.last_tx);
-        let drx = rx_total.saturating_sub(handle.last_rx);
-        handle.last_tx = tx_total;
-        handle.last_rx = rx_total;
-        if dtx > 0 || drx > 0 {
-            let _ = self.store.add_daily_traffic(dtx, drx);
-            let _ = self.store.add_profile_traffic(handle.profile_id, dtx, drx);
-        }
+        flush_traffic_accounting(
+            &self.store,
+            handle.profile_id,
+            &handle.traffic_accountant,
+            tx_total,
+            rx_total,
+        );
         handle.tunnel.statistics().close_all_connections();
         handle.tunnel.close_all_udp_sessions();
 
@@ -1428,12 +1612,34 @@ impl EngineManager {
                             }
                             match mgr.fetch_subscription(&profile.url).await {
                                 Ok((yaml, info)) => {
-                                    let _ = mgr.store.apply_refreshed_profile(
+                                    if yaml.trim().is_empty() {
+                                        warn!("auto-update rejected empty payload for profile {}", profile.id);
+                                        mgr.store.record_fault("SUBSCRIPTION_INVALID", 1);
+                                        continue;
+                                    }
+                                    if let Some(validation_err) = mgr.validate_structure(&yaml).await {
+                                        warn!("auto-update rejected invalid YAML for profile {}: {validation_err}", profile.id);
+                                        mgr.store.record_fault("SUBSCRIPTION_INVALID", 1);
+                                        continue;
+                                    }
+                                    match mgr.store.apply_refreshed_profile(
                                         profile.id,
                                         &yaml,
                                         Some(info),
+                                        &profile.url,
+                                        profile.last_updated,
+                                        &profile.yaml_content,
                                         true,
-                                    );
+                                    ) {
+                                        Ok((result, _)) if result == "Updated" => {
+                                            info!("auto-updated profile {}", profile.id);
+                                        }
+                                        Ok(_) => {}
+                                        Err(err) => {
+                                            error!("auto-update disk save failed for profile {}: {err}", profile.id);
+                                            mgr.store.record_fault("SUBSCRIPTION_SAVE_FAILED", 1);
+                                        }
+                                    }
                                 }
                                 Err(err) => {
                                     warn!("auto-update failed for profile {}: {err:#}", profile.id);
@@ -1464,6 +1670,8 @@ fn parse_tunnel_mode(raw: Option<&str>) -> TunnelMode {
 
 fn spawn_scoped_tproxy(
     tasks: &mut JoinSet<()>,
+    mgr: Arc<EngineManager>,
+    run_id: String,
     listener: TProxyListener,
     tcp: tokio::net::TcpListener,
     stop: CancellationToken,
@@ -1474,7 +1682,13 @@ fn spawn_scoped_tproxy(
             () = stop.cancelled() => {}
             res = listener.run_on_scoped(tcp) => {
                 if let Err(err) = res {
-                    warn!("TPROXY listener exited: {err}");
+                    let reason = format!("TPROXY listener exited: {err}");
+                    warn!("{reason}");
+                    if !stop.is_cancelled() {
+                        tokio::spawn(async move {
+                            mgr.handle_unexpected_worker_exit(&run_id, reason).await;
+                        });
+                    }
                 }
             }
         }
@@ -1531,6 +1745,8 @@ async fn bind_mixed_listener(settings: &KsuSettingsDto) -> Result<tokio::net::Tc
 
 fn spawn_scoped_mixed_listener(
     tasks: &mut JoinSet<()>,
+    mgr: Arc<EngineManager>,
+    run_id: String,
     tunnel: Tunnel,
     tcp: tokio::net::TcpListener,
     stop: CancellationToken,
@@ -1545,9 +1761,151 @@ fn spawn_scoped_mixed_listener(
             () = stop.cancelled() => {}
             res = listener.run_on_scoped(tcp) => {
                 if let Err(err) = res {
-                    warn!("Mixed listener exited: {err}");
+                    let reason = format!("Mixed listener exited: {err}");
+                    warn!("{reason}");
+                    if !stop.is_cancelled() {
+                        tokio::spawn(async move {
+                            mgr.handle_unexpected_worker_exit(&run_id, reason).await;
+                        });
+                    }
                 }
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn wait_tun_ready_succeeds_only_on_explicit_signal() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tx.send(()).unwrap();
+        wait_tun_ready(rx, Duration::from_secs(1)).await.unwrap();
+
+        let (tx_drop, rx_drop) = tokio::sync::oneshot::channel::<()>();
+        drop(tx_drop);
+        assert!(wait_tun_ready(rx_drop, Duration::from_secs(1))
+            .await
+            .is_err());
+
+        let (_tx_hold, rx_timeout) = tokio::sync::oneshot::channel::<()>();
+        assert!(wait_tun_ready(rx_timeout, Duration::from_millis(25))
+            .await
+            .is_err());
+    }
+
+    #[test]
+    fn traffic_accountant_flushes_deltas_without_double_counting() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let profile = store
+            .add_profile(
+                "Main".into(),
+                String::new(),
+                "mode: rule\n".into(),
+                Default::default(),
+                false,
+                24,
+            )
+            .unwrap();
+        let accountant = Mutex::new(TrafficAccountant::default());
+        flush_traffic_accounting(&store, profile.id, &accountant, 100, 200);
+        flush_traffic_accounting(&store, profile.id, &accountant, 130, 250);
+        let updated = store.get_profile(profile.id).unwrap().unwrap();
+        assert_eq!(updated.tx, 130);
+        assert_eq!(updated.rx, 250);
+        let daily = store.read_daily_traffic();
+        assert_eq!(daily.today.tx, 130);
+        assert_eq!(daily.today.rx, 250);
+    }
+
+    #[test]
+    fn stale_profile_refresh_guard_rejects_url_switch_edit_and_empty_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let p = store
+            .add_profile(
+                "Sub".into(),
+                "https://a.example/sub".into(),
+                "mixed-port: 7890\n".into(),
+                Default::default(),
+                true,
+                24,
+            )
+            .unwrap();
+
+        // Empty body rejected.
+        assert!(store
+            .apply_refreshed_profile(
+                p.id,
+                "   ",
+                None,
+                &p.url,
+                p.last_updated,
+                &p.yaml_content,
+                false
+            )
+            .is_err());
+
+        // URL changed mid-flight A -> B: late A payload returns Superseded.
+        let _b = store
+            .update_profile_meta(p.id, "Sub".into(), "https://b.example/sub".into())
+            .unwrap();
+        let (res, _) = store
+            .apply_refreshed_profile(
+                p.id,
+                "mixed-port: 7891\n",
+                None,
+                "https://a.example/sub",
+                p.last_updated,
+                &p.yaml_content,
+                false,
+            )
+            .unwrap();
+        assert_eq!(res, "Superseded");
+        assert_eq!(
+            store.get_profile(p.id).unwrap().unwrap().yaml_content,
+            "mixed-port: 7890\n"
+        );
+
+        // Local YAML edit mid-flight returns Superseded.
+        let cur = store.get_profile(p.id).unwrap().unwrap();
+        let _edited = store
+            .update_profile_yaml(p.id, "mixed-port: 7892\n")
+            .unwrap();
+        let (res2, _) = store
+            .apply_refreshed_profile(
+                p.id,
+                "mixed-port: 7893\n",
+                None,
+                &cur.url,
+                cur.last_updated,
+                &cur.yaml_content,
+                false,
+            )
+            .unwrap();
+        assert_eq!(res2, "Superseded");
+        assert_eq!(
+            store.get_profile(p.id).unwrap().unwrap().yaml_content,
+            "mixed-port: 7892\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn unexpected_worker_exit_ignores_stale_run_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let cfg = Arc::new(DaemonConfig::default());
+        let pkg = Arc::new(PackageUidCache::new(dir.path().join("packages.list")));
+        let mgr = EngineManager::new(store, cfg, pkg);
+        // No active handle: exit for stale run_id must be a clean no-op.
+        mgr.runtime_state.write().state = KsuServiceState::Connected;
+        mgr.runtime_state.write().run_id = Some("run-new".into());
+        mgr.handle_unexpected_worker_exit("run-old", "late exit".into())
+            .await;
+        assert_eq!(mgr.runtime_state.read().state, KsuServiceState::Connected);
+        assert!(mgr.runtime_state.read().last_error.is_none());
+    }
 }

@@ -381,12 +381,26 @@ async fn refresh_profile(
             );
         }
     };
-    match ctx
-        .engine
-        .store
-        .apply_refreshed_profile(id, &yaml, Some(user_info), only_if_unedited)
-    {
-        Ok((result, profile)) => Json(KsuRefreshResponse { result, profile }).into_response(),
+    if let Some(err) = ctx.engine.validate_structure(&yaml).await {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_profile", err);
+    }
+    match ctx.engine.store.apply_refreshed_profile(
+        id,
+        &yaml,
+        Some(user_info),
+        &existing.url,
+        existing.last_updated,
+        &existing.yaml_content,
+        only_if_unedited,
+    ) {
+        Ok((result, profile)) => {
+            if result == "Updated" && ctx.engine.running_profile_id().await == Some(id) {
+                if let Err(err) = ctx.engine.reload().await {
+                    return runtime_error_response("reload_failed", err);
+                }
+            }
+            Json(KsuRefreshResponse { result, profile }).into_response()
+        }
         Err(err) => store_error_response(err),
     }
 }
@@ -399,7 +413,9 @@ async fn update_yaml(
     match ctx.engine.store.update_profile_yaml(id, &req.yaml_content) {
         Ok(profile) => {
             if ctx.engine.running_profile_id().await == Some(id) {
-                let _ = ctx.engine.reload().await;
+                if let Err(err) = ctx.engine.reload().await {
+                    return runtime_error_response("reload_failed", err);
+                }
             }
             Json(profile).into_response()
         }
@@ -411,7 +427,9 @@ async fn revert_yaml(State(ctx): State<AppContext>, Path(id): Path<i64>) -> Resp
     match ctx.engine.store.revert_profile_yaml(id) {
         Ok(profile) => {
             if ctx.engine.running_profile_id().await == Some(id) {
-                let _ = ctx.engine.reload().await;
+                if let Err(err) = ctx.engine.reload().await {
+                    return runtime_error_response("reload_failed", err);
+                }
             }
             Json(profile).into_response()
         }

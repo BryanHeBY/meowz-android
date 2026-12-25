@@ -1646,42 +1646,67 @@ mod tun_routing {
             if self.torn_down {
                 return Ok(());
             }
-            self.torn_down = true;
+            let mut first_err: Option<io::Error> = None;
+            let mut record_err = |err: io::Error| {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            };
             remove_tun_iptables_rules(false);
             remove_tun_iptables_rules(true);
-            if let Ok(mut nl) = Netlink::open() {
-                if self.rules_installed {
-                    for v6 in [false, true] {
-                        if v6 && !self.use_v6 {
-                            continue;
+            match Netlink::open() {
+                Ok(mut nl) => {
+                    if self.rules_installed {
+                        for v6 in [false, true] {
+                            if v6 && !self.use_v6 {
+                                continue;
+                            }
+                            let rule = build_rule(
+                                v6,
+                                self.route_rule_priority,
+                                self.intercept_mark,
+                                self.route_table,
+                            );
+                            if let Err(err) =
+                                nl.request(RouteNetlinkMessage::DelRule(rule), NLM_F_ACK)
+                            {
+                                if !is_ignorable_cleanup_error(&err, v6) {
+                                    record_err(err);
+                                }
+                            }
                         }
-                        let rule = build_rule(
-                            v6,
-                            self.route_rule_priority,
-                            self.intercept_mark,
-                            self.route_table,
-                        );
-                        let _ = nl.request(RouteNetlinkMessage::DelRule(rule), NLM_F_ACK);
+                    }
+                    if self.routes_installed {
+                        for v6 in [false, true] {
+                            let mut route = RouteMessage::default();
+                            route.header.address_family = if v6 {
+                                AddressFamily::Inet6
+                            } else {
+                                AddressFamily::Inet
+                            };
+                            route.header.protocol = RouteProtocol::Static;
+                            route.header.scope = RouteScope::Universe;
+                            route.header.kind = RouteType::Unicast;
+                            route
+                                .attributes
+                                .push(RouteAttribute::Table(self.route_table));
+                            if let Err(err) =
+                                nl.request(RouteNetlinkMessage::DelRoute(route), NLM_F_ACK)
+                            {
+                                if !is_ignorable_cleanup_error(&err, v6) {
+                                    record_err(err);
+                                }
+                            }
+                        }
                     }
                 }
-                if self.routes_installed {
-                    for v6 in [false, true] {
-                        let mut route = RouteMessage::default();
-                        route.header.address_family = if v6 {
-                            AddressFamily::Inet6
-                        } else {
-                            AddressFamily::Inet
-                        };
-                        route.header.protocol = RouteProtocol::Static;
-                        route.header.scope = RouteScope::Universe;
-                        route.header.kind = RouteType::Unicast;
-                        route
-                            .attributes
-                            .push(RouteAttribute::Table(self.route_table));
-                        let _ = nl.request(RouteNetlinkMessage::DelRoute(route), NLM_F_ACK);
-                    }
-                }
+                Err(err) if self.rules_installed || self.routes_installed => record_err(err),
+                Err(_) => {}
             }
+            if let Some(err) = first_err {
+                return Err(err);
+            }
+            self.torn_down = true;
             Ok(())
         }
     }
@@ -1692,33 +1717,45 @@ mod tun_routing {
         }
     }
 
-    pub fn cleanup_stale_tun_rules(table: u32, prio: u32, intercept_mark: u32) {
+    fn is_ignorable_cleanup_error(err: &io::Error, v6: bool) -> bool {
+        matches!(err.raw_os_error(), Some(libc::ENOENT | libc::ESRCH))
+            || (v6
+                && matches!(
+                    err.raw_os_error(),
+                    Some(libc::EAFNOSUPPORT | libc::EOPNOTSUPP | libc::ENOPROTOOPT)
+                ))
+    }
+
+    pub fn cleanup_stale_tun_rules(table: u32, prio: u32, intercept_mark: u32) -> io::Result<()> {
         remove_tun_iptables_rules(false);
         remove_tun_iptables_rules(true);
-        if let Ok(mut nl) = Netlink::open() {
-            for v6 in [false, true] {
-                let rule = build_rule(v6, prio, intercept_mark, table);
-                for _ in 0..8 {
-                    if nl
-                        .request(RouteNetlinkMessage::DelRule(rule.clone()), NLM_F_ACK)
-                        .is_err()
-                    {
-                        break;
-                    }
+        let mut nl = Netlink::open()?;
+        for v6 in [false, true] {
+            let rule = build_rule(v6, prio, intercept_mark, table);
+            for _ in 0..8 {
+                match nl.request(RouteNetlinkMessage::DelRule(rule.clone()), NLM_F_ACK) {
+                    Ok(()) => {}
+                    Err(err) if is_ignorable_cleanup_error(&err, v6) => break,
+                    Err(err) => return Err(err),
                 }
-                let mut route = RouteMessage::default();
-                route.header.address_family = if v6 {
-                    AddressFamily::Inet6
-                } else {
-                    AddressFamily::Inet
-                };
-                route.header.protocol = RouteProtocol::Static;
-                route.header.scope = RouteScope::Universe;
-                route.header.kind = RouteType::Unicast;
-                route.attributes.push(RouteAttribute::Table(table));
-                let _ = nl.request(RouteNetlinkMessage::DelRoute(route), NLM_F_ACK);
+            }
+            let mut route = RouteMessage::default();
+            route.header.address_family = if v6 {
+                AddressFamily::Inet6
+            } else {
+                AddressFamily::Inet
+            };
+            route.header.protocol = RouteProtocol::Static;
+            route.header.scope = RouteScope::Universe;
+            route.header.kind = RouteType::Unicast;
+            route.attributes.push(RouteAttribute::Table(table));
+            match nl.request(RouteNetlinkMessage::DelRoute(route), NLM_F_ACK) {
+                Ok(()) => {}
+                Err(err) if is_ignorable_cleanup_error(&err, v6) => {}
+                Err(err) => return Err(err),
             }
         }
+        Ok(())
     }
 
     fn install_tun_iptables_rules(
@@ -1834,7 +1871,9 @@ impl KernelTunGuard {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-pub fn cleanup_stale_tun_rules(_table: u32, _prio: u32, _intercept_mark: u32) {}
+pub fn cleanup_stale_tun_rules(_table: u32, _prio: u32, _intercept_mark: u32) -> io::Result<()> {
+    Ok(())
+}
 
 // -----------------------------------------------------------------------------
 // Ownership-tracked network state & system proxy guard
@@ -2067,8 +2106,10 @@ impl SystemProxyGuard {
         if !self.active {
             return;
         }
-        self.active = false;
-        restore_owned_system_proxy(&self.state_path, self.backend.as_ref());
+        let outcome = restore_owned_system_proxy(&self.state_path, self.backend.as_ref());
+        if outcome != RestoreOutcome::DeferredRetry {
+            self.active = false;
+        }
     }
 }
 
@@ -2078,34 +2119,67 @@ impl Drop for SystemProxyGuard {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreOutcome {
+    NotOwned,
+    Restored,
+    ExternalOverridePreserved,
+    DeferredRetry,
+}
+
 /// Restore or remove `http_proxy` ONLY if `owned_network.json` records it as
 /// owned by this daemon and the current Android setting still matches what we
-/// wrote. External proxy settings are never clobbered.
-pub fn restore_owned_system_proxy(state_path: &Path, backend: &dyn SystemProxyBackend) {
+/// wrote. Read or write errors preserve `owned_network.json` for retry instead
+/// of silently discarding recovery state; external settings are never clobbered.
+pub fn restore_owned_system_proxy(
+    state_path: &Path,
+    backend: &dyn SystemProxyBackend,
+) -> RestoreOutcome {
     let Some(mut state) = load_owned_state(state_path) else {
-        return;
+        return RestoreOutcome::NotOwned;
     };
-    let Some(owned) = state.system_proxy.take() else {
-        return;
+    let Some(owned) = state.system_proxy.clone() else {
+        return RestoreOutcome::NotOwned;
     };
 
-    let current = backend.get_global("http_proxy").ok().flatten();
+    let current = match backend.get_global("http_proxy") {
+        Ok(value) => value,
+        Err(err) => {
+            warn!(
+                "deferring owned http_proxy restore due to read error (retaining {}): {err}",
+                state_path.display()
+            );
+            return RestoreOutcome::DeferredRetry;
+        }
+    };
     if current.as_deref() != Some(owned.applied_value.as_str()) {
         warn!(
             "leaving global http_proxy untouched (expected owned '{}', found {:?})",
             owned.applied_value, current
         );
-        let _ = save_owned_state(state_path, &state);
-        return;
+        state.system_proxy = None;
+        if let Err(err) = save_owned_state(state_path, &state) {
+            warn!("failed saving owned_network.json after external takeover: {err}");
+            return RestoreOutcome::DeferredRetry;
+        }
+        return RestoreOutcome::ExternalOverridePreserved;
     }
 
     let had_prev = owned
         .previous_http_proxy
         .as_deref()
         .is_some_and(|v| !v.is_empty() && v != ":0");
+    let mut write_err: Option<io::Error> = None;
+    let mut track = |res: io::Result<()>| {
+        if let Err(err) = res {
+            if write_err.is_none() {
+                write_err = Some(err);
+            }
+        }
+    };
     if had_prev {
         if let Some(prev) = owned.previous_http_proxy.as_deref() {
-            let _ = backend.put_global("http_proxy", prev);
+            track(backend.put_global("http_proxy", prev));
         }
         for (key, prev) in [
             ("global_http_proxy_host", owned.previous_host.as_deref()),
@@ -2116,17 +2190,13 @@ pub fn restore_owned_system_proxy(state_path: &Path, backend: &dyn SystemProxyBa
             ),
         ] {
             match prev {
-                Some(v) => {
-                    let _ = backend.put_global(key, v);
-                }
-                None => {
-                    let _ = backend.delete_global(key);
-                }
+                Some(v) => track(backend.put_global(key, v)),
+                None => track(backend.delete_global(key)),
             }
         }
     } else {
-        let _ = backend.put_global("http_proxy", ":0");
-        let _ = backend.delete_global("http_proxy");
+        track(backend.put_global("http_proxy", ":0"));
+        track(backend.delete_global("http_proxy"));
         for (key, prev) in [
             ("global_http_proxy_host", owned.previous_host.as_deref()),
             ("global_http_proxy_port", owned.previous_port.as_deref()),
@@ -2136,12 +2206,25 @@ pub fn restore_owned_system_proxy(state_path: &Path, backend: &dyn SystemProxyBa
             ),
         ] {
             if prev.is_none() {
-                let _ = backend.delete_global(key);
+                track(backend.delete_global(key));
             }
         }
     }
 
-    let _ = save_owned_state(state_path, &state);
+    if let Some(err) = write_err {
+        warn!(
+            "deferring owned http_proxy state clear due to write error (retaining {}): {err}",
+            state_path.display()
+        );
+        return RestoreOutcome::DeferredRetry;
+    }
+
+    state.system_proxy = None;
+    if let Err(err) = save_owned_state(state_path, &state) {
+        warn!("failed clearing owned_network.json after proxy restore: {err}");
+        return RestoreOutcome::DeferredRetry;
+    }
+    RestoreOutcome::Restored
 }
 
 #[cfg(target_os = "android")]
@@ -2189,31 +2272,47 @@ fn run_cmd_android_fallback(cmd: &str, args: &[&str]) -> io::Result<()> {
 
 /// Recover ONLY resources explicitly recorded in `<data_dir>/state/owned_network.json`.
 /// On a clean cold start or when no proxy was enabled, this is a strict no-op.
-pub fn cleanup_owned_network_state(data_dir: &Path, _cfg: &DaemonConfig) {
+/// Entries whose cleanup fails stay recorded so a subsequent recovery retries them.
+pub fn cleanup_owned_network_state(data_dir: &Path, cfg: &DaemonConfig) {
+    cleanup_owned_network_state_with_backend(data_dir, cfg, &AndroidSettingsBackend);
+}
+
+pub fn cleanup_owned_network_state_with_backend(
+    data_dir: &Path,
+    _cfg: &DaemonConfig,
+    backend: &dyn SystemProxyBackend,
+) {
     let path = owned_state_path(data_dir);
-    let Some(state) = load_owned_state(&path) else {
+    let Some(mut state) = load_owned_state(&path) else {
         return;
     };
     if let Some(spec) = state.tproxy.as_ref() {
-        if let Err(err) = TproxyFirewall::cleanup_stale(
+        match TproxyFirewall::cleanup_stale(
             spec.route_table,
             spec.route_rule_priority,
             (spec.intercept_mark, spec.intercept_mark),
         ) {
-            warn!("owned TPROXY cleanup returned warning: {err}");
+            Ok(()) => state.tproxy = None,
+            Err(err) => warn!("owned TPROXY cleanup failed (retaining retry record): {err}"),
         }
     }
     if let Some(spec) = state.tun.as_ref() {
-        cleanup_stale_tun_rules(
+        match cleanup_stale_tun_rules(
             spec.route_table,
             spec.route_rule_priority,
             spec.intercept_mark,
-        );
+        ) {
+            Ok(()) => state.tun = None,
+            Err(err) => warn!("owned TUN cleanup failed (retaining retry record): {err}"),
+        }
+    }
+    if let Err(err) = save_owned_state(&path, &state) {
+        warn!("failed updating owned_network.json during cleanup: {err}");
+        return;
     }
     if state.system_proxy.is_some() {
-        restore_owned_system_proxy(&path, &AndroidSettingsBackend);
+        let _ = restore_owned_system_proxy(&path, backend);
     }
-    let _ = std::fs::remove_file(&path);
 }
 
 /// Uninstall / explicit root cleanup: restore owned system proxy ONLY if owned,
@@ -2227,7 +2326,11 @@ pub fn cleanup_for_uninstall(data_dir: &Path, cfg: &DaemonConfig) {
     ) {
         warn!("stale TPROXY cleanup returned warning: {err}");
     }
-    cleanup_stale_tun_rules(cfg.route_table, cfg.route_rule_priority, cfg.intercept_mark);
+    if let Err(err) =
+        cleanup_stale_tun_rules(cfg.route_table, cfg.route_rule_priority, cfg.intercept_mark)
+    {
+        warn!("stale TUN cleanup returned warning: {err}");
+    }
 }
 
 #[cfg(test)]
@@ -2394,6 +2497,8 @@ mod tests {
     struct MockSettings {
         values: Mutex<HashMap<String, String>>,
         writes: Mutex<usize>,
+        fail_reads: Mutex<bool>,
+        fail_writes: Mutex<bool>,
     }
 
     impl MockSettings {
@@ -2405,7 +2510,17 @@ mod tests {
             Arc::new(Self {
                 values: Mutex::new(map),
                 writes: Mutex::new(0),
+                fail_reads: Mutex::new(false),
+                fail_writes: Mutex::new(false),
             })
+        }
+
+        fn set_fail_reads(&self, fail: bool) {
+            *self.fail_reads.lock() = fail;
+        }
+
+        fn set_fail_writes(&self, fail: bool) {
+            *self.fail_writes.lock() = fail;
         }
 
         fn get(&self, key: &str) -> Option<String> {
@@ -2419,20 +2534,112 @@ mod tests {
 
     impl SystemProxyBackend for MockSettings {
         fn get_global(&self, key: &str) -> io::Result<Option<String>> {
+            if *self.fail_reads.lock() {
+                return Err(io::Error::other("settings read failed"));
+            }
             Ok(self.values.lock().get(key).cloned())
         }
 
         fn put_global(&self, key: &str, value: &str) -> io::Result<()> {
+            if *self.fail_writes.lock() {
+                return Err(io::Error::other("settings write failed"));
+            }
             *self.writes.lock() += 1;
             self.values.lock().insert(key.to_owned(), value.to_owned());
             Ok(())
         }
 
         fn delete_global(&self, key: &str) -> io::Result<()> {
+            if *self.fail_writes.lock() {
+                return Err(io::Error::other("settings delete failed"));
+            }
             *self.writes.lock() += 1;
             self.values.lock().remove(key);
             Ok(())
         }
+    }
+
+    #[test]
+    fn system_proxy_retains_recovery_record_on_read_or_write_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = owned_state_path(dir.path());
+        let cfg = DaemonConfig::default();
+
+        // 1. Read failure keeps owned_network.json and retries cleanly once healthy.
+        let read_fail = MockSettings::new(&[("http_proxy", "original:8080")]);
+        let mut guard =
+            SystemProxyGuard::enable_with_backend(state_path.clone(), 7890, read_fail.clone())
+                .unwrap();
+        assert_eq!(
+            read_fail.get("http_proxy").as_deref(),
+            Some("127.0.0.1:7890")
+        );
+        read_fail.set_fail_reads(true);
+        guard.disable();
+        assert!(guard.is_active());
+        assert!(state_path.exists());
+        assert_eq!(
+            read_fail.get("http_proxy").as_deref(),
+            Some("127.0.0.1:7890")
+        );
+        cleanup_owned_network_state_with_backend(dir.path(), &cfg, read_fail.as_ref());
+        assert!(state_path.exists());
+
+        read_fail.set_fail_reads(false);
+        assert_eq!(
+            restore_owned_system_proxy(&state_path, read_fail.as_ref()),
+            RestoreOutcome::Restored
+        );
+        assert_eq!(
+            read_fail.get("http_proxy").as_deref(),
+            Some("original:8080")
+        );
+        assert!(!state_path.exists());
+        // Disarm Drop on the original guard now that recovery completed.
+        guard.disable();
+
+        // 2. Write failure retains owned_network.json until a later restore succeeds.
+        let write_fail = MockSettings::new(&[("http_proxy", "prev:3128")]);
+        let mut guard2 =
+            SystemProxyGuard::enable_with_backend(state_path.clone(), 7890, write_fail.clone())
+                .unwrap();
+        write_fail.set_fail_writes(true);
+        guard2.disable();
+        assert!(guard2.is_active());
+        assert!(state_path.exists());
+        assert_eq!(
+            write_fail.get("http_proxy").as_deref(),
+            Some("127.0.0.1:7890")
+        );
+
+        write_fail.set_fail_writes(false);
+        guard2.disable();
+        assert!(!guard2.is_active());
+        assert_eq!(write_fail.get("http_proxy").as_deref(), Some("prev:3128"));
+        assert!(!state_path.exists());
+
+        // 3. Read failure followed by user manual change preserves user's new proxy on retry.
+        let user_changed = MockSettings::new(&[("http_proxy", "old:1080")]);
+        let mut guard3 =
+            SystemProxyGuard::enable_with_backend(state_path.clone(), 7890, user_changed.clone())
+                .unwrap();
+        user_changed.set_fail_reads(true);
+        guard3.disable();
+        assert!(state_path.exists());
+        user_changed
+            .put_global("http_proxy", "user-new:8888")
+            .unwrap();
+        user_changed.set_fail_reads(false);
+        assert_eq!(
+            restore_owned_system_proxy(&state_path, user_changed.as_ref()),
+            RestoreOutcome::ExternalOverridePreserved
+        );
+        assert_eq!(
+            user_changed.get("http_proxy").as_deref(),
+            Some("user-new:8888")
+        );
+        assert!(!state_path.exists());
+        guard3.disable();
     }
 
     #[test]
