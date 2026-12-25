@@ -191,7 +191,7 @@ def verify_ksu(args):
             "Missing KSU launcher activity")
     for value in ('"clash"', '"clashmeta"', '"install-config"'):
         require(value in manifest, f"Missing shared subscription deep link: {value}")
-    resources = subprocess.check_output([args.aapt, "dump", "resources", args.apk], text=True)
+    resources = subprocess.check_output([args.aapt, "dump", "--values", "resources", args.apk], text=True)
     nsc_res_id = verify_ksu_manifest_network_security(manifest)
     nsc_paths = extract_resource_xml_paths(resources, nsc_res_id)
     require(nsc_paths, f"Could not resolve compiled XML path for networkSecurityConfig {nsc_res_id}")
@@ -299,7 +299,7 @@ def main():
         require(re.search(r"android:allowBackup[^\n]*0x0\b", manifest), "Private test build enables backup")
     for value in (*schemes, '"install-config"'):
         require(value in manifest, f"Missing shared subscription deep link: {value}")
-    resources = subprocess.check_output([args.aapt, "dump", "resources", args.apk], text=True)
+    resources = subprocess.check_output([args.aapt, "dump", "--values", "resources", args.apk], text=True)
     for shared in ("perapp_show_system", "perapp_hide_system", "perapp_invert_visible"):
         require(f":string/{shared}:" in resources,
                 f"Missing shared per-app menu string: {shared}")
