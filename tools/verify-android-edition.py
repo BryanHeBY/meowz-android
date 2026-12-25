@@ -58,11 +58,11 @@ def parse_xmltree(text):
             match = re.match(r"A:\s+([^(=]+)(?:\([^)]*\))?=(.*)", line)
             if match:
                 parent["attrs"][match.group(1).strip()] = match.group(2).strip()
-        elif line.startswith("T:"):
-            # e.g. T: 'meowz.local'
-            match = re.match(r"""T:\s+'([^']*)'""", line)
+        elif line.startswith("C:") or line.startswith("T:"):
+            # `aapt dump xmltree` prints `C: "meowz.local"`; `aapt2` prints `T: 'meowz.local'`.
+            match = re.match(r"""[CT]:\s+(?:"([^"]*)"|'([^']*)')""", line)
             if match:
-                parent["text"] += match.group(1)
+                parent["text"] += match.group(1) if match.group(1) is not None else match.group(2)
     return root["children"]
 
 

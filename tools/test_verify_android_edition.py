@@ -46,6 +46,8 @@ class VerifyAndroidEditionTest(unittest.TestCase):
         paths = MOD.extract_resource_xml_paths(VALID_RESOURCES, res_id)
         self.assertEqual(["res/xml/ksu_network_security_config.xml"], paths)
         MOD.verify_ksu_network_security_xml(VALID_NSC_XML)
+        # Verify real `aapt dump xmltree` format (`C: "meowz.local"`).
+        MOD.verify_ksu_network_security_xml(VALID_NSC_XML.replace("T: 'meowz.local'", 'C: "meowz.local"'))
 
     def test_missing_manifest_nsc_fails(self):
         manifest = VALID_MANIFEST.replace("android:networkSecurityConfig(0x01010527)=@0x7f110002", "")
