@@ -138,6 +138,8 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     @Volatile private var ownedAttachment = 0L
     @Volatile private var rustTierAttachmentOwner: RustTierColdStart.Prepared? = null
     private var tunPlan: TunPlan? = null
+    private var stockTunRecovery: StockTunRecovery? = null
+    private var stockTunRecoveryBudget = StockTunRecovery.Budget()
     private var proxyForwarding = true
     private var overlayApplyUnknown = false
 
@@ -159,9 +161,18 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             tunChanges.withLock {
                 // A replaced or stopped attachment cannot shut down its successor.
                 if (!BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
-                    if (attachment == ownedAttachment && tunPlan != null) {
+                    if (attachment == ownedAttachment && tunPlan != null &&
+                        data.state in listOf(
+                            io.github.bryanheby.meowz.android.vpn.ServiceState.Connecting,
+                            io.github.bryanheby.meowz.android.vpn.ServiceState.Connected,
+                        )
+                    ) {
                         FaultDiagnostics.record(FaultProcess.VPN, FaultKind.TUN_EXIT, code)
-                        stopRunner()
+                        if (prepare(this@VpnService) != null) {
+                            stopRunner(msg = getString(io.github.bryanheby.meowz.android.core.R.string.vpn_permission_revoked))
+                        } else {
+                            recoverStockTun(attachment, checkNotNull(tunPlan))
+                        }
                     }
                     return@withLock
                 }
@@ -177,6 +188,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     }
 
     override fun onRevoke() {
+        stockTunRecovery = null
         if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
             hostedPermissionRevoked.set(true)
             data.binder.launch(Dispatchers.Main.immediate) {
@@ -216,6 +228,8 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             }
         }
         if (!super.killProcesses()) return@withLock false
+        stockTunRecovery = null
+        stockTunRecoveryBudget = StockTunRecovery.Budget()
         ownedAttachment = 0L
         closeTun(conn)
         conn = null
@@ -313,6 +327,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     override fun needsProxyProfile(): Boolean = !BuildConfig.RUSTTIER_PRIVATE_TRIAL
 
     override fun onExplicitStop() {
+        stockTunRecovery = null
         if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
             modes.revoke()
             bootResumeRequested = false
@@ -2466,7 +2481,119 @@ class VpnService : BaseVpnService(), BaseService.Interface {
      * A scoped native stop must acknowledge before any Android interface change.
      * If Android rejects establishment, reopen the still-owned incumbent FD.
      */
+    private fun recoverStockTun(attachment: Long, plan: TunPlan) {
+        if (stockTunRecovery?.handlesFailure(attachment) == true) return
+        val engine = data.engineInstance ?: run {
+            stopRunner(msg = getString(io.github.bryanheby.meowz.android.core.R.string.vpn_proxy_reader_stopped))
+            return
+        }
+        val recovery = StockTunRecovery(attachment, stockTunRecoveryBudget)
+        stockTunRecovery = recovery
+        data.setForwarding(0)
+        FaultDiagnostics.record(FaultProcess.VPN, FaultKind.PROXY_QUEUE_RECOVERY, ProxyQueueRecoveryEvent.Started.code)
+        data.binder.launch(Dispatchers.Main) {
+            fun isCurrent(): Boolean =
+                stockTunRecovery === recovery && data.engineInstance === engine &&
+                    data.state in listOf(
+                        io.github.bryanheby.meowz.android.vpn.ServiceState.Connecting,
+                        io.github.bryanheby.meowz.android.vpn.ServiceState.Connected,
+                    ) &&
+                    prepare(this@VpnService) == null
+            val outcome = recovery.run(isCurrent = ::isCurrent) {
+                tunChanges.withLock { rebuildStockTun(recovery, engine, plan) }
+            }
+            tunChanges.withLock {
+                if (stockTunRecovery !== recovery) return@withLock
+                stockTunRecovery = null
+                when (outcome) {
+                    StockTunRecoveryOutcome.Restored -> Unit
+                    StockTunRecoveryOutcome.RetirementUnconfirmed -> {
+                        FaultDiagnostics.record(
+                            FaultProcess.VPN, FaultKind.TUN_TRANSITION_FAILED,
+                            TunTransitionFailure.RetirementUnconfirmed.code,
+                        )
+                        stopRunner(msg = getString(io.github.bryanheby.meowz.android.core.R.string.notification_stop_unconfirmed))
+                    }
+                    StockTunRecoveryOutcome.Exhausted -> {
+                        if (ownedAttachment > 0L) {
+                            FaultDiagnostics.record(
+                                FaultProcess.VPN, FaultKind.TUN_TRANSITION_FAILED,
+                                TunTransitionFailure.RetirementUnconfirmed.code,
+                            )
+                            stopRunner(msg = getString(io.github.bryanheby.meowz.android.core.R.string.notification_stop_unconfirmed))
+                        } else {
+                            FaultDiagnostics.record(
+                                FaultProcess.VPN, FaultKind.PROXY_QUEUE_RECOVERY,
+                                ProxyQueueRecoveryEvent.Exhausted.code,
+                            )
+                            stopRunner(msg = getString(io.github.bryanheby.meowz.android.core.R.string.vpn_proxy_reader_stopped))
+                        }
+                    }
+                    StockTunRecoveryOutcome.Aborted -> {
+                        if (prepare(this@VpnService) != null && data.state in listOf(
+                                io.github.bryanheby.meowz.android.vpn.ServiceState.Connecting,
+                                io.github.bryanheby.meowz.android.vpn.ServiceState.Connected,
+                            )
+                        ) {
+                            stopRunner(msg = getString(io.github.bryanheby.meowz.android.core.R.string.vpn_permission_revoked))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun rebuildStockTun(
+        recovery: StockTunRecovery,
+        engine: MeowzAndroidInstance,
+        plan: TunPlan,
+    ): StockTunRecoveryStep = withContext(kotlinx.coroutines.NonCancellable) {
+        fun isCurrent(): Boolean =
+            stockTunRecovery === recovery && data.engineInstance === engine &&
+                data.state in listOf(
+                    io.github.bryanheby.meowz.android.vpn.ServiceState.Connecting,
+                    io.github.bryanheby.meowz.android.vpn.ServiceState.Connected,
+                ) &&
+                prepare(this@VpnService) == null
+        if (!isCurrent()) return@withContext StockTunRecoveryStep.Aborted
+        if (ownedAttachment > 0L && !stopTunAttachment()) {
+            return@withContext StockTunRecoveryStep.RetryableFailed
+        }
+        closeTun(conn)
+        conn = null
+        tunPlan = null
+        if (!isCurrent()) return@withContext StockTunRecoveryStep.Aborted
+        val newFd = try {
+            establish(plan)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return@withContext StockTunRecoveryStep.RetryableFailed
+        }
+        conn = newFd
+        try {
+            attachTun(newFd, plan)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: MeowzAndroidInstance.TunRetirementPending) {
+            if (stopTunAttachment()) {
+                closeTun(newFd)
+                conn = null
+            }
+            return@withContext StockTunRecoveryStep.RetryableFailed
+        } catch (_: Exception) {
+            closeTun(newFd)
+            conn = null
+            return@withContext StockTunRecoveryStep.RetryableFailed
+        }
+        tunPlan = plan
+        publishForwarding()
+        FaultDiagnostics.record(FaultProcess.VPN, FaultKind.PROXY_QUEUE_RECOVERY, ProxyQueueRecoveryEvent.Restored.code)
+        StockTunRecoveryStep.Restored
+    }
+
     private suspend fun replaceForwarding(old: TunPlan?, proposed: TunPlan, replaceInterface: Boolean): Int {
+        stockTunRecovery = null
         val previousFd = conn
         if (!stopTunAttachment()) {
             tunPlan = null
