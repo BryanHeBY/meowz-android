@@ -24,6 +24,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /** The target side of a mapping. All listeners live on the two addresses of this installed VPN. */
+// Only constructed behind RustTierHostedSession.open's SDK_INT >= 33 gate.
+@android.annotation.SuppressLint("NewApi")
 internal class HostedPortRelay private constructor(
     private val current: () -> Boolean,
     private val tunnelIndex: Int,

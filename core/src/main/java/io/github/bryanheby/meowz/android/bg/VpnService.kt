@@ -516,6 +516,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                 val offer = owner.currentRouteOffer() ?: return@withLock
                 val path = owner.currentPhysicalPath() ?: return@withLock
                 val refreshLan = installed?.owner === owner &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                     active?.physicalLan != org.rusttier.android.MeowzHostedTunRoutes.physicalLan(path.second)
                 if (!refreshLan && installed != null && installed.owner === owner && installed.offer.key == offer.key) return@withLock
                 if (reconcileModes(request, HostedRoutes(owner, offer), refreshHostedLan = refreshLan) == null &&
@@ -775,7 +776,8 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         if (appCapture.rustTier?.capturesNone == true) {
             throw HostedFailure(HostedModeCoordinator.Channel.RustTier, "rusttier_app_rules_empty")
         }
-        if (appCapture.needsOrdinaryDirect && (!HostedOrdinaryLane.available || isLockdownEnabled ||
+        if (appCapture.needsOrdinaryDirect && (!HostedOrdinaryLane.available ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isLockdownEnabled) ||
                 routes?.owner?.reviewUnderlayCurrent() != true)) throw HostedFailure(
             if (active?.mode?.rustTier == target.rustTier && active?.mode?.proxy == false)
                 HostedModeCoordinator.Channel.Proxy else HostedModeCoordinator.Channel.RustTier,
@@ -1185,7 +1187,11 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                 }
             }
             val addresses = target.plan.envelope.addresses
-            val local = android.net.InetAddresses.parseNumericAddress(addresses.ipv4Address) as java.net.Inet4Address
+            val local = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                android.net.InetAddresses.parseNumericAddress(addresses.ipv4Address)
+            } else {
+                java.net.InetAddress.getByName(addresses.ipv4Address)
+            }) as java.net.Inet4Address
             val problem = routes.owner.attach(
                 routes.offer, descriptor, local, addresses.ipv4Prefix, queue, target.appPolicy, target.appCapture,
                 replacedInterface, target.physicalLan, stillCurrent,

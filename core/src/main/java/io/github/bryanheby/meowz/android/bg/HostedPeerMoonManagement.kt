@@ -28,6 +28,8 @@ import kotlinx.coroutines.delay
 import java.util.concurrent.atomic.AtomicReference
 
 /** Management requests belong to the same hosted owner as the installed packet reader. */
+// Only constructed behind RustTierHostedSession.open's SDK_INT >= 33 gate.
+@android.annotation.SuppressLint("NewApi")
 internal class HostedPeerMoonManagement(
     private val session: () -> RustTierHostedSession?,
     private val installed: () -> Boolean,

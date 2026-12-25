@@ -22,6 +22,8 @@ import java.io.FileDescriptor
 import java.net.Inet4Address
 
 /** The VpnService lends its only nonblocking TUN to this actor until [run] returns. */
+// Only constructed behind RustTierHostedSession.open's SDK_INT >= 33 gate.
+@android.annotation.SuppressLint("NewApi")
 internal class MeowzHostedPacketActor(
     private val tun: ParcelFileDescriptor,
     private val session: RustTierHostedSession,

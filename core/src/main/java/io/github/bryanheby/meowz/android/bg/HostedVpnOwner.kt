@@ -44,6 +44,8 @@ import org.rusttier.android.RustTierHostedSession
 import org.rusttier.android.hostedRoutePrefixes
 
 /** One control-plane session for the existing VpnService. It cannot build or own another VPN. */
+// Only constructed behind RustTierHostedSession.open's SDK_INT >= 33 gate.
+@android.annotation.SuppressLint("NewApi")
 internal class HostedVpnOwner(
     private val service: VpnService,
     private val connectivity: ConnectivityManager,

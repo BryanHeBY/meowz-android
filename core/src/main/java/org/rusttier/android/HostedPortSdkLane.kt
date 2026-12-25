@@ -5,6 +5,8 @@ import java.nio.ByteBuffer
 import org.rusttier.android.HostedServiceForwardingEngine.OpenResult
 
 /** The SDK owns the listeners and the native request on the existing packet actor. */
+// Only constructed behind RustTierHostedSession.open's SDK_INT >= 33 gate.
+@android.annotation.SuppressLint("NewApi")
 internal class HostedPortSdkLane private constructor(
     private val relay: HostedPortRelay,
     private val adapter: HostedServiceForwardingAdapter,

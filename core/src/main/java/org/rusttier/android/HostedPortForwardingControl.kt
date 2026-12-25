@@ -20,6 +20,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** One manual mapping set tied to the current hosted installation. */
+// Only constructed behind RustTierHostedSession.open's SDK_INT >= 33 gate.
+@android.annotation.SuppressLint("NewApi")
 class HostedPortForwardingControl(
     private val store: RustTierPortDraftStore,
     private val actor: HostedPortActor,
