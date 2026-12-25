@@ -1433,8 +1433,12 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                     throw HostedFailure(HostedModeCoordinator.Channel.System, "superseded")
                 }
                 if (!keepTun) closeTun(before?.fd)
-                if (keepTun) installed.routes?.owner?.currentPhysicalNetwork()?.let {
-                    setUnderlyingNetworks(arrayOf(it))
+                if (keepTun) {
+                    val declared = underlyingNetworkDeclaration(
+                        Build.VERSION.SDK_INT,
+                        installed.routes?.owner?.currentPhysicalNetwork(),
+                    )
+                    setUnderlyingNetworks(declared?.toTypedArray())
                 }
                 if (preview === installed.routes?.owner) preview = null
             }
@@ -2419,7 +2423,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         // the declaration follows the default network instead, as
         // Clash Meta for Android does.
         underlying?.stop()
-        underlying = if (Build.VERSION.SDK_INT < 29) {
+        underlying = if (shouldDeclareUnderlyingNetwork(Build.VERSION.SDK_INT)) {
             DefaultNetwork(this) { network, _ ->
                 setUnderlyingNetworks(network?.let { arrayOf(it) })
                 networkChanges.declare(network)
