@@ -42,3 +42,8 @@ ui_dump*.xml
 
 # Fastlane generated output
 fastlane/report.xml
+
+# Local QA & tool artifacts
+.codex-attachments/
+local-qa/
+core/src/main/jniLibs/
