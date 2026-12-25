@@ -189,6 +189,27 @@ class MeowzAndroidConnection(private val listenForBandwidth: Boolean = false) : 
         null
     }
 
+    fun rustTierTrialSnapshot(observePeers: Boolean): String? {
+        val bound = service ?: return null
+        return try {
+            bound.getRustTierTrialSnapshot(observePeers)?.takeIf { service === bound }
+        } catch (_: RemoteException) {
+            null
+        }
+    }
+
+    fun rustTierTrialCommand(
+        attachment: Long, selectionGeneration: Long, physicalEpoch: Long, commandJson: String,
+    ): String? {
+        val bound = service ?: return null
+        return try {
+            bound.runRustTierTrialCommand(attachment, selectionGeneration, physicalEpoch, commandJson)
+                ?.takeIf { service === bound }
+        } catch (_: RemoteException) {
+            null
+        }
+    }
+
     fun applyZeroTier(): Int = callForwarding { applyZeroTier() }
 
     fun setProxyForwarding(enabled: Boolean): Int = callForwarding { setProxyForwarding(enabled) }

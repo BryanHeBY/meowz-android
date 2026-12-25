@@ -21,8 +21,15 @@ plugins {
 
 setupCore()
 
+val privateRustTierTrial = providers.gradleProperty("RUSTTIER_PRIVATE_TRIAL").orElse("false").get().toBooleanStrict()
+val arm64CorePreview = providers.gradleProperty("MEOWZ_LOCAL_ARM64_BUNDLE").orElse("false").get().toBooleanStrict()
+require(!arm64CorePreview || (privateRustTierTrial && targetAndroidAbi == "arm64-v8a")) {
+    "The local Core preview requires the private ARM64 RustTier variant"
+}
+
+val pinFile = if (arm64CorePreview) "meowz-android-arm64-preview.properties" else "meowz-android-bundle.properties"
 val meowzBundlePin = providers.fileContents(
-    rootProject.layout.projectDirectory.file("gradle/meowz-android-bundle.properties"),
+    rootProject.layout.projectDirectory.file("gradle/$pinFile"),
 ).asText.map { raw -> Properties().apply { raw.reader().use { load(it) } } }
 
 val prepareMeowz = tasks.register<PrepareMeowzAndroidBundle>("prepareMeowzAndroidBundle") {
@@ -30,6 +37,7 @@ val prepareMeowz = tasks.register<PrepareMeowzAndroidBundle>("prepareMeowzAndroi
     description = "Verify and unpack the pinned MeowZ Android Full release"
     releaseTag.set(meowzBundlePin.map { it.getProperty("releaseTag") })
     archiveSha256.set(meowzBundlePin.map { it.getProperty("archiveSha256") })
+    arm64Preview.set(arm64CorePreview)
     localArchive.set(layout.file(providers.gradleProperty("MEOWZ_ANDROID_ZIP").map { rootProject.file(it) }))
     bundleDirectory.set(layout.buildDirectory.dir("meowz/android-bundle"))
 }
@@ -118,6 +126,9 @@ android {
     sourceSets.named("main") {
         java.srcDir(if (withZeroTier) "src/withZeroTier/java" else "src/withoutZeroTier/java")
         jniLibs.srcDir(prepareMeowz.flatMap { it.bundleDirectory.dir("jniLibs") })
+        if (privateRustTierTrial) {
+            providers.gradleProperty("RTO_TRIAL_JNI").orNull?.let { jniLibs.srcDir(it) }
+        }
     }
     if (withZeroTier) {
         sourceSets.named("test") { java.srcDir("src/testWithZeroTier/java") }
@@ -126,6 +137,7 @@ android {
     defaultConfig {
         targetAndroidAbi?.let { ndk.abiFilters += it }
         buildConfigField("boolean", "ZEROTIER", withZeroTier.toString())
+        buildConfigField("boolean", "RUSTTIER_PRIVATE_TRIAL", privateRustTierTrial.toString())
         consumerProguardFiles("proguard-rules.pro")
 
         ksp {
@@ -194,7 +206,7 @@ tasks.matching { it.name.startsWith("cargoBuild") }.configureEach {
     inputs.dir(prepareMeowz.flatMap { it.bundleDirectory })
     inputs.property("withZeroTier", withZeroTier)
     doFirst {
-        check(withZeroTier) { "MeowZ provides an Android Full release ZIP only." }
+        check(withZeroTier || privateRustTierTrial) { "MeowZ provides an Android Full native archive only." }
     }
 }
 
@@ -215,6 +227,7 @@ tasks.register<Exec>("cargoClean") {
 tasks.named("clean").configure { dependsOn("cargoClean") }
 
 dependencies {
+    api(project(":rusttier-perapp"))
     api(libs.androidx.core.ktx)
     api(libs.androidx.lifecycle.livedata.core.ktx)
     api(libs.androidx.preference)
@@ -228,6 +241,7 @@ dependencies {
     // `api` rather than `implementation` because :mobile consumes the DTOs directly.
     api(libs.okhttp)
     api(libs.kotlinx.serialization.json)
+    implementation("org.snakeyaml:snakeyaml-engine:2.9")
     coreLibraryDesugaring(libs.desugar)
     ksp(libs.androidx.room.compiler)
     testImplementation(libs.junit)

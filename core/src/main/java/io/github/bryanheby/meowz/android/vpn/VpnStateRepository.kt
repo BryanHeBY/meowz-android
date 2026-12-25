@@ -56,6 +56,9 @@ class VpnStateRepository(
     private val _profileName = MutableStateFlow("")
     val profileName: StateFlow<String> = _profileName.asStateFlow()
 
+    private val _hostedMode = MutableStateFlow<io.github.bryanheby.meowz.android.aidl.HostedVpnModeState?>(null)
+    val hostedMode = _hostedMode.asStateFlow()
+
     private val _proxyForwarding = MutableStateFlow(true)
     val proxyForwarding = _proxyForwarding.asStateFlow()
     private val _overlayForwarding = MutableStateFlow(false)
@@ -66,6 +69,14 @@ class VpnStateRepository(
         _overlayForwarding.value = flags and ForwardingControl.ZEROTIER != 0
     }
 
+    suspend fun rustTierTrialUiSnapshot(observePeers: Boolean): String? =
+        withContext(Dispatchers.IO) { connection.rustTierTrialSnapshot(observePeers) }
+
+    @androidx.annotation.WorkerThread
+    fun runRustTierTrialUiCommand(
+        attachment: Long, selectionGeneration: Long, physicalEpoch: Long, command: String,
+    ): String? = connection.rustTierTrialCommand(attachment, selectionGeneration, physicalEpoch, command)
+
     suspend fun applyZeroTier(): Int = withContext(Dispatchers.IO) { connection.applyZeroTier() }
 
     suspend fun setProxyForwarding(enabled: Boolean): Int =
@@ -74,6 +85,9 @@ class VpnStateRepository(
     /** Service-reported failures, surfaced once each (snackbar, not state). */
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    private val _serviceIssue = MutableStateFlow<String?>(null)
+    val serviceIssue = _serviceIssue.asStateFlow()
 
     private val _dnsIssues = MutableSharedFlow<DnsIssue>(extraBufferCapacity = 4)
     val dnsIssues: SharedFlow<DnsIssue> = _dnsIssues.asSharedFlow()
@@ -107,12 +121,26 @@ class VpnStateRepository(
                 profileId = snapshot.profileId,
                 profileName = snapshot.profileName,
                 controller = snapshot.controller,
+                tunAddresses = snapshot.tunAddresses,
             )
         }
         if (next.session != null && next.session != _lifecycle.value.session) recorder.reset()
+        val previousState = _lifecycle.value.state
+        _hostedMode.value = snapshot?.hostedMode
         _lifecycle.value = next
         _state.value = next.state
         if (next.profileName.isNotEmpty()) _profileName.value = next.profileName
+        if (!msg.isNullOrEmpty()) {
+            _serviceIssue.value = msg
+        } else if (next.state == BaseService.State.Connecting || next.state == BaseService.State.Connected) {
+            if (snapshot?.hostedMode?.let { it.proxyFailure != null || it.systemFailure != null } != true) {
+                _serviceIssue.value = null
+            }
+        } else if (snapshot != null && next.state == BaseService.State.Stopped &&
+            previousState == BaseService.State.Stopping
+        ) {
+            _serviceIssue.value = null
+        }
         if (!msg.isNullOrEmpty()) _messages.tryEmit(msg)
     }
 

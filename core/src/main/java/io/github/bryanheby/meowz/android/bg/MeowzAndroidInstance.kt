@@ -22,6 +22,7 @@ import io.github.bryanheby.meowz.android.preference.Ipv6Override
 import io.github.bryanheby.meowz.android.preference.RouteModeStore
 import io.github.bryanheby.meowz.android.traffic.TrafficNetwork
 import java.io.File
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
 import java.time.ZoneId
@@ -72,7 +73,7 @@ class MeowzAndroidInstance(profile: ClashProfile) {
         }
 
         // Copy bundled GeoX databases from APK assets into the engine home
-        // dir. Skips files that already exist (cached from a prior start).
+        // dir. Only an exact copy of the current asset counts as installed.
         // Asset names follow the upstream release naming; targets follow
         // meow-rs's discovery names (`Country.mmdb` with capital C, see
         // meow_config::default_geoip_path).
@@ -83,15 +84,37 @@ class MeowzAndroidInstance(profile: ClashProfile) {
             )
             for ((assetName, targetName) in files) {
                 val target = File(configDir, targetName)
-                if (target.exists() && target.length() > 0) continue
                 try {
-                    context.assets.open("geox/$assetName").use { input ->
-                        target.outputStream().use { output -> input.copyTo(output) }
+                    val expected = context.assets.open("geox/$assetName").use(::assetDigest)
+                    if (target.isFile && target.inputStream().use(::assetDigest).contentEquals(expected)) continue
+                    // Independent processes can stage the same bytes without competing
+                    // for a temporary name or exposing a partially written database.
+                    val staged = File.createTempFile("geox-", ".asset", configDir)
+                    try {
+                        context.assets.open("geox/$assetName").use { input ->
+                            staged.outputStream().use { output ->
+                                check(input.copyTo(output) > 0)
+                                output.fd.sync()
+                            }
+                        }
+                        android.system.Os.rename(staged.path, target.path)
+                    } finally {
+                        staged.delete()
                     }
-                    Timber.d("MeowzAndroidInstance: seeded $targetName from assets (${target.length()} bytes)")
+                    Timber.d("MeowzAndroidInstance: seeded $targetName from APK assets")
                 } catch (e: Exception) {
                     Timber.w(e, "MeowzAndroidInstance: failed to seed $targetName from assets")
                 }
+            }
+        }
+
+        private fun assetDigest(input: java.io.InputStream): ByteArray {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(32 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) return digest.digest()
+                digest.update(buffer, 0, count)
             }
         }
     }
@@ -110,6 +133,28 @@ class MeowzAndroidInstance(profile: ClashProfile) {
     @Volatile private var physicalPaths: PhysicalNetworkEpochs<Network>? = null
     internal val physicalNetwork: Network? get() = physicalPaths?.observedNetwork
     internal fun directDnsPath(): PhysicalNetworkEpochs.Path<Network>? = physicalPaths?.current
+    internal suspend fun awaitRustTierPhysicalPath(timeoutMillis: Long): PhysicalNetworkEpochs.Path<Network>? {
+        val paths = physicalPaths ?: return null
+        // Retry a refused registration only when the existing recovery is
+        // waiting for a path. A successfully registered observer is reused.
+        if (paths.current == null && physicalPaths === paths) networks?.start()
+        withContext(Dispatchers.IO) { paths.retryPending() }
+        return paths.awaitCurrent(timeoutMillis)?.takeIf { physicalPaths === paths && paths.isCurrent(it) }
+    }
+    internal fun rustTierRunTicket(): String? = controllerEndpoint?.authorizationHeader()
+    internal fun rustTierProfileDigest(): String =
+        io.github.bryanheby.meowz.android.preference.RustTierPrivateConsentStore.selectionDigest(activeConfig.yaml)
+
+    internal fun rustTierTrialSnapshot(id: Long, observePeers: Boolean): String? {
+        val ticket = rustTierRunTicket() ?: return null
+        return MeowzAndroidCore.nativeRustTierPrivateSnapshot(ticket, id, observePeers)
+    }
+    internal fun rustTierTrialCommand(
+        id: Long, selectionGeneration: Long, physicalEpoch: Long, commandJson: String,
+    ): String? {
+        val ticket = rustTierRunTicket() ?: return null
+        return MeowzAndroidCore.nativeRustTierPrivateCommand(ticket, id, selectionGeneration, physicalEpoch, commandJson)
+    }
     internal fun isCurrentDirectDnsPath(path: PhysicalNetworkEpochs.Path<Network>): Boolean =
         physicalPaths?.isCurrent(path) == true
     internal var controllerEndpoint: ControllerEndpoint? = null
@@ -175,7 +220,8 @@ class MeowzAndroidInstance(profile: ClashProfile) {
             if (port <= 0) {
                 val error = MeowzAndroidCore.nativeGetLastError()
                 DnsIssue.entries.firstOrNull { it.name == error }?.let { throw DnsActivationException(it) }
-                throw RuntimeException("Failed to start engine: $error")
+                val message = context.getString(io.github.bryanheby.meowz.android.core.R.string.vpn_start_core_failed)
+                throw object : IllegalStateException(message), BaseService.UserVisibleVpnFailure {}
             }
             appliedDns = dns
             appliedOverride = override
@@ -184,12 +230,15 @@ class MeowzAndroidInstance(profile: ClashProfile) {
         val meter = NetworkTrafficMeter(startedAt = System.currentTimeMillis())
         var selectedCapabilities: NetworkCapabilities? = null
         val paths = PhysicalNetworkEpochs<Network>(
-            onEgressChanged = { network ->
+            onEgressChanged = { network, revision ->
                 val links = context.getSystemService(android.net.ConnectivityManager::class.java)
                     .getLinkProperties(network)
                 val local = org.json.JSONArray(links?.localIpv4Cidrs().orEmpty()).toString()
-                MeowzAndroidCore.nativeResetOutboundForRun(capability, network.describe(selectedCapabilities), local)
+                MeowzAndroidCore.nativeResetOutboundForRunChecked(
+                    capability, revision, network.describe(selectedCapabilities), local,
+                )
             },
+            onPathPublished = { (context as? VpnService)?.hostedProxyPathChanged(this@MeowzAndroidInstance) },
             publishRevision = { revision, available ->
                 MeowzAndroidCore.nativeAdvanceDirectDnsForRun(capability, revision, available)
             },
@@ -250,6 +299,23 @@ class MeowzAndroidInstance(profile: ClashProfile) {
             throw RuntimeException("Failed to start tun2socks: ${MeowzAndroidCore.nativeGetLastError()}")
         }
         Timber.d("MeowzAndroidInstance: tun2socks started")
+    }
+
+    // A publication in progress has no usable path, even if the next DNS
+    // revision is already reserved. Existing queues detect this immediately.
+    internal fun hostedProxyRevision(): Long = directDnsPath()?.dnsEpoch ?: 0L
+
+    internal fun hostedProxyQueue(config: String, attachment: Long): org.rusttier.android.MeowzHostedPacketActor.ProxyQueue {
+        val revision = hostedProxyRevision()
+        val ticket = checkNotNull(controllerEndpoint).authorizationHeader()
+        val result = MeowzAndroidCore.nativeOpenHostedProxyPackets(config, ticket, attachment, blockAppUdp443)
+        if (result == MeowzAndroidCore.TUN_RETIREMENT_PENDING) throw TunRetirementPending("Hosted packet queue is retiring")
+        check(result == 0) { "The MeowZ packet queue failed to start" }
+        val wake = MeowzAndroidCore.nativeDupHostedProxyWakeFd(ticket, attachment)
+        check(wake >= 0) { "The hosted packet queue did not issue a wake descriptor" }
+        return org.rusttier.android.MeowzHostedPacketActor.ProxyQueue(
+            ticket, attachment, revision, android.os.ParcelFileDescriptor.adoptFd(wake), ::hostedProxyRevision,
+        )
     }
 
     fun ownsTunAttachment(attachment: Long): Boolean {

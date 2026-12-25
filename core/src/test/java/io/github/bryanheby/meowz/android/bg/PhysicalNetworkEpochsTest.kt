@@ -7,6 +7,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PhysicalNetworkEpochsTest {
+    @Test
+    fun recoveryCanRetryARefusedPublicationWithoutAnAdditionalNetworkEvent() {
+        var accepted = false
+        val observed = PhysicalNetworkEpochs<String>(onEgressChanged = { _, _ -> accepted })
+        observed.select("wifi")
+        observed.select("cell")
+        assertNull(observed.current)
+        accepted = true
+        observed.retryPending()
+        assertEquals("cell", observed.current?.network)
+        val ready = observed.current
+        observed.retryPending()
+        assertEquals(ready, observed.current)
+        observed.select(null)
+        val offlineRevision = observed.dnsEpoch
+        observed.retryPending()
+        assertNull(observed.current)
+        assertEquals(offlineRevision, observed.dnsEpoch)
+        observed.retire()
+        val retiredRevision = observed.dnsEpoch
+        observed.retryPending()
+        assertEquals(retiredRevision, observed.dnsEpoch)
+    }
+
     private fun links(
         servers: List<String> = listOf("192.0.2.53"),
         gateway: String = "192.0.2.1",
@@ -21,7 +45,10 @@ class PhysicalNetworkEpochsTest {
         val resets = mutableListOf<String>()
         var accepted = true
         val observed = PhysicalNetworkEpochs<String>(
-            onEgressChanged = { resets += it },
+            onEgressChanged = { network, _ ->
+                resets += network
+                true
+            },
             publishRevision = { _, _ -> accepted },
         )
         observed.select("wifi")
@@ -48,6 +75,126 @@ class PhysicalNetworkEpochsTest {
         observed.select("wifi")
         observed.update("wifi", links())
         assertEquals(listOf("wifi", "wifi"), resets)
+    }
+
+    @Test
+    fun aPhysicalSwitchIsNotReadyUntilTheOutboundResetReturns() {
+        lateinit var observed: PhysicalNetworkEpochs<String>
+        var beforeReset = 0L
+        val wakes = mutableListOf<String?>()
+        observed = PhysicalNetworkEpochs(
+            onEgressChanged = { network, revision ->
+                assertNull("a queue must not start between the two native generation updates", observed.current)
+                assertEquals("cell", network)
+                assertEquals(observed.dnsEpoch, revision)
+                beforeReset = revision
+                true
+            },
+            onPathPublished = { wakes += observed.current?.network },
+        )
+        observed.select("wifi")
+        observed.update("wifi", links())
+        val wifi = requireNotNull(observed.current)
+        observed.selecting("cell")
+        assertNull(observed.current)
+        observed.select("cell")
+        assertEquals(beforeReset, requireNotNull(observed.current).dnsEpoch)
+        assertFalse(observed.isCurrent(wifi))
+        assertEquals(listOf("wifi", null, "cell"), wakes)
+    }
+
+    @Test
+    fun rejectedEgressPublicationRetainsTheResetUntilAnAcceptedNotice() {
+        var accept = true
+        val resets = mutableListOf<String>()
+        val observed = PhysicalNetworkEpochs<String>(
+            onEgressChanged = { network, _ ->
+                resets += network
+                true
+            },
+            publishRevision = { _, _ -> accept },
+        )
+        observed.select("wifi")
+        observed.update("wifi", links())
+        accept = false
+        observed.select("cell")
+        assertNull(observed.current)
+        assertTrue(resets.isEmpty())
+        accept = true
+        observed.update("cell", links())
+        assertEquals(listOf("cell"), resets)
+        assertEquals("cell", observed.current?.network)
+    }
+
+    @Test
+    fun acceptedDnsRevisionWithRefusedOutboundResetDoesNotExposePath() {
+        var resetAccepted = false
+        val publications = mutableListOf<Pair<Long, Boolean>>()
+        val resets = mutableListOf<Pair<String, Long>>()
+        lateinit var observed: PhysicalNetworkEpochs<String>
+        observed = PhysicalNetworkEpochs(
+            onEgressChanged = { network, revision ->
+                assertNull(observed.current)
+                assertEquals(publications.last(), revision to true)
+                resets += network to revision
+                resetAccepted
+            },
+            publishRevision = { revision, available ->
+                publications += revision to available
+                true
+            },
+        )
+        observed.select("wifi")
+        observed.update("wifi", links())
+        val original = requireNotNull(observed.current)
+        observed.selecting("cell")
+        observed.select("cell")
+        assertNull(observed.current)
+        assertFalse(observed.isCurrent(original))
+        observed.update("cell", links())
+        assertNull(observed.current)
+        resetAccepted = true
+        observed.select("cell")
+        val recovered = requireNotNull(observed.current)
+        assertEquals("cell", recovered.network)
+        assertEquals(listOf("cell" to 3L, "cell" to 4L, "cell" to 5L), resets)
+        assertEquals(5L, recovered.dnsEpoch)
+        observed.update("cell", links())
+        assertEquals(3, resets.size)
+    }
+
+    @Test
+    fun aSupersededOrRetiredPathCannotRetryARefusedReset() {
+        var resetAccepted = false
+        val resets = mutableListOf<Pair<String, Long>>()
+        val observed = PhysicalNetworkEpochs<String>(
+            onEgressChanged = { network, revision ->
+                resets += network to revision
+                resetAccepted
+            },
+        )
+        observed.select("wifi")
+        observed.update("wifi", links())
+        observed.select("cell")
+        assertNull(observed.current)
+        observed.select("next")
+        assertNull(observed.current)
+        resetAccepted = true
+        observed.update("cell", links())
+        assertNull(observed.current)
+        assertEquals(listOf("cell" to 2L, "next" to 3L), resets)
+        observed.update("next", links())
+        assertEquals("next", observed.current?.network)
+
+        resetAccepted = false
+        observed.update("next", links(gateway = "192.0.2.2"))
+        assertNull(observed.current)
+        observed.retire()
+        resetAccepted = true
+        observed.update("next", links(gateway = "192.0.2.2"))
+        observed.select("next")
+        assertNull(observed.current)
+        assertEquals(listOf("cell" to 2L, "next" to 3L, "next" to 4L, "next" to 5L), resets)
     }
 
     @Test

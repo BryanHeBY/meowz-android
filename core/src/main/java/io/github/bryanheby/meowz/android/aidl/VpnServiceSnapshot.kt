@@ -12,7 +12,36 @@ data class VpnServiceSnapshot(
     val profileId: Long? = null,
     val profileName: String = "",
     val controller: ControllerEndpoint? = null,
+    val tunAddresses: VpnTunAddresses? = null,
+    val hostedMode: HostedVpnModeState? = null,
 ) : Parcelable
+
+/** Coordinator intent and installation from the same private service process. */
+@Parcelize
+data class HostedVpnModeState(
+    val generation: Long,
+    val desiredProxy: Boolean,
+    val desiredRustTier: Boolean,
+    val actualProxy: Boolean,
+    val actualRustTier: Boolean,
+    val phase: String,
+    val proxyFailure: String?,
+    val rustTierFailure: String?,
+    val installGeneration: Long? = null,
+    val systemFailure: String? = null,
+    val installationSequence: Long? = null,
+    val installationCameFromRecovery: Boolean = false,
+    val reviewId: String? = null,
+    val reviewFailure: String? = null,
+    val proxyAppPolicy: String? = null,
+    val rustTierAppPolicy: String? = null,
+    val recoveringRustTierNetwork: String? = null,
+    val recoveringProxy: Boolean = false,
+) : Parcelable
+
+/** Local interface addresses, published only after the native attachment accepts the same plan. */
+@Parcelize
+data class VpnTunAddresses(val ipv4Cidr: String, val ipv6Cidr: String?) : Parcelable
 
 /** The app controller address and capability for exactly one engine run. */
 @Parcelize

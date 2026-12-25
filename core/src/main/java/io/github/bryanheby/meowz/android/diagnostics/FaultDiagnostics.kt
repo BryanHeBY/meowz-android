@@ -25,6 +25,37 @@ enum class FaultProcess { UI, VPN }
 enum class FaultKind {
     JVM_CRASH, NATIVE_CRASH, ANR, LOW_MEMORY, PROCESS_EXIT,
     VPN_BINDER_LOST, TUN_EXIT, NETWORK_CHANGE, PROXY_GROUP_REFRESH,
+    PROXY_QUEUE_RETIRED, PROXY_QUEUE_RECOVERY, TUN_TRANSITION_FAILED,
+}
+
+internal enum class ProxyQueueRetirement(val code: Int) {
+    UnderlayChanged(1), ArmRejected(2), WakeStopped(3), ReadRejected(4),
+}
+
+internal enum class ProxyQueueRecoveryEvent(val code: Int) {
+    Started(1), Restored(2), Exhausted(3),
+}
+
+/** Stable, non-sensitive causes for the Android TUN coordinator's error report. */
+internal enum class TunTransitionFailure(val code: Int) {
+    VpnPermission(1), RouteInstall(2), InstallationMissing(3), PhysicalChanged(4),
+    RetirementUnconfirmed(5), RollbackFailed(6), NativeRejected(7), PreflightFailed(8),
+    AddressConflict(9);
+
+    companion object {
+        fun from(code: String): TunTransitionFailure? = when (code) {
+            "android_vpn_permission" -> VpnPermission
+            "route_install_failed" -> RouteInstall
+            "android_installation_missing" -> InstallationMissing
+            "physical_changed", "physical_unavailable" -> PhysicalChanged
+            "retirement_unconfirmed" -> RetirementUnconfirmed
+            "recovery_failed" -> RollbackFailed
+            "native_installation_rejected" -> NativeRejected
+            "tun_preflight_failed" -> PreflightFailed
+            "physical_lan_conflict", "rusttier_address_lan_conflict", "transport_overlap" -> AddressConflict
+            else -> null
+        }
+    }
 }
 
 data class FaultEvent(
@@ -39,7 +70,16 @@ data class FaultEvent(
 fun faultReport(events: List<FaultEvent>): String = buildString {
     appendLine("meowz-android fault diagnostics v1")
     for (event in events) {
-        appendLine("${Instant.ofEpochMilli(event.time)}  ${event.process}  ${event.kind}  code=${event.code}  pid=${event.pid}")
+        append("${Instant.ofEpochMilli(event.time)}  ${event.process}  ${event.kind}  code=${event.code}  pid=${event.pid}")
+        // Leave existing records unchanged and resolve only known fixed causes.
+        val cause = when (event.kind) {
+            FaultKind.PROXY_QUEUE_RETIRED -> ProxyQueueRetirement.entries.firstOrNull { it.code == event.code }?.name
+            FaultKind.PROXY_QUEUE_RECOVERY -> ProxyQueueRecoveryEvent.entries.firstOrNull { it.code == event.code }?.name
+            FaultKind.TUN_TRANSITION_FAILED -> TunTransitionFailure.entries.firstOrNull { it.code == event.code }?.name
+            else -> null
+        }
+        if (cause != null) append("  cause=$cause")
+        appendLine()
     }
 }
 

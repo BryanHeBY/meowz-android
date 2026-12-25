@@ -17,6 +17,7 @@ import io.github.bryanheby.meowz.android.aidl.IMeowzAndroidServiceCallback
 import io.github.bryanheby.meowz.android.aidl.SessionStats
 import io.github.bryanheby.meowz.android.aidl.TrafficStats
 import io.github.bryanheby.meowz.android.aidl.VpnServiceSnapshot
+import io.github.bryanheby.meowz.android.aidl.VpnTunAddresses
 import io.github.bryanheby.meowz.android.core.MeowzAndroidCore
 import io.github.bryanheby.meowz.android.preference.DnsApplicability
 import io.github.bryanheby.meowz.android.preference.DnsIssue
@@ -57,6 +58,8 @@ object BaseService {
 
     interface ExpectedException
 
+    internal interface UserVisibleVpnFailure : ExpectedException
+
     internal class Reload(
         val profile: ClashProfile,
         val previous: MeowzAndroidInstance,
@@ -89,6 +92,36 @@ object BaseService {
             forwardingFlags = flags
             binder.forwardingChanged(flags)
         }
+        private var attachedTunAddresses: VpnTunAddresses? = null
+        private var hostedState: io.github.bryanheby.meowz.android.aidl.HostedVpnModeState? = null
+        private var hostedMessage: String? = null
+
+        fun publishHostedRuntime(value: io.github.bryanheby.meowz.android.aidl.HostedVpnModeState, message: String?) {
+            hostedState = value
+            hostedMessage = message ?: hostedMessage.takeIf { value.proxyFailure != null || value.systemFailure != null }
+            if (state == State.Connected) {
+                val instance = engineInstance.takeIf { value.actualProxy }
+                val next = lifecycle.copy(
+                    revision = lifecycle.revision + 1, profileId = instance?.profile?.id,
+                    profileName = instance?.profileName.orEmpty(), controller = instance?.controllerEndpoint,
+                    hostedMode = value,
+                )
+                lifecycle = next
+                notification?.setProfileName(next.profileName.ifEmpty { "RustTier" })
+                binder.stateChanged(next, message)
+            }
+        }
+
+        fun setTunAddresses(addresses: VpnTunAddresses?) {
+            if (attachedTunAddresses == addresses) return
+            attachedTunAddresses = addresses
+            if (state == State.Connected) {
+                val next = lifecycle.copy(revision = lifecycle.revision + 1, tunAddresses = addresses)
+                lifecycle = next
+                binder.stateChanged(next, null)
+            }
+        }
+
         var connectingJob: Job? = null
         var restartAfterStop = false
         internal var reload: Reload? = null
@@ -126,13 +159,15 @@ object BaseService {
                 },
                 profileId = profile?.id?.takeIf { it > 0 },
                 profileName = profile?.name.orEmpty(),
-                controller = if (s == State.Connected) {
+                controller = if (s == State.Connected && (service.needsProxyProfile() || hostedState?.actualProxy == true)) {
                     checkNotNull(engineInstance?.controllerEndpoint) { "App controller was not started" }
                 } else null,
+                tunAddresses = attachedTunAddresses.takeIf { s == State.Connected },
+                hostedMode = hostedState,
             )
             lifecycle = next
             _localState.value = s
-            binder.stateChanged(next, msg)
+            binder.stateChanged(next, msg ?: hostedMessage.takeIf { s == State.Connected })
             notification?.onStateChanged(s)
         }
     }
@@ -332,6 +367,21 @@ object BaseService {
 
         override fun getForwardingFlags(): Int = data?.forwardingFlags ?: 0
 
+        override fun getRustTierTrialSnapshot(observePeers: Boolean): String? {
+            return readHostedSnapshotForCaller(android.os.Binder.getCallingUid(), android.os.Process.myUid(), data != null) {
+                runBlocking(Dispatchers.Main.immediate) { service.currentRustTierTrialSnapshot(observePeers) }
+            }
+        }
+
+        override fun runRustTierTrialCommand(
+            attachment: Long, selectionGeneration: Long, physicalEpoch: Long, commandJson: String,
+        ): String? {
+            if (android.os.Binder.getCallingUid() != android.os.Process.myUid() || data == null) return null
+            return runBlocking(Dispatchers.Main.immediate) {
+                service.runRustTierTrialCommand(attachment, selectionGeneration, physicalEpoch, commandJson)
+            }
+        }
+
         override fun applyZeroTier(): Int = dispatchChange { service.applyZeroTier() }
 
         override fun setProxyForwarding(enabled: Boolean): Int =
@@ -392,6 +442,7 @@ object BaseService {
          * (`selector-cache.json` in the engine home dir, keyed by group name).
          */
         fun reloadIfChanged() {
+            if (!needsProxyProfile()) return
             val data = data
             val running = data.engineInstance
             var selected: ClashProfile? = null
@@ -507,8 +558,12 @@ object BaseService {
             return true
         }
 
+        fun onExplicitStop() {}
+        fun wantsStartAfterStop(): Boolean = false
+
         fun stopRunner(restart: Boolean = false, msg: String? = null) {
             if (!restart) {
+                onExplicitStop()
                 data.reload?.discard()
                 data.reload = null
                 data.reloadCheck?.cancel()
@@ -545,7 +600,7 @@ object BaseService {
                 // arriving meanwhile is answered with this notification (see
                 // onStartCommand) and then ignored, so it must still be
                 // removed. Nothing suspends from here to Stopped.
-                val restartNow = data.restartAfterStop
+                val restartNow = data.restartAfterStop || wantsStartAfterStop()
                 data.restartAfterStop = false
                 if (!restartNow) {
                     data.notification?.destroy()
@@ -558,8 +613,14 @@ object BaseService {
 
         suspend fun applyZeroTier(): Int = ForwardingControl.OFFLINE
         suspend fun setProxyForwarding(enabled: Boolean): Int = ForwardingControl.OFFLINE
+        suspend fun currentRustTierTrialSnapshot(observePeers: Boolean): String? = null
+        suspend fun runRustTierTrialCommand(
+            attachment: Long, selectionGeneration: Long, physicalEpoch: Long, commandJson: String,
+        ): String? = null
 
         suspend fun preInit() {}
+
+        fun needsProxyProfile(): Boolean = true
 
         fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
             val data = data
@@ -590,27 +651,28 @@ object BaseService {
             }
 
             val reload = data.reload.also { data.reload = null }
-            val selected = Core.currentProfile
+                ?.takeIf { needsProxyProfile() || run { it.discard(); false } }
+            val selected = if (needsProxyProfile()) Core.currentProfile else null
             val superseded = reload != null && ActiveConfig.of(selected) != ActiveConfig.of(reload.profile)
             val profile = if (superseded) requireNotNull(reload).previous.profile else reload?.profile ?: selected
             val starting = profile ?: if (BuildConfig.ZEROTIER && OverlayPlatform.hasActiveNetwork()) {
                 // Joining without an imported Clash profile is a legitimate
                 // ZeroTier-only use. Non-overlay traffic stays direct.
                 ClashProfile(
-                    name = "ZeroTier",
+                    name = if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) "RustTier" else "ZeroTier",
                     yamlContent = "mode: rule\nipv6: false\nrules: ['MATCH,DIRECT']\n",
                     autoUpdate = false,
                 )
             } else null
             this as Context
-            if (starting == null) {
+            if (needsProxyProfile() && starting == null) {
                 reload?.discard()
-                stopRunner(false, "No profile selected")
+                stopRunner(false, getString(R.string.vpn_start_select_profile))
                 return Service.START_NOT_STICKY
             }
-            notification.setProfileName(starting.name)
+            notification.setProfileName(starting?.name ?: "RustTier")
 
-            data.engineInstance = MeowzAndroidInstance(starting).also {
+            data.engineInstance = starting?.let(::MeowzAndroidInstance)?.also {
                 if (reload != null && (reload.fallbackTransition > 0 || superseded)) {
                     it.fallbackTransition = reload.fallbackTransition
                     it.fallbackRecovery = superseded
@@ -655,7 +717,7 @@ object BaseService {
                     if (restored != null) data.binder.dnsActivationRejected(restored)
                     val queued = data.reloadPending
                     data.reloadPending = false
-                    if ((queued && restored == null) || (reload != null && ActiveConfig.of(Core.currentProfile) != attempted)) {
+                    if (needsProxyProfile() && ((queued && restored == null) || (reload != null && ActiveConfig.of(Core.currentProfile) != attempted))) {
                         reloadIfChanged()
                     }
                 } catch (_: CancellationException) {
@@ -664,7 +726,8 @@ object BaseService {
                     stopRunner(false)
                 } catch (exc: Throwable) {
                     Timber.w(exc)
-                    stopRunner(false, "Service failed: ${exc.localizedMessage}")
+                    val message = if (exc is UserVisibleVpnFailure) exc.message else null
+                    stopRunner(false, message ?: getString(R.string.vpn_start_pipeline_failed))
                 } finally {
                     reload?.discard()
                     data.connectingJob = null

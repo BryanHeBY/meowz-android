@@ -6,9 +6,30 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlaySettingsTest {
+    @Test fun namingLegacyNetworkPreservesActivePolicyAndSurvivesReload() = runBlocking {
+        val root = Files.createTempDirectory("overlay-label-test").toFile()
+        try {
+            val store = OverlaySettingsRepository(root)
+            val id = "1234567890abcdef"
+            val legacy = OverlaySettings(enabled = true, network = id, routes = listOf("10.8.0.0/24"))
+            val named = requireNotNull(legacy.renameNetwork(id, " Home "))
+            store.save(named)
+
+            val loaded = OverlaySettingsRepository(root).load()
+            assertEquals("Home", loaded.networkList().single().label)
+            assertTrue(loaded.enabled)
+            assertEquals(id, loaded.network)
+            assertEquals(legacy.routes, loaded.routes)
+            assertNull(loaded.renameNetwork(id, "x".repeat(81)))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun canonicalSettingsRoundTripWithoutChangingOtherAppRules() = runBlocking {
         val root = Files.createTempDirectory("meowz-settings-test").toFile()
         try {

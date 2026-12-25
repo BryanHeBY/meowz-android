@@ -32,4 +32,8 @@ interface IMeowzAndroidService {
     int getForwardingFlags();
 
     String getDnsStatus();
+
+    // Private application UID only; no caller-supplied grant or owner ticket.
+    @nullable String getRustTierTrialSnapshot(boolean observePeers);
+    @nullable String runRustTierTrialCommand(long attachment, long selectionGeneration, long physicalEpoch, String commandJson);
 }

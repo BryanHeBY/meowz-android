@@ -1,7 +1,10 @@
 package io.github.bryanheby.meowz.android.bg
 
+import io.github.bryanheby.meowz.android.preference.RustTierPrivateConsentStore
+
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Network
@@ -12,26 +15,38 @@ import android.os.ParcelFileDescriptor
 import androidx.core.content.ContextCompat
 import io.github.bryanheby.meowz.android.Core
 import io.github.bryanheby.meowz.android.core.BuildConfig
+import io.github.bryanheby.meowz.android.aidl.VpnTunAddresses
 import io.github.bryanheby.meowz.android.core.MeowzAndroidCore
 import io.github.bryanheby.meowz.android.diagnostics.FaultDiagnostics
 import io.github.bryanheby.meowz.android.diagnostics.FaultKind
 import io.github.bryanheby.meowz.android.diagnostics.FaultProcess
+import io.github.bryanheby.meowz.android.diagnostics.ProxyQueueRecoveryEvent
+import io.github.bryanheby.meowz.android.diagnostics.TunTransitionFailure
 import io.github.bryanheby.meowz.android.preference.DataStore
+import io.github.bryanheby.meowz.android.preference.TunAddressPlan
+import io.github.bryanheby.meowz.android.preference.TunAddressStore
+import io.github.bryanheby.meowz.android.preference.activePhysicalTunCidrs
 import io.github.bryanheby.meowz.android.preference.PerAppConfigStore
+import io.github.bryanheby.meowz.android.preference.forgetNetwork
 import io.github.bryanheby.meowz.android.repo.PerAppMode
+import org.rusttier.android.perapp.AtomicPerAppStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import io.github.bryanheby.meowz.android.preference.MeowzRustTierPortSettings
+import org.rusttier.android.HostedPhysicalLan
+import org.rusttier.android.HostedPortForwardingControl
+import org.rusttier.android.MeowzHostedPacketActor
 import timber.log.Timber
 import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.TimeUnit
 import android.net.VpnService as BaseVpnService
 
 class VpnService : BaseVpnService(), BaseService.Interface {
@@ -39,6 +54,43 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         // Android exposes one VPN interface for this process, not one per Service.
         private val tunChanges = Mutex()
         private const val VPN_MTU = 1500
+        private const val ACTION_PROXY = "io.github.bryanheby.meowz.HOSTED_PROXY"
+        private const val ACTION_PROXY_OFF = "io.github.bryanheby.meowz.HOSTED_PROXY_OFF"
+        private const val ACTION_BOOT = "io.github.bryanheby.meowz.HOSTED_BOOT"
+        private const val EXTRA_BOOT_PROXY = "bootProxy"
+        private const val EXTRA_BOOT_RUST_TIER = "bootRustTier"
+        private const val ACTION_JOIN = "io.github.bryanheby.meowz.HOSTED_JOIN"
+        private const val ACTION_LEAVE = "io.github.bryanheby.meowz.HOSTED_LEAVE"
+        private const val EXTRA_NETWORK = "hostedNetwork"
+        private const val EXTRA_REVIEW_ID = "hostedReviewId"
+
+        fun hasRustTierBootNetwork(context: Context): Boolean =
+            BuildConfig.RUSTTIER_PRIVATE_TRIAL && supportsHostedRoutes(Build.VERSION.SDK_INT) &&
+                HostedBootRoutes(context).isAutoConnectReady()
+
+        fun startOnBoot(context: Context, proxy: Boolean, rustTier: Boolean): Boolean {
+            val hostedRt = rustTier && supportsHostedRoutes(Build.VERSION.SDK_INT)
+            if (!proxy && !hostedRt) return false
+            if (!BuildConfig.RUSTTIER_PRIVATE_TRIAL) return proxy && start(context)
+            return try {
+                ContextCompat.startForegroundService(context, Intent(context, VpnService::class.java)
+                    .setAction(ACTION_BOOT)
+                    .putExtra(EXTRA_BOOT_PROXY, proxy)
+                    .putExtra(EXTRA_BOOT_RUST_TIER, hostedRt))
+                true
+            } catch (_: IllegalStateException) { false } catch (_: SecurityException) { false }
+        }
+
+        fun startRustTier(context: Context, network: String, reviewId: String): Boolean =
+            supportsHostedRoutes(Build.VERSION.SDK_INT) && submit(context, ACTION_JOIN, network, reviewId)
+        fun leaveRustTier(context: Context): Boolean = submit(context, ACTION_LEAVE)
+        fun stopProxy(context: Context): Boolean = submit(context, ACTION_PROXY_OFF)
+
+        private fun submit(context: Context, action: String, network: String? = null, reviewId: String? = null): Boolean = try {
+            ContextCompat.startForegroundService(context, Intent(context, VpnService::class.java)
+                .setAction(action).putExtra(EXTRA_NETWORK, network).putExtra(EXTRA_REVIEW_ID, reviewId))
+            true
+        } catch (_: IllegalStateException) { false } catch (_: SecurityException) { false }
 
         /** `android.os.Process.INVALID_UID`, a constant that only exists from API 29. */
         private const val INVALID_UID = -1
@@ -61,7 +113,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
          * …: process is bad", thrown in the caller as a SecurityException.
          */
         fun start(context: Context): Boolean = try {
-            ContextCompat.startForegroundService(context, Intent(context, VpnService::class.java))
+            ContextCompat.startForegroundService(context, Intent(context, VpnService::class.java).setAction(ACTION_PROXY))
             true
         } catch (e: SecurityException) {
             // Uncaught it took down the caller, the UI process (#119). The VPN
@@ -83,7 +135,8 @@ class VpnService : BaseVpnService(), BaseService.Interface {
 
     private var conn: ParcelFileDescriptor? = null
     private var attachmentSequence = 0L
-    private var ownedAttachment = 0L
+    @Volatile private var ownedAttachment = 0L
+    @Volatile private var rustTierAttachmentOwner: RustTierColdStart.Prepared? = null
     private var tunPlan: TunPlan? = null
     private var proxyForwarding = true
     private var overlayApplyUnknown = false
@@ -104,23 +157,63 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     fun recordUnexpectedTunExit(attachment: Long, code: Int) {
         data.binder.launch {
             tunChanges.withLock {
-                // A failed start never published a plan. A replaced or stopped
-                // attachment cannot shut down its successor.
-                if (attachment == ownedAttachment && tunPlan != null) {
-                    FaultDiagnostics.record(FaultProcess.VPN, FaultKind.TUN_EXIT, code)
-                    stopRunner()
+                // A replaced or stopped attachment cannot shut down its successor.
+                if (!BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+                    if (attachment == ownedAttachment && tunPlan != null) {
+                        FaultDiagnostics.record(FaultProcess.VPN, FaultKind.TUN_EXIT, code)
+                        stopRunner()
+                    }
+                    return@withLock
                 }
+                val installed = active?.takeIf { it.mode.proxy } ?: return@withLock
+                val ownerId = installed.queueGeneration ?: ownedAttachment
+                if (attachment != ownerId || hostedPermissionRevoked.get() ||
+                    data.state !in listOf(BaseService.State.Connecting, BaseService.State.Connected)
+                ) return@withLock
+                FaultDiagnostics.record(FaultProcess.VPN, FaultKind.TUN_EXIT, code)
+                recoverHostedProxyQueue(attachment)
             }
         }
     }
 
-    override fun onRevoke() = stopRunner()
+    override fun onRevoke() {
+        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+            hostedPermissionRevoked.set(true)
+            data.binder.launch(Dispatchers.Main.immediate) {
+                stopRunner(msg = getString(io.github.bryanheby.meowz.android.core.R.string.vpn_permission_revoked))
+                publishModes()
+            }
+        } else stopRunner()
+    }
 
     override suspend fun killProcesses(): Boolean = tunChanges.withLock {
         underlying?.stop()
         underlying = null
         networkChanges?.stop()
         networkChanges = null
+        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+            synchronized(hostedObserverState) {
+                hostedObserverGeneration++
+                hostedPhysical.value = null
+                lastHostedPhysical = null
+            }
+            hostedNetworkObserver?.stop()
+            hostedNetworkObserver = null
+            hostedReconnect = null
+            hostedProxyRecovery = null
+            proxyRecoveryBudget = HostedProxyQueueRecovery.Budget()
+            if (!stopUnusedPreview() || hostedOwner?.stop() == false ||
+                retiringInstallation?.routes?.owner?.stop() == false
+            ) return@withLock false
+            if (!super.killProcesses()) return@withLock false
+            closeTun(retiringInstallation?.fd)
+            retiringInstallation = null
+            return@withLock true.also {
+                closeTun(conn)
+                ownedAttachment = 0L
+                publishInstallation(null)
+            }
+        }
         if (!super.killProcesses()) return@withLock false
         ownedAttachment = 0L
         closeTun(conn)
@@ -129,22 +222,1481 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         overlayApplyUnknown = false
         proxyForwarding = true
         data.setForwarding(0)
+        data.setTunAddresses(null)
         true
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int =
-        super<BaseService.Interface>.onStartCommand(intent, flags, startId)
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) handleModeIntent(intent)
+        return super<BaseService.Interface>.onStartCommand(intent, flags, startId)
+    }
 
     override suspend fun preInit() {
-        if (prepare(this) != null) throw NullConnectionException()
+        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) hostedPermissionRevoked.set(false)
+        if (prepare(this) != null) {
+            tunFailure(io.github.bryanheby.meowz.android.core.R.string.tun_start_permission)
+        }
     }
 
     override suspend fun startProcesses() = tunChanges.withLock {
+        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+            if (supportsHostedRoutes(Build.VERSION.SDK_INT)) startHostedObserver()
+            reconcileModes(modes.request)
+            resumeHostedBoot()
+            return@withLock
+        }
         val configDir = File(Core.deviceStorage.noBackupFilesDir, "meow")
         configDir.mkdirs()
-        data.engineInstance!!.start(configDir, this)
+        data.engineInstance?.start(configDir, this)
         startVpn()
     }
+
+    private val modes = HostedModeCoordinator()
+    private val hostedPermissionRevoked = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var hostedOwner: HostedVpnOwner? = null
+    private var preview: HostedVpnOwner? = null
+    private var active: HostedInstallation? = null
+    private var failedProxyAttachment: Long? = null
+    private var hostedProxyRecovery: HostedProxyQueueRecovery? = null
+    private var proxyRecoveryBudget = HostedProxyQueueRecovery.Budget()
+    private var retiringInstallation: HostedInstallation? = null
+    private data class HostedPhysical(val network: Network, val links: android.net.LinkProperties)
+    private val hostedPhysical = kotlinx.coroutines.flow.MutableStateFlow<HostedPhysical?>(null)
+    @Volatile private var lastHostedPhysical: HostedPhysical? = null
+    private var hostedNetworkObserver: DefaultNetwork? = null
+    private val hostedObserverState = Any()
+    private var hostedObserverGeneration = 0L
+    private var restartPreview = false
+    private val bootRoutes by lazy { HostedBootRoutes(this) }
+    private var bootResumeRequested = false
+    private var hostedReconnect: HostedRouteRecovery? = null
+        set(value) {
+            if (field === value) return
+            field?.cancel()
+            field = value
+        }
+
+    private data class HostedRoutes(val owner: HostedVpnOwner, val offer: org.rusttier.android.HostedRouteOffer)
+
+    private data class HostedInstallation(
+        val mode: HostedModeCoordinator.Mode,
+        val plan: TunPlan,
+        val fd: ParcelFileDescriptor,
+        val routes: HostedRoutes?,
+        val queueGeneration: Long?,
+        val physical: HostedPhysical?,
+        val physicalLan: HostedPhysicalLan,
+        val appPolicy: HostedAppPolicy,
+        val appCapture: HostedInventoryCapture,
+    )
+
+    private data class HostedTarget(
+        val mode: HostedModeCoordinator.Mode,
+        val plan: TunPlan,
+        val routes: HostedRoutes?,
+        val builder: Builder,
+        val physical: HostedPhysical?,
+        val physicalLan: HostedPhysicalLan,
+        val appPolicy: HostedAppPolicy,
+        val appCapture: HostedInventoryCapture,
+    )
+
+    private class HostedFailure(val channel: HostedModeCoordinator.Channel, val code: String) :
+        IllegalStateException(code)
+
+    /** Retain the exact descriptor and native owner until retirement is confirmed. */
+    private class HostedRetirementPending(val installation: HostedInstallation) : IllegalStateException()
+
+    override fun needsProxyProfile(): Boolean = !BuildConfig.RUSTTIER_PRIVATE_TRIAL
+
+    override fun onExplicitStop() {
+        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+            modes.revoke()
+            bootResumeRequested = false
+            hostedReconnect = null
+            hostedProxyRecovery = null
+            preview?.invalidate()
+            hostedOwner?.invalidate()
+        }
+    }
+
+    override fun wantsStartAfterStop(): Boolean = BuildConfig.RUSTTIER_PRIVATE_TRIAL &&
+        modes.request.desired.hasTun && prepare(this) == null
+
+    private fun handleModeIntent(intent: Intent?) {
+        when (intent?.action) {
+            ACTION_BOOT -> {
+                if (intent.getBooleanExtra(EXTRA_BOOT_PROXY, false) && !modes.request.desired.proxy) {
+                    modes.requestProxy(true)
+                }
+                bootResumeRequested = supportsHostedRoutes(Build.VERSION.SDK_INT) &&
+                    intent.getBooleanExtra(EXTRA_BOOT_RUST_TIER, false) &&
+                    modes.request.desired.rustTier == null
+            }
+            ACTION_PROXY -> modes.requestProxy(true)
+            ACTION_PROXY_OFF -> modes.requestProxy(false)
+            ACTION_JOIN -> {
+                if (!supportsHostedRoutes(Build.VERSION.SDK_INT)) return
+                val network = intent.getStringExtra(EXTRA_NETWORK)
+                    ?.takeIf { it.length == 16 }?.toULongOrNull(16)?.takeIf { it != 0UL } ?: return
+                val reviewId = intent.getStringExtra(EXTRA_REVIEW_ID)?.takeIf { it.length == 36 } ?: return
+                // A later review gets a new offer. A repeated start for the
+                // same review cannot replace its receipt while approval is in flight.
+                if (modes.ownsReview(reviewId, network)) return
+                bootResumeRequested = false
+                hostedReconnect = null
+                restartPreview = preview?.networkId == network
+                modes.openReview(reviewId, network)
+            }
+            ACTION_LEAVE -> {
+                bootResumeRequested = false
+                hostedReconnect = null
+                modes.review?.let { modes.closeReview(it.id, it.network) }
+                modes.requestRustTier(null)
+                // Fence a preview immediately, including leave and same-ID
+                // reentry while the worker is waiting for the TUN lock.
+                preview?.invalidate()
+            }
+            else -> return
+        }
+        publishModes()
+        if (data.state in listOf(BaseService.State.Connected, BaseService.State.Connecting)) enqueueModeChange()
+    }
+
+    private fun enqueueModeChange() {
+        data.binder.launch(Dispatchers.Main.immediate) {
+            tunChanges.withLock {
+                if (data.state in listOf(BaseService.State.Connected, BaseService.State.Connecting)) {
+                    // Let the proxy finish separately so a bad profile cannot block RT.
+                    if (!bootResumeRequested || modes.request.desired.proxy) reconcileModes(modes.request)
+                    resumeHostedBoot()
+                }
+            }
+        }
+    }
+
+    private suspend fun resumeHostedBoot() {
+        if (!bootResumeRequested || hostedPermissionRevoked.get()) return
+        val approval = withContext(Dispatchers.IO) {
+            if (bootRoutes.isAutoConnectReady()) bootRoutes.lastConfirmed() else null
+        }
+        // UI can cancel or change the pending RT request while storage is read.
+        if (!bootResumeRequested || hostedPermissionRevoked.get()) return
+        bootResumeRequested = false
+        if (modes.request.desired.rustTier != null) return
+        if (approval == null) {
+            if (!modes.request.desired.hasTun) stopRunner()
+            return
+        }
+        val recovery = HostedRouteRecovery(approval)
+        hostedReconnect = recovery
+        val request = modes.requestRustTier(recovery.network)
+        progress(request, HostedModeCoordinator.Phase.AwaitingSignature)
+        reconnectHostedUnderlay(recovery)
+    }
+
+    private fun startHostedObserver() {
+        if (hostedNetworkObserver != null) return
+        if (hostedPermissionRevoked.get() || prepare(this) != null) return
+        val generation = synchronized(hostedObserverState) { ++hostedObserverGeneration }
+        val observer = DefaultNetwork(
+            this,
+            onSelected = { announced ->
+                synchronized(hostedObserverState) {
+                    if (generation == hostedObserverGeneration && hostedPhysical.value?.network != announced) {
+                        hostedPhysical.value = null
+                    }
+                }
+            },
+            backgroundCallbacks = true,
+            onLinks = { network, links ->
+                val next = HostedPhysical(network, links)
+                val accepted = synchronized(hostedObserverState) {
+                    if (generation != hostedObserverGeneration) false else {
+                        hostedPhysical.value = next
+                        lastHostedPhysical = next
+                        true
+                    }
+                }
+                if (accepted) {
+                    data.binder.launch(Dispatchers.Main.immediate) {
+                        tunChanges.withLock {
+                            if (synchronized(hostedObserverState) { generation != hostedObserverGeneration }) return@withLock
+                            val currentPath = hostedPhysical.value ?: return@withLock
+                            val installed = active
+                            if (installed?.mode?.proxy == true && installed.routes == null &&
+                                !sameHostedLan(installed.physical, currentPath)
+                            ) reconcileModes(modes.request, refreshHostedLan = true)
+                        }
+                    }
+                }
+            },
+        ) { selected, caps ->
+            if (selected == null || caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) != true ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            ) synchronized(hostedObserverState) {
+                if (generation == hostedObserverGeneration) hostedPhysical.value = null
+            }
+        }
+        if (observer.start()) hostedNetworkObserver = observer
+        else synchronized(hostedObserverState) {
+            hostedObserverGeneration++
+            hostedPhysical.value = null
+            lastHostedPhysical = null
+        }
+    }
+
+    private suspend fun startPreview(network: ULong, recoveryPath: HostedPhysical? = null): HostedVpnOwner {
+        check(Build.VERSION.SDK_INT >= 33)
+        // API 36 supplies these LinkProperties after the selected network's
+        // ordered capabilities. A VPN default is never an underlay candidate.
+        val path = recoveryPath ?: kotlinx.coroutines.withTimeoutOrNull(2_000) {
+            hostedPhysical.filterNotNull().first()
+        } ?: throw HostedFailure(HostedModeCoordinator.Channel.RustTier, "physical_unavailable")
+        if (hostedPhysical.value != path) {
+            throw HostedFailure(HostedModeCoordinator.Channel.RustTier, "physical_changed")
+        }
+        val physical = path.network
+        val links = path.links
+        val owner = HostedVpnOwner(
+            this, connectivity, physical, links, network, ++attachmentSequence,
+            portTransportReady = ::scheduleHostedPortResume,
+            routesChanged = ::applyReportedHostedRoutes,
+            proxyRetired = ::refreshHostedProxyQueue,
+        ) { stale, underlayChanged ->
+            data.binder.launch(Dispatchers.Main.immediate) {
+                tunChanges.withLock {
+                    if (data.state !in listOf(BaseService.State.Connecting, BaseService.State.Connected)) return@withLock
+                    if (hostedOwner !== stale && preview !== stale) return@withLock
+                    val request = modes.request
+                    val recovery = active?.routes?.takeIf {
+                        underlayChanged && it.owner === stale && stale.networkId == request.desired.rustTier
+                    }?.let { previous ->
+                        HostedBootRoute.read(stale.networkId, previous.offer)?.let(::HostedRouteRecovery)
+                    }
+                    if (recovery != null) hostedReconnect = recovery
+                    // Withdraw the fenced owner first, preserving the requested proxy mode.
+                    val failure = reconcileModes(request, invalidated = stale)
+                    if (recovery != null && failure == null) reconnectHostedUnderlay(recovery)
+                    else if (recovery != null && hostedReconnect === recovery) hostedReconnect = null
+                }
+            }
+        }
+        preview = owner
+        try {
+            owner.start()
+            return owner
+        } catch (failure: Exception) {
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            val changed = !owner.reviewUnderlayCurrent() || hostedPhysical.value != path
+            val code = when {
+                !stopUnusedPreview() -> "retirement_unconfirmed"
+                changed -> "physical_changed"
+                else -> "rt_start_failed"
+            }
+            throw HostedFailure(HostedModeCoordinator.Channel.RustTier, code)
+        }
+    }
+
+    private fun applyReportedHostedRoutes(owner: HostedVpnOwner) {
+        // SDK notifications may arrive on a native worker. The host only applies
+        // that owner's current route offer to Android, under the shared TUN lock.
+        data.binder.launch(Dispatchers.Main) {
+            // Packet and route notifications share the native callback.
+            // Combine a burst without delaying the TUN actor or polling the SDK.
+            if (active?.routes?.owner === owner) kotlinx.coroutines.delay(64)
+            tunChanges.withLock {
+                owner.consumeRouteNotice()
+                val request = modes.request
+                if (request.desired.rustTier != owner.networkId || hostedReconnect != null ||
+                    hostedPermissionRevoked.get() || data.state !in listOf(BaseService.State.Connecting, BaseService.State.Connected)
+                ) return@withLock
+                val installed = active?.routes
+                if (preview !== owner && installed?.owner !== owner) return@withLock
+                val offer = owner.currentRouteOffer() ?: return@withLock
+                val path = owner.currentPhysicalPath() ?: return@withLock
+                val refreshLan = installed?.owner === owner &&
+                    active?.physicalLan != org.rusttier.android.MeowzHostedTunRoutes.physicalLan(path.second)
+                if (!refreshLan && installed != null && installed.owner === owner && installed.offer.key == offer.key) return@withLock
+                if (reconcileModes(request, HostedRoutes(owner, offer), refreshHostedLan = refreshLan) == null &&
+                    active?.routes?.owner === owner && active?.routes?.offer?.key == offer.key
+                ) HostedBootRoute.read(owner.networkId, offer)?.let(bootRoutes::save)
+            }
+        }
+    }
+
+    private fun reconnectHostedUnderlay(recovery: HostedRouteRecovery) {
+        data.binder.launch(Dispatchers.Main.immediate) {
+            recovery.run(hostedPhysical, android.os.SystemClock::elapsedRealtime) { path, retirePreview ->
+                tunChanges.withLock { advanceHostedReconnect(recovery, path, retirePreview) }
+            }
+        }
+    }
+
+    private fun currentHostedReconnect(recovery: HostedRouteRecovery): Boolean =
+        hostedReconnect === recovery && modes.request.desired.rustTier == recovery.network &&
+            !hostedPermissionRevoked.get() && modes.phase !in setOf(
+                HostedModeCoordinator.Phase.Unknown, HostedModeCoordinator.Phase.Revoked,
+            ) && data.state in listOf(BaseService.State.Connecting, BaseService.State.Connected)
+
+    private suspend fun advanceHostedReconnect(
+        recovery: HostedRouteRecovery,
+        path: HostedPhysical,
+        retirePreview: Boolean,
+    ): Boolean {
+        if (!currentHostedReconnect(recovery)) return true
+        if (hostedPhysical.value != path) return false
+        if (retirePreview) {
+            if (stopUnusedPreview()) return false
+            finishHostedReconnect(recovery, "retirement_unconfirmed")
+            return true
+        }
+        val network = recovery.network
+        val owner = preview?.takeIf { it.networkId == network && it.reviewUnderlayCurrent() } ?: run {
+            if (!stopUnusedPreview()) {
+                finishHostedReconnect(recovery, "retirement_unconfirmed")
+                return true
+            }
+            try {
+                startPreview(network, path)
+            } catch (failure: HostedFailure) {
+                if (failure.code == "physical_unavailable" || failure.code == "physical_changed") return false
+                finishHostedReconnect(recovery, failure.code)
+                return true
+            }
+        }
+        val offer = owner.reconnectionOffer() ?: return false
+        val fresh = HostedBootRoute.read(network, offer) ?: return false
+        if (!recovery.approval.permits(fresh)) {
+            finishHostedReconnect(recovery, "review_expired")
+            return true
+        }
+        val failure = reconcileModes(modes.request, HostedRoutes(owner, offer))
+        if (active?.routes?.owner === owner) {
+            if (hostedReconnect === recovery) {
+                hostedReconnect = null
+                bootRoutes.save(fresh)
+            }
+            return true
+        }
+        if (!currentHostedReconnect(recovery)) return true
+        if (failure == null || failure.code in setOf("physical_changed", "review_expired")) return false
+        finishHostedReconnect(recovery, failure.code)
+        return true
+    }
+
+    private suspend fun finishHostedReconnect(recovery: HostedRouteRecovery, code: String) {
+        if (!currentHostedReconnect(recovery)) return
+        hostedReconnect = null
+        val request = modes.request
+        val retired = stopUnusedPreview()
+        reject(request, HostedFailure(
+            HostedModeCoordinator.Channel.RustTier, if (retired) code else "retirement_unconfirmed",
+        ))
+        if (!modes.request.desired.hasTun && active == null && retired) {
+            stopRunner(msg = hostedAddressConflictMessage(code))
+        }
+    }
+
+    private suspend fun stopUnusedPreview(keep: HostedVpnOwner? = null): Boolean {
+        val old = preview ?: return true
+        if (old === keep) return true
+        if (!old.stop()) return false
+        preview = null
+        return true
+    }
+
+    private suspend fun prepareProxy(request: HostedModeCoordinator.Request) {
+        if (data.engineInstance != null) return
+        var profile = Core.currentProfile ?: throw HostedFailure(
+            HostedModeCoordinator.Channel.Proxy, "select_profile",
+        )
+        val validator = io.github.bryanheby.meowz.android.repo.ConfigValidator()
+        val settings = io.github.bryanheby.meowz.android.preference.DnsSettingsStore.default.load().settings
+        val wire = io.github.bryanheby.meowz.android.preference.ConfigurationOverrideStore.default
+            .effective(profile.id).dnsWireOverride
+        // Full native validation reads the home directory even for ordinary DNS.
+        // The UI process cannot register this process's native state.
+        val directory = withContext(Dispatchers.IO) { MeowzAndroidInstance.prepareEngineHome(this@VpnService) }
+        suspend fun valid(yaml: String) = validator.validateStructure(yaml) == null &&
+            validator.validate(yaml, settings, wire) == null
+
+        if (!valid(profile.yamlContent)) {
+            val fallback = profile.appliedYaml
+            if (fallback.isEmpty() || fallback == profile.yamlContent || !valid(fallback)) {
+                throw HostedFailure(HostedModeCoordinator.Channel.Proxy, "invalid_profile")
+            }
+            if (!modes.current(request) || ActiveConfig.of(profile) != ActiveConfig.of(Core.currentProfile)) {
+                throw HostedFailure(HostedModeCoordinator.Channel.Proxy, "profile_changed")
+            }
+            profile = io.github.bryanheby.meowz.android.repo.ProfileRepository().restoreAppliedSubscription(profile)
+                ?: throw HostedFailure(HostedModeCoordinator.Channel.Proxy, "profile_changed")
+        }
+        val selected = ActiveConfig.of(profile)
+        if (!modes.current(request) || selected != ActiveConfig.of(Core.currentProfile)) {
+            throw HostedFailure(HostedModeCoordinator.Channel.Proxy, "profile_changed")
+        }
+        val candidate = MeowzAndroidInstance(profile)
+        // Record the handle before entering native code, so shutdown can retire
+        // an engine whose start was superseded or failed after allocation.
+        data.engineInstance = candidate
+        try {
+            candidate.start(directory, this)
+        } catch (failure: Exception) {
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            throw HostedFailure(HostedModeCoordinator.Channel.Proxy, "proxy_preflight_failed")
+        }
+        if (!modes.current(request) || selected != ActiveConfig.of(Core.currentProfile)) {
+            throw HostedFailure(HostedModeCoordinator.Channel.Proxy, "profile_changed")
+        }
+    }
+
+    override fun reloadIfChanged() {
+        if (!BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+            super<BaseService.Interface>.reloadIfChanged()
+            return
+        }
+        data.binder.launch(Dispatchers.Main.immediate) {
+            tunChanges.withLock { reconcileProxyProfile() }
+        }
+    }
+
+    /** A selected-profile update is another target of the sole TUN coordinator. */
+    private suspend fun reconcileProxyProfile() {
+        val previous = active?.takeIf { it.mode.proxy && modes.request.desired.proxy } ?: return
+        val previousEngine = data.engineInstance ?: return
+        val profile = Core.currentProfile ?: return
+        val selected = ActiveConfig.of(profile)
+        if (selected == previousEngine.activeConfig) return
+        val request = modes.requestProxy(true)
+        val settings = io.github.bryanheby.meowz.android.preference.DnsSettingsStore.default.load().settings
+        val overrides = io.github.bryanheby.meowz.android.preference.ConfigurationOverrideStore.default
+            .effective(profile.id)
+        val validator = io.github.bryanheby.meowz.android.repo.ConfigValidator()
+        val preflight = validator.validateStructure(profile.yamlContent)
+            ?: validator.validate(profile.yamlContent, settings, overrides.dnsWireOverride)
+        if (!modes.current(request) || !modes.request.desired.proxy ||
+            selected != ActiveConfig.of(Core.currentProfile)
+        ) return
+        if (preflight != null) {
+            io.github.bryanheby.meowz.android.repo.ProfileRepository().restoreRefusedFetch(profile, previousEngine.profile)
+            reject(request, HostedFailure(HostedModeCoordinator.Channel.Proxy, "invalid_profile"))
+            return
+        }
+        val keepRoutes = previous.routes
+        if (keepRoutes != null && !verifiedRoute(keepRoutes)) return
+        val interim = keepRoutes?.let {
+            makeHostedTarget(previous.mode.copy(proxy = false), it, previous.plan, restoring = previous)
+        }
+        val handoffFailed = handOff(request, interim)
+        if (handoffFailed != null) {
+            if (handoffFailed.code != "superseded") reject(request, handoffFailed)
+            return
+        }
+        if (!retireUnusedEngine()) {
+            reject(request, HostedFailure(HostedModeCoordinator.Channel.Proxy, "retirement_unconfirmed"))
+            return
+        }
+        if (!modes.current(request)) return
+        val failed = reconcileModes(request) ?: return
+        // The native core can host only one proxy engine. Recover from the
+        // already validated previous profile and its applied settings after
+        // the replacement is conclusively retired. Never disturb retained RT.
+        if (modes.request.generation != request.generation || active?.mode?.proxy == true ||
+            data.engineInstance != null || hostedPermissionRevoked.get()
+        ) return
+        io.github.bryanheby.meowz.android.repo.ProfileRepository().restoreRefusedFetch(profile, previousEngine.profile)
+        if (modes.request.generation != request.generation || hostedPermissionRevoked.get()) return
+        val recovery = modes.requestProxy(true)
+        val fallback = MeowzAndroidInstance(previousEngine.profile).also {
+            it.appliedDns = previousEngine.appliedDns
+            it.appliedOverride = previousEngine.appliedOverride
+        }
+        try {
+            data.engineInstance = fallback
+            fallback.start(MeowzAndroidInstance.homeDir(this), this)
+            if (!modes.current(recovery)) {
+                retireUnusedEngine()
+                return
+            }
+            if (reconcileModes(recovery) == null && active?.mode?.proxy == true) reject(recovery, failed)
+        } catch (failure: Exception) {
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            retireUnusedEngine()
+            reject(recovery, HostedFailure(HostedModeCoordinator.Channel.Proxy, "recovery_failed"))
+        }
+    }
+
+    private suspend fun retireUnusedEngine(): Boolean {
+        if (active?.mode?.proxy == true) return true
+        val engine = data.engineInstance ?: return true
+        if (!engine.stop()) return false
+        data.engineInstance = null
+        return true
+    }
+
+    private fun verifiedRoute(routes: HostedRoutes): Boolean =
+        routes.owner.reviewUnderlayCurrent() && routes.owner.isCurrentOffer(routes.offer)
+
+    private fun sameHostedLan(left: HostedPhysical?, right: HostedPhysical?): Boolean =
+        left?.network == right?.network &&
+            left?.links?.underlayLinks()?.egress == right?.links?.underlayLinks()?.egress
+
+    private fun makeHostedTarget(
+        target: HostedModeCoordinator.Mode,
+        routes: HostedRoutes?,
+        existing: TunPlan? = active?.plan,
+        restoring: HostedInstallation? = null,
+    ): HostedTarget {
+        val plan = buildPlan(
+            reconfiguring = existing != null,
+            instance = data.engineInstance.takeIf { target.proxy },
+            runningEnvelope = existing?.envelope,
+        )
+        check(target.hasTun && target.rustTier == routes?.owner?.networkId)
+        val previous = restoring ?: active
+        val appPolicy = HostedAppPolicy.forTransition(
+            savedProxy = plan.envelope.capture,
+            enableProxy = target.proxy,
+            enableRustTier = routes != null,
+            retainedProxy = previous?.takeIf { it.mode.proxy && target.proxy }?.appPolicy,
+            retainedRustTier = previous?.takeIf { routes != null && it.routes?.owner === routes.owner }?.appPolicy,
+        ) {
+            try {
+                AtomicPerAppStore.default(this).load()
+            } catch (_: Exception) {
+                throw HostedFailure(HostedModeCoordinator.Channel.RustTier, "rusttier_app_rules_invalid")
+            }
+        }
+        val appCapture = hostedInventoryCapture(appPolicy.proxy, appPolicy.rustTier, hostedAppInventory(this))
+        if (appCapture.proxy?.capturesNone == true) {
+            throw HostedFailure(HostedModeCoordinator.Channel.Proxy, "vpn_proxy_app_rules_empty")
+        }
+        if (appCapture.rustTier?.capturesNone == true) {
+            throw HostedFailure(HostedModeCoordinator.Channel.RustTier, "rusttier_app_rules_empty")
+        }
+        if (appCapture.needsOrdinaryDirect && (!HostedOrdinaryLane.available || isLockdownEnabled ||
+                routes?.owner?.reviewUnderlayCurrent() != true)) throw HostedFailure(
+            if (active?.mode?.rustTier == target.rustTier && active?.mode?.proxy == false)
+                HostedModeCoordinator.Channel.Proxy else HostedModeCoordinator.Channel.RustTier,
+            "rusttier_app_rules_need_direct",
+        )
+        val candidate = plan.copy(envelope = plan.envelope.copy(capture = appCapture.platform))
+        // During loss of a physical link keep the last known LAN exclusions;
+        // the next delivered physical link refreshes them in this same coordinator.
+        val physical = if (routes != null) {
+            val path = routes.owner.currentPhysicalPath()
+                ?: throw HostedFailure(HostedModeCoordinator.Channel.RustTier, "physical_changed")
+            HostedPhysical(path.first, path.second)
+        } else hostedPhysical.value ?: lastHostedPhysical
+        val links = physical?.links
+        val physicalLan = if (links != null && Build.VERSION.SDK_INT >= 33) {
+            org.rusttier.android.MeowzHostedTunRoutes.physicalLan(links)
+        } else HostedPhysicalLan()
+        val captureFailureChannel = if (routes == null || (target.proxy && !modes.actual.proxy)) {
+            HostedModeCoordinator.Channel.Proxy
+        } else HostedModeCoordinator.Channel.RustTier
+        val builder = if (links == null || Build.VERSION.SDK_INT < 33) {
+            check(routes == null)
+            prepareTunBuilder(candidate, captureFailureChannel = captureFailureChannel)
+        } else {
+            val address = candidate.envelope.addresses
+            val transport = org.rusttier.android.VpnTransportAddresses(
+                address.ipv4Cidr, address.ipv4Dns, address.ipv6Cidr.takeIf { candidate.envelope.ipv6 },
+            )
+            prepareTunBuilder(candidate, routes?.offer?.plan?.mtu ?: VPN_MTU, captureFailureChannel) {
+                org.rusttier.android.MeowzHostedTunRoutes.configure(
+                    it, org.rusttier.android.VpnChannelSelection(target.proxy, routes != null), transport,
+                    physicalLan, routes?.offer,
+                )
+            }
+        }
+        return HostedTarget(target, candidate, routes, builder, physical, physicalLan, appPolicy, appCapture)
+    }
+
+    private fun progress(request: HostedModeCoordinator.Request, phase: HostedModeCoordinator.Phase) {
+        modes.phase(request, phase)
+        publishModes()
+    }
+
+    private fun publishModes(message: String? = null) {
+        val next = modes.request
+        val installed = modes.actual
+        val readers = modes.readerMode(
+            active?.mode,
+            active?.let(::hasProxyReader) == true,
+            active?.routes?.let { verifiedRoute(it) && it.owner.ownsInstalledReader(it.offer) } == true,
+        )
+        val proxyReader = readers.proxy
+        val rtReader = readers.rustTier != null
+        val policy = active?.takeIf {
+            it.mode == installed && modes.installationGeneration != null &&
+                modes.phase != HostedModeCoordinator.Phase.HandingOff && hasInstalledReader(it)
+        }
+        // Only a plan that actually resolved every selection represents the saved rule.
+        // Package installation by itself cannot change the last established capture set.
+        val proxyPolicy = policy?.takeIf { installed.proxy }?.let {
+            it.appCapture.installedProxyFingerprint(it.appPolicy.configuredProxy)
+        }
+        val rustTierPolicy = policy?.takeIf { installed.rustTier != null }?.let {
+            it.appCapture.installedRustTierFingerprint(it.appPolicy.configuredRustTier)
+        }
+        android.util.Log.i("MeowzSharedVpn", "generation=${next.generation} phase=${modes.phase}" +
+            " desiredProxy=${next.desired.proxy} desiredRt=${next.desired.rustTier != null}" +
+            " actualProxy=$proxyReader actualRt=$rtReader" +
+            " proxyFailure=${modes.proxyFailure} rtFailure=${modes.rustTierFailure}" +
+            " systemFailure=${modes.systemFailure} installGeneration=${modes.installationGeneration}" +
+            " installationSequence=${modes.installationSequence} recovered=${modes.installationCameFromRecovery}")
+        data.publishHostedRuntime(
+            io.github.bryanheby.meowz.android.aidl.HostedVpnModeState(
+                next.generation, next.desired.proxy, next.desired.rustTier != null,
+                proxyReader, rtReader, modes.phase.name,
+                modes.proxyFailure, modes.rustTierFailure, modes.installationGeneration, modes.systemFailure,
+                modes.installationSequence, modes.installationCameFromRecovery,
+                modes.review?.id, modes.review?.failure,
+                proxyAppPolicy = proxyPolicy,
+                rustTierAppPolicy = rustTierPolicy,
+                recoveringRustTierNetwork = hostedReconnect?.network
+                    ?.takeIf { it == next.desired.rustTier && installed.rustTier == null }
+                    ?.toString(16)?.padStart(16, '0'),
+                recoveringProxy = hostedProxyRecovery != null && next.desired.proxy && !proxyReader,
+            ), message,
+        )
+    }
+
+    private fun publishInstallation(
+        installed: HostedInstallation?,
+        request: HostedModeCoordinator.Request = modes.request,
+        recovery: Boolean = false,
+    ): Boolean {
+        val observed = installed?.mode ?: HostedModeCoordinator.Mode()
+        if (installed != null && hostedPermissionRevoked.get()) return false
+        if (!modes.installed(request, observed, recovery)) return false
+        active = installed
+        failedProxyAttachment = null
+        hostedProxyRecovery = null
+        proxyRecoveryBudget = HostedProxyQueueRecovery.Budget()
+        conn = installed?.fd
+        tunPlan = installed?.plan
+        hostedOwner = installed?.routes?.owner
+        data.setForwarding(
+            (if (installed?.mode?.proxy == true) ForwardingControl.PROXY else 0) or
+                (if (installed?.routes != null) ForwardingControl.OVERLAY else 0),
+        )
+        data.setTunAddresses(tunPlan?.envelope?.let {
+            VpnTunAddresses(it.addresses.ipv4Cidr, it.addresses.ipv6Cidr.takeIf { _ -> it.ipv6 })
+        })
+        publishModes()
+        if (installed?.mode?.proxy == true) rememberAppliedSubscription()
+        return true
+    }
+
+    private fun rememberAppliedSubscription() {
+        val profile = data.engineInstance?.profile?.takeIf { it.url.isNotEmpty() } ?: return
+        data.binder.launch(Dispatchers.IO) {
+            try {
+                io.github.bryanheby.meowz.android.repo.ProfileRepository().recordAppliedSubscription(profile)
+            } catch (failure: kotlinx.coroutines.CancellationException) {
+                throw failure
+            } catch (_: Exception) {
+                android.util.Log.w("MeowzSharedVpn", "Could not record the applied subscription")
+            }
+        }
+    }
+
+    private fun scheduleHostedPortResume(
+        owner: HostedVpnOwner,
+        transport: HostedPortForwardingControl.Transport,
+    ) {
+        data.binder.launch(Dispatchers.Main.immediate) {
+            tunChanges.withLock {
+                // Attachment and publication share this lock. A reader can
+                // announce its transport before publishInstallation has run.
+                val installed = active?.routes ?: return@withLock
+                val sequence = modes.installationSequence ?: return@withLock
+                if (installed.owner !== owner || hostedPermissionRevoked.get() ||
+                    modes.actual.rustTier != owner.networkId || !verifiedRoute(installed) ||
+                    !owner.ownsInstalledReader(installed.offer)
+                ) return@withLock
+                owner.resumeLocalPortPreference(sequence, transport)
+            }
+        }
+    }
+
+    private fun refreshHostedProxyQueue(owner: HostedVpnOwner, stale: MeowzHostedPacketActor.ProxyQueue) {
+        data.binder.launch(Dispatchers.Main) {
+            tunChanges.withLock {
+                val installed = active ?: return@withLock
+                if (installed.routes?.owner !== owner || installed.queueGeneration != stale.attachment ||
+                    !modes.request.desired.proxy || hostedPermissionRevoked.get()
+                ) return@withLock
+                recoverHostedProxyQueue(stale.attachment)
+            }
+        }
+    }
+
+    /** Network notices can invalidate a queue without producing a packet-ready event. */
+    internal fun hostedProxyPathChanged(engine: MeowzAndroidInstance) {
+        if (!BuildConfig.RUSTTIER_PRIVATE_TRIAL) return
+        data.binder.launch(Dispatchers.Main) {
+            if (data.engineInstance === engine) active?.routes?.owner?.wakeProxyQueue()
+        }
+    }
+
+    private fun currentProxyRecovery(recovery: HostedProxyQueueRecovery, engine: MeowzAndroidInstance): Boolean =
+        hostedProxyRecovery === recovery && data.engineInstance === engine &&
+            active?.let { it.mode.proxy && (it.queueGeneration ?: ownedAttachment) == recovery.attachment } == true &&
+            modes.request.desired.proxy && !hostedPermissionRevoked.get() &&
+            data.state in listOf(BaseService.State.Connecting, BaseService.State.Connected)
+
+    /** The engine and the host receive independently ordered Android
+     * notifications. Reuse a proxy-only TUN only on its actual current plan. */
+    private fun canReuseDirectProxyTun(installed: HostedInstallation, path: PhysicalNetworkEpochs.Path<Network>): Boolean {
+        if (!supportsHostedRoutes(Build.VERSION.SDK_INT)) return true
+        val observed = hostedPhysical.value ?: return false
+        if (observed.network != path.network || !sameHostedLan(installed.physical, observed)) return false
+        val links = getSystemService(ConnectivityManager::class.java).getLinkProperties(path.network) ?: return false
+        return sameHostedLan(installed.physical, HostedPhysical(path.network, links))
+    }
+
+    /** Called with tunChanges held. Deduplicate actor retirement and native exit notices. */
+    private suspend fun recoverHostedProxyQueue(attachment: Long) {
+        val installed = active?.takeIf { it.mode.proxy && (it.queueGeneration ?: ownedAttachment) == attachment } ?: return
+        if (!modes.request.desired.proxy || hostedPermissionRevoked.get()) return
+        if (hostedProxyRecovery?.handlesFailure(attachment, failedProxyAttachment) == true) return
+        val engine = data.engineInstance ?: return handleStoppedProxyReader(attachment)
+        val recovery = HostedProxyQueueRecovery(attachment, proxyRecoveryBudget)
+        hostedProxyRecovery = recovery
+        failedProxyAttachment = attachment
+        data.setForwarding(if (installed.routes != null) ForwardingControl.OVERLAY else 0)
+        publishModes()
+        android.util.Log.i("MeowzSharedVpn", "Proxy queue recovery requested attachment=$attachment")
+        FaultDiagnostics.record(FaultProcess.VPN, FaultKind.PROXY_QUEUE_RECOVERY, ProxyQueueRecoveryEvent.Started.code)
+        data.binder.launch(Dispatchers.Main) {
+            try {
+                val completed = recovery.run(
+                    isCurrent = { currentProxyRecovery(recovery, engine) },
+                    awaitPath = {
+                        if (installed.routes == null && supportsHostedRoutes(Build.VERSION.SDK_INT) &&
+                            hostedNetworkObserver == null && currentProxyRecovery(recovery, engine)
+                        ) startHostedObserver()
+                        engine.awaitRustTierPhysicalPath(1_000)?.takeIf {
+                            // A changed physical LAN requires the normal TUN plan
+                            // transaction, not a restart on an outdated plan.
+                            installed.routes != null || canReuseDirectProxyTun(installed, it)
+                        }
+                    },
+                    currentPath = engine::directDnsPath,
+                    replace = { path -> tunChanges.withLock { replaceHostedProxyQueue(recovery, engine, path) } },
+                )
+                if (!completed) tunChanges.withLock {
+                    if (currentProxyRecovery(recovery, engine)) {
+                        hostedProxyRecovery = null
+                        android.util.Log.w("MeowzSharedVpn", "Proxy queue recovery exhausted on current underlay")
+                        FaultDiagnostics.record(
+                            FaultProcess.VPN, FaultKind.PROXY_QUEUE_RECOVERY, ProxyQueueRecoveryEvent.Exhausted.code,
+                        )
+                        handleStoppedProxyReader(recovery.attachment)
+                    }
+                }
+            } finally {
+                if (hostedProxyRecovery === recovery) {
+                    hostedProxyRecovery = null
+                    publishModes()
+                }
+            }
+        }
+    }
+
+    /** Retire exactly the recorded Core queue before any replacement. Do not rebind RT or TUN. */
+    private suspend fun replaceHostedProxyQueue(
+        recovery: HostedProxyQueueRecovery,
+        engine: MeowzAndroidInstance,
+        path: PhysicalNetworkEpochs.Path<Network>,
+    ): Boolean = withContext(kotlinx.coroutines.NonCancellable) {
+        if (!currentProxyRecovery(recovery, engine)) return@withContext true
+        val installed = checkNotNull(active)
+        val owner = installed.routes?.owner
+        if (!engine.isCurrentDirectDnsPath(path)) return@withContext false
+        if (!withContext(Dispatchers.IO) { engine.stopTun2Socks(recovery.attachment) }) return@withContext false
+        if (owner == null) {
+            ownedAttachment = 0
+            recovery.attachment = 0
+            failedProxyAttachment = 0
+        }
+        if (!currentProxyRecovery(recovery, engine)) return@withContext true
+        if (!engine.isCurrentDirectDnsPath(path)) return@withContext false
+
+        if (owner == null) {
+            if (!canReuseDirectProxyTun(installed, path)) return@withContext false
+            val attached = try {
+                attachTun(installed.fd, installed.plan)
+                true
+            } catch (_: Exception) {
+                false
+            }
+            recovery.attachment = ownedAttachment
+            failedProxyAttachment = ownedAttachment
+            if (!attached || !currentProxyRecovery(recovery, engine) ||
+                !engine.isCurrentDirectDnsPath(path) || !canReuseDirectProxyTun(installed, path) ||
+                !engine.ownsTunAttachment(ownedAttachment)
+            ) {
+                if (stopTunAttachment()) {
+                    recovery.attachment = 0
+                    failedProxyAttachment = 0
+                }
+                return@withContext !currentProxyRecovery(recovery, engine)
+            }
+            failedProxyAttachment = null
+            data.setForwarding(ForwardingControl.PROXY)
+            publishModes()
+            FaultDiagnostics.record(FaultProcess.VPN, FaultKind.PROXY_QUEUE_RECOVERY, ProxyQueueRecoveryEvent.Restored.code)
+            return@withContext true
+        }
+
+        val replacementId = ++attachmentSequence
+        val replacement = withContext(Dispatchers.IO) {
+            try {
+                engine.hostedProxyQueue(
+                    installed.plan.nativeConfig(proxyForwarding = true, hostedMtu = checkNotNull(installed.routes).offer.plan.mtu),
+                    replacementId,
+                )
+            } catch (failure: Exception) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                null
+            }
+        }
+        val staged = replacement != null && currentProxyRecovery(recovery, engine) &&
+            engine.isCurrentDirectDnsPath(path) && replacement.isCurrent() &&
+            engine.ownsTunAttachment(replacementId) && owner.replaceProxyQueue(replacement)
+        val adopted = staged && replacement!!.awaitAdoption(1_000) == true &&
+            currentProxyRecovery(recovery, engine) && engine.isCurrentDirectDnsPath(path) &&
+            engine.ownsTunAttachment(replacementId) && owner.ownsProxyQueue(replacement)
+        if (!adopted) {
+            if (staged) owner.cancelProxyReplacement(checkNotNull(replacement))
+            else replacement?.wake?.let { runCatching(it::close) }
+            if (!withContext(Dispatchers.IO) { engine.stopTun2Socks(replacementId) }) {
+                // The failed open may still own native resources. The next
+                // attempt (or explicit Off) must retire this generation, never the old one.
+                recovery.attachment = replacementId
+                active = installed.copy(queueGeneration = replacementId)
+                failedProxyAttachment = replacementId
+            }
+            return@withContext !currentProxyRecovery(recovery, engine)
+        }
+        active = installed.copy(queueGeneration = replacementId)
+        recovery.attachment = replacementId
+        failedProxyAttachment = null
+        data.setForwarding(ForwardingControl.PROXY or ForwardingControl.OVERLAY)
+        publishModes()
+        android.util.Log.i("MeowzSharedVpn", "Proxy queue recovered attachment=$replacementId revision=${path.dnsEpoch}")
+        FaultDiagnostics.record(FaultProcess.VPN, FaultKind.PROXY_QUEUE_RECOVERY, ProxyQueueRecoveryEvent.Restored.code)
+        true
+    }
+
+    private suspend fun handleStoppedProxyReader(attachment: Long) {
+        val installed = active?.takeIf { it.mode.proxy } ?: return
+        if ((installed.queueGeneration ?: ownedAttachment) != attachment) return
+        failedProxyAttachment = attachment
+        data.setForwarding(if (installed.routes != null) ForwardingControl.OVERLAY else 0)
+        val recovery = modes.requestProxy(false)
+        publishModes()
+        val failure = HostedFailure(HostedModeCoordinator.Channel.Proxy, "proxy_reader_stopped")
+        if (reconcileModes(recovery) == null && modes.current(recovery)) reject(recovery, failure)
+    }
+
+    private fun hasProxyReader(installed: HostedInstallation): Boolean {
+        val attachment = installed.queueGeneration ?: ownedAttachment
+        return installed.mode.proxy && attachment > 0 && attachment != failedProxyAttachment &&
+            data.engineInstance?.ownsTunAttachment(attachment) == true &&
+            (installed.routes?.let { it.owner.ownsInstalledReader(it.offer) } ?: true)
+    }
+
+    private fun hasInstalledReader(installed: HostedInstallation): Boolean {
+        if (installed.mode.proxy && !hasProxyReader(installed)) return false
+        val routes = installed.routes
+        if (routes == null) {
+            return ownedAttachment > 0 && data.engineInstance?.ownsTunAttachment(ownedAttachment) == true
+        }
+        return verifiedRoute(routes) && routes.owner.ownsInstalledReader(routes.offer) &&
+            (!installed.mode.proxy || installed.queueGeneration?.let {
+                data.engineInstance?.ownsTunAttachment(it)
+            } == true)
+    }
+
+    private fun reportUnconfirmedRetirement(unfinished: HostedInstallation) {
+        retiringInstallation = unfinished
+        modes.retirementUnconfirmed()
+        FaultDiagnostics.record(
+            FaultProcess.VPN, FaultKind.TUN_TRANSITION_FAILED, TunTransitionFailure.RetirementUnconfirmed.code,
+        )
+        data.setForwarding(0)
+        data.setTunAddresses(null)
+        val issue = getString(io.github.bryanheby.meowz.android.core.R.string.notification_stop_unconfirmed)
+        publishModes(issue)
+        stopRunner(msg = issue)
+    }
+
+    private suspend fun releaseReader(installation: HostedInstallation): Boolean {
+        val routes = installation.routes ?: return stopTunAttachment()
+        if (!routes.owner.parkReader()) return false
+        val queue = installation.queueGeneration ?: return true
+        return withContext(Dispatchers.IO) { data.engineInstance?.stopTun2Socks(queue) == true }
+    }
+
+    private suspend fun attachTarget(
+        target: HostedTarget,
+        descriptor: ParcelFileDescriptor,
+        replacedInterface: String? = null,
+        stillCurrent: () -> Boolean = { true },
+    ): HostedInstallation {
+        val routes = target.routes
+        if (routes == null) {
+            val installation = HostedInstallation(
+                target.mode, target.plan, descriptor, null, null, target.physical, target.physicalLan,
+                target.appPolicy, target.appCapture,
+            )
+            try {
+                attachTun(descriptor, target.plan)
+            } catch (failure: Exception) {
+                if (ownedAttachment > 0 && !stopTunAttachment()) throw HostedRetirementPending(installation)
+                throw failure
+            }
+            if (!stillCurrent()) {
+                if (!stopTunAttachment()) throw HostedRetirementPending(installation)
+                throw HostedFailure(HostedModeCoordinator.Channel.System, "superseded")
+            }
+            return installation
+        }
+        check(verifiedRoute(routes))
+        val queueGeneration = (++attachmentSequence).takeIf { target.mode.proxy }
+        val installation = HostedInstallation(
+            target.mode, target.plan, descriptor, routes, queueGeneration, target.physical, target.physicalLan,
+            target.appPolicy, target.appCapture,
+        )
+        var queue: org.rusttier.android.MeowzHostedPacketActor.ProxyQueue? = null
+        var attached = false
+        try {
+            queue = queueGeneration?.let {
+                withContext(Dispatchers.IO) {
+                    checkNotNull(data.engineInstance).hostedProxyQueue(
+                        target.plan.nativeConfig(proxyForwarding = true, hostedMtu = routes.offer.plan.mtu), it,
+                    )
+                }
+            }
+            val addresses = target.plan.envelope.addresses
+            val local = android.net.InetAddresses.parseNumericAddress(addresses.ipv4Address) as java.net.Inet4Address
+            val problem = routes.owner.attach(
+                routes.offer, descriptor, local, addresses.ipv4Prefix, queue, target.appPolicy, target.appCapture,
+                replacedInterface, target.physicalLan, stillCurrent,
+            )
+            if (problem != null) throw HostedFailure(HostedModeCoordinator.Channel.RustTier, problem)
+            if (queue != null && (queue.awaitAdoption(1_000) != true ||
+                !routes.owner.ownsProxyQueue(queue) ||
+                data.engineInstance?.ownsTunAttachment(queue.attachment) != true)
+            ) throw HostedFailure(HostedModeCoordinator.Channel.Proxy, "proxy_reader_stopped")
+            attached = true
+            return installation
+        } finally {
+            if (!attached) {
+                if (!routes.owner.parkReader()) throw HostedRetirementPending(installation)
+                queue?.takeUnless { it.wakeOwnedByActor }?.wake?.let { runCatching(it::close) }
+                if (queueGeneration != null &&
+                    !withContext(Dispatchers.IO) { data.engineInstance?.stopTun2Socks(queueGeneration) == true }
+                ) throw HostedRetirementPending(installation)
+            }
+        }
+    }
+
+    private suspend fun restoreInstallation(
+        previous: HostedInstallation,
+        descriptorRetained: Boolean,
+        failedRequest: HostedModeCoordinator.Request,
+        retainedOwner: HostedVpnOwner?,
+    ) {
+        val recoveryRequest = modes.request
+        val superseded = !modes.current(failedRequest)
+        val latest = recoveryRequest.desired
+        val routes = previous.routes?.takeIf {
+            verifiedRoute(it) && (!superseded || latest.rustTier == it.owner.networkId)
+        }
+        val targetMode = previous.mode.copy(
+            proxy = previous.mode.proxy && (!superseded || latest.proxy),
+            rustTier = routes?.owner?.networkId,
+        )
+        if (previous.routes != null && routes == null) {
+            val owner = previous.routes.owner
+            if (owner === retainedOwner && latest.rustTier == owner.networkId &&
+                !hostedPermissionRevoked.get() && prepare(this) == null
+            ) {
+                preview = owner
+            } else if (!owner.stop()) {
+                reportUnconfirmedRetirement(previous)
+                return
+            }
+        }
+        if (!targetMode.hasTun || prepare(this) != null || hostedPermissionRevoked.get()) {
+            if (routes != null && !routes.owner.stop()) {
+                reportUnconfirmedRetirement(previous)
+                return
+            }
+            closeTun(previous.fd)
+            publishInstallation(null)
+            return
+        }
+        val fallback = makeHostedTarget(targetMode, routes, previous.plan, restoring = previous)
+        val fd = if (descriptorRetained && routes == previous.routes && targetMode == previous.mode &&
+            previous.physicalLan == fallback.physicalLan
+        ) previous.fd else {
+            closeTun(previous.fd)
+            fallback.builder.establish() ?: error("VPN authorization changed")
+        }
+        try {
+            val restored = attachTarget(fallback, fd) {
+                modes.current(recoveryRequest) && !hostedPermissionRevoked.get() && prepare(this) == null
+            }
+            if (!publishInstallation(restored, recoveryRequest, recovery = true)) {
+                if (!releaseReader(restored)) {
+                    reportUnconfirmedRetirement(restored)
+                    return
+                }
+                closeTun(fd)
+                publishInstallation(null)
+            }
+        } catch (failure: HostedRetirementPending) {
+            reportUnconfirmedRetirement(failure.installation)
+        } catch (failure: Exception) {
+            closeTun(fd)
+            throw failure
+        }
+    }
+
+    /** A new RT packet lease can use the existing Android interface if the
+     * signed addresses, routes, and actual Android capture stay the same. */
+    private fun canKeepHostedTun(previous: HostedInstallation, target: HostedTarget): Boolean {
+        val old = previous.routes ?: return false
+        val next = target.routes ?: return false
+        if (old.owner !== next.owner || previous.mode != target.mode ||
+            previous.plan.envelope != target.plan.envelope || previous.appCapture != target.appCapture
+        ) return false
+        return old.offer.plan == next.offer.plan && previous.physicalLan == target.physicalLan
+    }
+
+    /** All eight edges use this one reader retirement, attach, and recovery path. */
+    private suspend fun handOff(
+        request: HostedModeCoordinator.Request,
+        target: HostedTarget?,
+    ): HostedFailure? = withContext(kotlinx.coroutines.NonCancellable) {
+        val before = active
+        if (retiringInstallation != null) {
+            return@withContext HostedFailure(HostedModeCoordinator.Channel.System, "retirement_unconfirmed")
+        }
+        if (!modes.current(request)) return@withContext null
+        if (hostedPermissionRevoked.get() || prepare(this@VpnService) != null) {
+            return@withContext HostedFailure(HostedModeCoordinator.Channel.System, "android_vpn_permission")
+        }
+        if (target?.routes?.let { !verifiedRoute(it) } == true) {
+            return@withContext HostedFailure(HostedModeCoordinator.Channel.RustTier, "review_expired")
+        }
+        val keepTun = before != null && target != null && canKeepHostedTun(before, target)
+        val replacedInterface = before?.routes?.owner?.installedInterfaceName().takeUnless { keepTun }
+        progress(request, HostedModeCoordinator.Phase.HandingOff)
+        if (before != null && !releaseReader(before)) {
+            reportUnconfirmedRetirement(before)
+            return@withContext HostedFailure(HostedModeCoordinator.Channel.System, "retirement_unconfirmed")
+        }
+
+        var replacement: ParcelFileDescriptor? = null
+        var pendingInstallation: HostedInstallation? = null
+        val retire = before?.routes?.owner?.takeIf { it !== target?.routes?.owner }
+        try {
+            if (!modes.current(request)) throw HostedFailure(HostedModeCoordinator.Channel.System, "superseded")
+            if (target?.routes?.let { !verifiedRoute(it) } == true) {
+                throw HostedFailure(HostedModeCoordinator.Channel.RustTier, "review_expired")
+            }
+            if (target == null) {
+                closeTun(before?.fd)
+                publishInstallation(null)
+            } else {
+                val descriptor = if (keepTun) checkNotNull(before).fd else {
+                    (target.builder.establish() ?: throw HostedFailure(
+                        HostedModeCoordinator.Channel.System, "android_vpn_permission",
+                    )).also { replacement = it }
+                }
+                val installed = attachTarget(target, descriptor, replacedInterface) {
+                    modes.current(request) && !hostedPermissionRevoked.get() &&
+                        prepare(this@VpnService) == null
+                }
+                // Publish only a current attachment. attachTarget checks
+                // after its last suspension, before creating an RT reader.
+                pendingInstallation = installed
+                if (!publishInstallation(installed, request)) {
+                    throw HostedFailure(HostedModeCoordinator.Channel.System, "superseded")
+                }
+                if (!keepTun) closeTun(before?.fd)
+                if (keepTun) installed.routes?.owner?.currentPhysicalNetwork()?.let {
+                    setUnderlyingNetworks(arrayOf(it))
+                }
+                if (preview === installed.routes?.owner) preview = null
+            }
+        } catch (error: Exception) {
+            if (error is HostedRetirementPending) {
+                reportUnconfirmedRetirement(error.installation)
+                return@withContext HostedFailure(HostedModeCoordinator.Channel.System, "retirement_unconfirmed")
+            }
+            val pending = pendingInstallation
+            if (pending != null && !releaseReader(pending)) {
+                reportUnconfirmedRetirement(pending)
+                return@withContext HostedFailure(HostedModeCoordinator.Channel.System, "retirement_unconfirmed")
+            }
+            closeTun(replacement)
+            val pendingRoute = target?.routes
+            val failure = when {
+                error is HostedFailure -> error
+                // Framework setup can fail while the SDK replaces the offer.
+                // Treat it as superseded only when the same owner proves it.
+                pendingRoute != null && pendingRoute.owner.awaitingFreshOffer(pendingRoute.offer) ->
+                    HostedFailure(HostedModeCoordinator.Channel.RustTier, "review_expired")
+                else -> {
+                    val kind = error.javaClass.simpleName
+                    val frame = error.stackTrace.firstOrNull()?.let { "${it.methodName}:${it.lineNumber}" }
+                    android.util.Log.w("MeowzSharedVpn", "TUN installation failed kind=$kind frame=$frame")
+                    HostedFailure(
+                        if (target?.routes != null && before?.mode?.rustTier == null) HostedModeCoordinator.Channel.RustTier
+                        else HostedModeCoordinator.Channel.Proxy, "route_install_failed",
+                    )
+                }
+            }
+            try {
+                if (before != null && failure.code != "retirement_unconfirmed" &&
+                    modes.phase != HostedModeCoordinator.Phase.Revoked
+                ) {
+                    val retryOwner = pendingRoute?.owner?.takeIf {
+                        modes.current(request) && failure.awaitingRouteOffer(pendingRoute)
+                    }
+                    restoreInstallation(before, replacement == null, request, retryOwner)
+                } else {
+                    closeTun(before?.fd)
+                    publishInstallation(null)
+                }
+            } catch (restoreError: Exception) {
+                val kind = restoreError.javaClass.simpleName
+                val code = (restoreError as? HostedFailure)?.code ?: "exception"
+                android.util.Log.w("MeowzSharedVpn", "TUN rollback failed kind=$kind code=$code")
+                if (before?.routes?.owner?.stop() == false) {
+                    reportUnconfirmedRetirement(before)
+                    return@withContext HostedFailure(HostedModeCoordinator.Channel.System, "retirement_unconfirmed")
+                }
+                closeTun(before?.fd)
+                publishInstallation(null)
+                return@withContext HostedFailure(HostedModeCoordinator.Channel.System, "recovery_failed")
+            }
+            return@withContext failure
+        }
+        if (retire != null && !retire.stop()) {
+            // Preserve the retired owner reference: no new control worker can
+            // be started until retirement is verified.
+            preview = retire
+            return@withContext HostedFailure(HostedModeCoordinator.Channel.RustTier, "retirement_unconfirmed")
+        }
+        null
+    }
+
+    private fun HostedFailure.awaitingRouteOffer(route: HostedRoutes): Boolean =
+        channel == HostedModeCoordinator.Channel.RustTier &&
+            (code == "physical_changed" || code == "review_expired") &&
+            route.owner.awaitingFreshOffer(route.offer)
+
+    private suspend fun reconcileModes(
+        request: HostedModeCoordinator.Request,
+        approved: HostedRoutes? = null,
+        invalidated: HostedVpnOwner? = null,
+        refreshHostedLan: Boolean = false,
+        idleStopMessage: String? = null,
+    ): HostedFailure? {
+        if (!modes.current(request) || hostedPermissionRevoked.get()) return null
+        if (supportsHostedRoutes(Build.VERSION.SDK_INT) && request.desired.hasTun && hostedNetworkObserver == null &&
+            prepare(this) == null
+        ) startHostedObserver()
+        if (retiringInstallation != null) return reject(request, HostedFailure(
+            HostedModeCoordinator.Channel.System, "retirement_unconfirmed",
+        ))
+        val desired = request.desired
+        val existing = active?.routes?.takeIf { it.owner !== invalidated && verifiedRoute(it) }
+        val routes = existing?.takeIf { it.owner.networkId == desired.rustTier } ?: approved
+        if (existing != null && desired.rustTier != null && routes == null) {
+            return reject(request, HostedFailure(HostedModeCoordinator.Channel.RustTier, "disconnect_before_network_change"))
+        }
+        if (invalidated != null && preview === invalidated) {
+            if (!stopUnusedPreview()) return reject(request, HostedFailure(
+                HostedModeCoordinator.Channel.RustTier, "retirement_unconfirmed",
+            ))
+        }
+        if (desired.rustTier == null && !stopUnusedPreview()) return reject(request, HostedFailure(
+            HostedModeCoordinator.Channel.RustTier, "retirement_unconfirmed",
+        ))
+        val waiting = desired.rustTier != null && routes == null
+        // An invalidated RT owner cannot be replaced while its actor is still
+        // installed. Withdraw it with the same transaction, keeping proxy on.
+        val target = desired.copy(rustTier = routes?.owner?.networkId)
+        try {
+            if (desired.proxy) prepareProxy(request)
+            if (!modes.current(request)) {
+                retireUnusedEngine()
+                return null
+            }
+            val previous = active
+            val hasReader = previous?.let(::hasInstalledReader) ?: false
+            if ((refreshHostedLan && target.hasTun) || (previous?.mode ?: HostedModeCoordinator.Mode()) != target ||
+                (target.rustTier != null && previous?.routes !== routes) || (target.hasTun && !hasReader)
+            ) {
+                val prepared = if (target.hasTun) makeHostedTarget(target, routes) else null
+                val failure = handOff(request, prepared)
+                if (failure != null) {
+                    if (failure.code == "superseded") return null
+                    retireUnusedEngine()
+                    // Status callbacks can replace an offer while Android installs
+                    // it. Keep the selected RT session and await its next offer.
+                    if (approved != null && (preview === approved.owner || active?.routes?.owner === approved.owner) &&
+                        modes.current(request) && failure.awaitingRouteOffer(approved)
+                    ) {
+                        progress(request, HostedModeCoordinator.Phase.AwaitingSignature)
+                        return failure
+                    }
+                    return reject(request, failure)
+                }
+            }
+            if (!retireUnusedEngine()) return reject(request, HostedFailure(
+                HostedModeCoordinator.Channel.Proxy, "retirement_unconfirmed",
+            ))
+            if (waiting && modes.current(request)) {
+                val network = checkNotNull(desired.rustTier)
+                if (hostedReconnect?.network == network) {
+                    progress(request, HostedModeCoordinator.Phase.AwaitingSignature)
+                    return null
+                }
+                if (restartPreview || preview?.networkId != network || preview?.reviewUnderlayCurrent() != true) {
+                    restartPreview = false
+                    if (!stopUnusedPreview()) return reject(request, HostedFailure(
+                        HostedModeCoordinator.Channel.RustTier, "retirement_unconfirmed",
+                    ))
+                    if (invalidated != null) {
+                        return reject(request, HostedFailure(HostedModeCoordinator.Channel.RustTier, "physical_changed"))
+                    }
+                    startPreview(network)
+                }
+                progress(request, HostedModeCoordinator.Phase.AwaitingSignature)
+            } else {
+                progress(request, HostedModeCoordinator.Phase.Applied)
+                if (!desired.hasTun && modes.current(request) && data.state == BaseService.State.Connected) {
+                    stopRunner(msg = idleStopMessage)
+                }
+            }
+        } catch (failure: Exception) {
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            if (!retireUnusedEngine()) return reject(request, HostedFailure(
+                HostedModeCoordinator.Channel.Proxy, "retirement_unconfirmed",
+            ))
+            val cause = failure as? HostedFailure ?: HostedFailure(
+                if (failure is org.rusttier.android.HostedRouteConflict && failure.code == "rusttier_address_lan_conflict")
+                    HostedModeCoordinator.Channel.RustTier
+                else if (approved == null && target.proxy != modes.actual.proxy) HostedModeCoordinator.Channel.Proxy
+                else HostedModeCoordinator.Channel.RustTier,
+                when (failure) {
+                    is org.rusttier.android.HostedRouteConflict -> failure.code
+                    else -> "tun_preflight_failed"
+                },
+            )
+            if (cause.code == "rusttier_address_lan_conflict" && modes.current(request) &&
+                routes != null && active?.routes?.owner === routes.owner
+            ) {
+                // A new LAN can conflict with an RT address on the old TUN.
+                // Withdraw that installation through the ordinary mode transition.
+                val withoutRustTier = modes.requestRustTier(null)
+                return reconcileModes(withoutRustTier, idleStopMessage = hostedAddressConflictMessage(cause.code))
+                    ?: reject(withoutRustTier, cause)
+            }
+            val emptyScope = cause.code == "vpn_proxy_app_rules_empty" || cause.code == "rusttier_app_rules_empty"
+            val rejected = reject(request, cause, retryableReview = approved != null && !emptyScope)
+            val remaining = modes.request
+            // A rejected empty scope must not prevent the other pending request
+            // from progressing. A retained plan already serving it needs no handoff.
+            if (emptyScope && remaining !== request && remaining.desired != request.desired &&
+                remaining.desired.hasTun && remaining.desired != modes.actual
+            ) {
+                val retainedOffer = approved?.takeIf { it.owner.networkId == remaining.desired.rustTier }
+                val companionFailure = reconcileModes(remaining, retainedOffer, invalidated, refreshHostedLan)
+                if (cause.channel == HostedModeCoordinator.Channel.Proxy && retainedOffer != null &&
+                    modes.actual.rustTier == retainedOffer.owner.networkId
+                ) return companionFailure
+            }
+            return rejected
+        }
+        return null
+    }
+
+    private fun hostedAddressConflictMessage(code: String): String? =
+        if (code == "rusttier_address_lan_conflict")
+            getString(io.github.bryanheby.meowz.android.core.R.string.vpn_rusttier_address_lan_conflict)
+        else null
+
+    private suspend fun reject(
+        request: HostedModeCoordinator.Request,
+        reason: HostedFailure,
+        retryableReview: Boolean = false,
+    ): HostedFailure {
+        val review = modes.review?.takeIf {
+            modes.current(request) && request.desired.rustTier == it.network &&
+                modes.actual.rustTier != it.network && reason.channel != HostedModeCoordinator.Channel.Proxy
+        }
+        val failure = if (review != null && preview?.networkId == review.network && !stopUnusedPreview()) {
+            HostedFailure(HostedModeCoordinator.Channel.RustTier, "retirement_unconfirmed")
+        } else reason
+        if (review != null && modes.ownsReview(review.id, review.network)) modes.failReview(request, failure.code)
+        modes.reject(
+            request, HostedModeCoordinator.Failure(failure.channel, failure.code),
+            rollbackDesired = !retryableReview,
+        )
+        if (modes.current(request) || request.generation == modes.request.generation) {
+            if (modes.phase != HostedModeCoordinator.Phase.Revoked &&
+                !(modes.phase == HostedModeCoordinator.Phase.Unknown && failure.code == "retirement_unconfirmed")
+            ) {
+                TunTransitionFailure.from(failure.code)?.let {
+                    FaultDiagnostics.record(FaultProcess.VPN, FaultKind.TUN_TRANSITION_FAILED, it.code)
+                }
+            }
+            val message = if (failure.code == "rusttier_app_rules_need_direct") {
+                getString(io.github.bryanheby.meowz.android.core.R.string.vpn_rusttier_app_rules_need_direct)
+            } else if (failure.code == "rusttier_app_rules_invalid") {
+                getString(io.github.bryanheby.meowz.android.core.R.string.vpn_rusttier_app_rules_invalid)
+            } else if (failure.code == "vpn_proxy_app_rules_empty") {
+                getString(io.github.bryanheby.meowz.android.core.R.string.vpn_proxy_app_rules_empty)
+            } else if (failure.code == "rusttier_app_rules_empty") {
+                getString(io.github.bryanheby.meowz.android.core.R.string.vpn_rusttier_app_rules_empty)
+            } else if (failure.code == "vpn_app_capture_unavailable") {
+                getString(io.github.bryanheby.meowz.android.core.R.string.vpn_app_capture_unavailable)
+            } else if (failure.code == "rusttier_address_lan_conflict") {
+                hostedAddressConflictMessage(failure.code)
+            } else if (failure.channel == HostedModeCoordinator.Channel.Proxy) {
+                val resource = when (failure.code) {
+                    "select_profile" -> io.github.bryanheby.meowz.android.core.R.string.vpn_start_select_profile
+                    "proxy_reader_stopped" -> io.github.bryanheby.meowz.android.core.R.string.vpn_proxy_reader_stopped
+                    "invalid_profile", "profile_changed", "proxy_preflight_failed" ->
+                        io.github.bryanheby.meowz.android.core.R.string.vpn_start_core_failed
+                    else -> io.github.bryanheby.meowz.android.core.R.string.tun_start_android
+                }
+                getString(resource)
+            } else if (failure.channel == HostedModeCoordinator.Channel.System) {
+                getString(if (failure.code == "retirement_unconfirmed")
+                    io.github.bryanheby.meowz.android.core.R.string.notification_stop_unconfirmed
+                    else io.github.bryanheby.meowz.android.core.R.string.tun_start_android)
+            } else null
+            publishModes(message)
+        }
+        return failure
+    }
+
+    private suspend fun removeHostedNetwork(network: ULong, attachment: Long, selection: Long, physical: Long): String {
+        fun failure(code: String) = JSONObject().put("ok", false).put("error", code).toString()
+        fun confirmed() = JSONObject().put("ok", true).put("generation", modes.request.generation).toString()
+        if (data.state == BaseService.State.Stopping) return failure("retirement_unconfirmed")
+        val owner = listOfNotNull(active?.routes?.owner, preview).firstOrNull { it.networkId == network }
+        val requested = modes.request.desired.rustTier == network
+        if (owner == null && !requested && modes.actual.rustTier != network) {
+            if (!withContext(Dispatchers.IO) { MeowzRustTierPortSettings.preferences.forgetNetwork(network.toLong()) }) {
+                return failure("preference_changed")
+            }
+            bootRoutes.forget(network)
+            return confirmed()
+        }
+        // A recovery waiting for a physical network has no native owner to fence.
+        // Only allow the ownerless UI command to remove that exact pending profile.
+        val pendingRecovery = owner == null && requested && hostedReconnect?.network == network &&
+            modes.actual.rustTier != network && retiringInstallation == null &&
+            attachment == 0L && selection == 0L && physical == 0L
+        val matchingOwner = owner != null && attachment == owner.generation &&
+            selection == attachment && physical == attachment
+        if (!pendingRecovery && !matchingOwner) {
+            return failure("review_expired")
+        }
+        hostedReconnect = null
+        val preserveProxy = modes.actual.proxy
+        val request = modes.requestRustTier(null)
+        val problem = reconcileModes(request)
+        if (problem != null) return failure(problem.code)
+        if ((!modes.current(request) && modes.phase != HostedModeCoordinator.Phase.Revoked) ||
+            active?.routes?.owner?.networkId == network || preview?.networkId == network ||
+            modes.actual.rustTier == network || owner?.isStopped() == false ||
+            (preserveProxy && !modes.actual.proxy)
+        ) return failure("retirement_unconfirmed")
+        if (!withContext(Dispatchers.IO) { MeowzRustTierPortSettings.preferences.forgetNetwork(network.toLong()) }) {
+            return failure("preference_changed")
+        }
+        bootRoutes.forget(network)
+        return confirmed()
+    }
+
+    private suspend fun cancelHostedReview(network: ULong, reviewId: String): String {
+        fun failure(code: String) = JSONObject().put("ok", false).put("error", code).toString()
+        fun done() = JSONObject().put("ok", true).toString()
+        if (!modes.ownsReview(reviewId, network)) return failure("review_expired")
+        // Closing the exact dialog of a committed approval is not a leave.
+        if (active?.routes?.owner?.networkId == network && modes.actual.rustTier == network) {
+            modes.closeReview(reviewId, network)
+            publishModes()
+            return done()
+        }
+        val problem = if (modes.request.desired.rustTier == network) {
+            hostedReconnect = null
+            val cancel = modes.requestRustTier(null)
+            preview?.takeIf { it.networkId == network }?.invalidate()
+            reconcileModes(cancel)
+        } else if (preview?.networkId == network && !stopUnusedPreview()) {
+            HostedFailure(HostedModeCoordinator.Channel.RustTier, "retirement_unconfirmed")
+        } else null
+        if (!modes.ownsReview(reviewId, network)) return failure("review_expired")
+        if (problem != null || preview?.networkId == network || modes.request.desired.rustTier == network) {
+            return failure(problem?.code ?: "retirement_unconfirmed")
+        }
+        modes.closeReview(reviewId, network)
+        publishModes()
+        return done()
+    }
+
+    private suspend fun hostedUiCommand(attachment: Long, selection: Long, physical: Long, command: String): String =
+        tunChanges.withLock {
+            fun failure(code: String) = JSONObject().put("ok", false).put("error", code).toString()
+            if (command.length > 256) return@withLock failure("unsupported")
+            val json = runCatching { JSONObject(command) }.getOrNull() ?: return@withLock failure("invalid_request")
+            val op = json.optString("op")
+            if (op == "RemoveHostedNetwork" || op == "CancelHostedReview") {
+                val network = json.optString("network").takeIf { it.length == 16 &&
+                    it.all { ch -> ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F' }
+                }?.toULongOrNull(16)?.takeIf { it != 0UL } ?: return@withLock failure("invalid_request")
+                return@withLock if (op == "RemoveHostedNetwork") {
+                    removeHostedNetwork(network, attachment, selection, physical)
+                } else {
+                    cancelHostedReview(network, json.optString("reviewId"))
+                }
+            }
+            if (json.optString("op") != "ApproveHostedRoutes") return@withLock failure("unsupported")
+            val owner = preview ?: return@withLock failure("review_expired")
+            val id = json.optString("reviewId")
+            if (!modes.ownsReview(id, owner.networkId)) return@withLock failure("review_expired")
+            if (attachment != selection || selection != physical || physical != owner.generation ||
+                owner.networkId != modes.request.desired.rustTier
+            ) return@withLock failure("review_expired")
+            if (!owner.reviewUnderlayCurrent()) return@withLock failure("physical_changed")
+            val offer = owner.approvedOffer(json.optLong("token")) ?: return@withLock failure("review_expired")
+            val request = modes.request
+            val problem = reconcileModes(request, HostedRoutes(owner, offer))
+            if (problem == null && active?.routes?.owner === owner && modes.current(request) &&
+                modes.ownsReview(id, owner.networkId)
+            ) {
+                HostedBootRoute.read(owner.networkId, offer)?.let(bootRoutes::save)
+                JSONObject().put("ok", true).put("installationSequence", modes.installationSequence).toString()
+            } else failure(problem?.code ?: "review_expired")
+        }
 
     override val isVpnService get() = true
 
@@ -225,27 +1777,23 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         val capabilities = connectivity.getNetworkCapabilities(network) ?: return null
         if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return null
         val signal = CancellationSignal()
-        val result = CompletableFuture<ByteArray?>()
-        return try {
+        return PhysicalDnsQuery.resolve(
+            isCurrent = {
+                (!direct || !isLockdownEnabled) && data.engineInstance === owner && owner.isCurrentDirectDnsPath(path)
+            },
+            cancel = signal::cancel,
+        ) { complete ->
             DnsResolver.getInstance().rawQuery(
                 network, query, DnsResolver.FLAG_EMPTY, { it.run() }, signal,
                 object : DnsResolver.Callback<ByteArray> {
                     override fun onAnswer(answer: ByteArray, rcode: Int) {
-                        result.complete(answer.takeIf { it.size in 12..4096 })
+                        complete(answer)
                     }
                     override fun onError(error: DnsResolver.DnsException) {
-                        result.complete(null)
+                        complete(null)
                     }
                 },
             )
-            val answer = result.get(3, TimeUnit.SECONDS)
-            answer.takeIf {
-                (!direct || !isLockdownEnabled) && data.engineInstance === owner && owner.isCurrentDirectDnsPath(path)
-            }
-        } catch (_: Exception) {
-            null
-        } finally {
-            signal.cancel()
         }
     }
 
@@ -271,8 +1819,30 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         return config.put("local_cidrs", JSONArray(localRoutes))
     }
 
-    private fun buildPlan(reconfiguring: Boolean = false): TunPlan {
-        val overlayConfig = overlayConfig(reconfiguring)
+    private fun rustTierColdGate(instance: MeowzAndroidInstance): RustTierColdStart.Gate? {
+        val path = instance.directDnsPath() ?: return null
+        val cap = connectivity.getNetworkCapabilities(path.network) ?: return null
+        val ticket = instance.rustTierRunTicket() ?: return null
+        return RustTierColdStart.Gate(
+            instance.profile.id, instance.rustTierProfileDigest(), ticket, path.egressEpoch,
+            cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN),
+        )
+    }
+
+    private class TunStartupFailure(message: String) :
+        IllegalStateException(message), BaseService.UserVisibleVpnFailure
+
+    private fun tunFailure(message: Int): Nothing = throw TunStartupFailure(getString(message))
+
+    private fun buildPlan(
+        reconfiguring: Boolean = false,
+        instance: MeowzAndroidInstance? = data.engineInstance,
+        runningEnvelope: TunEnvelope? = if (reconfiguring) checkNotNull(tunPlan).envelope else null,
+    ): TunPlan {
+        // The trial never requests the legacy runtime, irrespective of
+        // dormant build-time C ABI compatibility features.
+        val overlayConfig = if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) JSONObject()
+            else overlayConfig(reconfiguring)
         // Per-app VPN routing — the file store is authoritative: this process
         // caches SharedPreferences for its whole lifetime, so edits saved
         // after the first establish would never reach the next one. A file
@@ -313,41 +1883,78 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             clash.union(overlay)
         } else clash
 
-        val instance = checkNotNull(data.engineInstance)
+        val ipv6 = instance?.tunIpv6() == true
+        // A saved edit applies only to a new connection, never while updating a
+        // provider inside an existing session. The old SDK must retain its original defaults.
+        val previous = runningEnvelope
+        val addresses = selectTunAddresses(
+            previous?.addresses,
+            { TunAddressStore.default.load() },
+            { MeowzAndroidCore.tunAddressPlanSupported },
+        )
+        if (addresses != TunAddressPlan.DEFAULT && previous?.ipv6 != ipv6) {
+            val conflict = addresses.firstConflict(activePhysicalTunCidrs(), ipv6)
+            if (conflict != null) tunFailure(io.github.bryanheby.meowz.android.core.R.string.tun_start_overlap)
+        }
         return TunPlan(
-            envelope = TunEnvelope(capture, instance.tunIpv6(), metered),
+            envelope = TunEnvelope(capture, ipv6, metered, addresses),
             overlayEnabled = overlayConfig.optBoolean("enabled"),
             overlayJson = overlayConfig.toString(),
-            dnsHijacking = instance.dnsHijacking,
+            dnsHijacking = instance?.dnsHijacking == true,
         )
     }
 
-    private fun establish(plan: TunPlan): ParcelFileDescriptor {
-        val builder = Builder()
-            .setSession("meowz-android VPN")
-            .setMtu(VPN_MTU)
-        configureVpnIp(plan.envelope.ipv6, builder::addAddress, builder::addRoute, builder::addDnsServer)
-        val capture = plan.envelope.capture
-        when (capture.mode) {
-            "exclude" -> for (pkg in capture.packages) {
-                try { builder.addDisallowedApplication(pkg) }
-                catch (_: android.content.pm.PackageManager.NameNotFoundException) { }
-            }
-            "allow" -> {
-                var installed = 0
-                for (pkg in capture.packages) {
-                    try {
-                        builder.addAllowedApplication(pkg)
-                        installed++
-                    } catch (_: android.content.pm.PackageManager.NameNotFoundException) { }
+    private fun establish(plan: TunPlan): ParcelFileDescriptor =
+        prepareTunBuilder(plan).establish() ?: throw NullConnectionException()
+
+    private fun prepareTunBuilder(
+        plan: TunPlan,
+        mtu: Int = VPN_MTU,
+        captureFailureChannel: HostedModeCoordinator.Channel? = null,
+        customize: ((Builder) -> Unit)? = null,
+    ): Builder {
+        val builder = Builder().setSession("MeowZ VPN").setMtu(mtu).setBlocking(false)
+        if (customize != null) customize(builder) else {
+            configureVpnIp(plan.envelope.ipv6, builder::addAddress, builder::addRoute, builder::addDnsServer, plan.envelope.addresses)
+            if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && Build.VERSION.SDK_INT >= 33) {
+                val physical = directNetwork ?: connectivity.activeNetwork
+                val links = physical?.let(connectivity::getLinkProperties)
+                if (physical != null && links != null && connectivity.getNetworkCapabilities(physical)
+                        ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true) {
+                    links.routes.filter {
+                        it.type == android.net.RouteInfo.RTN_UNICAST && it.`interface` == links.interfaceName &&
+                            !it.hasGateway() && it.destination.prefixLength > 0
+                    }.forEach { builder.excludeRoute(it.destination) }
                 }
-                // Android interprets an empty Builder allowlist as all apps.
-                check(installed > 0) { "None of the selected VPN apps are installed" }
             }
+        }
+        for (scope in plan.rustTierPrivate?.grant?.scopes.orEmpty()) {
+            val (address, mask) = scope.split('/', limit = 2)
+            builder.addRoute(address, mask.toInt())
+        }
+        val capture = plan.envelope.capture
+        if (capture.mode != "all") {
+            var added = 0
+            for (pkg in capture.packages) {
+                try {
+                    if (capture.mode == "allow") builder.addAllowedApplication(pkg)
+                    else builder.addDisallowedApplication(pkg)
+                    added++
+                } catch (_: PackageManager.NameNotFoundException) {
+                    if (captureFailureChannel != null) {
+                        throw HostedFailure(captureFailureChannel, "vpn_app_capture_unavailable")
+                    }
+                } catch (failure: SecurityException) {
+                    if (captureFailureChannel == null) throw failure
+                    throw HostedFailure(captureFailureChannel, "vpn_app_capture_unavailable")
+                }
+            }
+            // Android interprets an empty Builder allowlist as all apps.
+            check(capture.mode != "allow" || added > 0) { "None of the selected VPN apps are installed" }
         }
 
         if (Build.VERSION.SDK_INT >= 29) builder.setMetered(plan.envelope.metered)
-        return builder.establish() ?: throw NullConnectionException()
+        return builder
     }
 
     private fun closeTun(fd: ParcelFileDescriptor?) {
@@ -364,6 +1971,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         val nativeConfig = plan.nativeConfig(proxyForwarding)
         val attachment = ++attachmentSequence
         ownedAttachment = attachment
+        rustTierAttachmentOwner = plan.rustTierPrivate
         try {
             withContext(Dispatchers.IO) {
                 instance.startTun2Socks(this@VpnService, fd.fd, nativeConfig, attachment)
@@ -374,14 +1982,260 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             // The JNI result may have completed before coroutine cancellation.
             throw e
         } catch (e: Exception) {
+            rustTierAttachmentOwner = null
             ownedAttachment = 0L
             throw e
         }
     }
 
+    // JNI only calls from the original private VPN owner and matching native
+    // Run. It independently reopens the receipt from our app storage.
+    @androidx.annotation.Keep
+    fun rustTierPrivateOwnerContext(ticket: String, attachment: Long): String? {
+        val prepared = rustTierAttachmentOwner ?: return null
+        val owner = data.engineInstance ?: return null
+        val path = rustTierColdGate(owner) ?: return null
+        if (ownedAttachment != attachment || path.runId != ticket ||
+            !prepared.isCurrent(RustTierPrivateConsentStore.default.load(), path)) return null
+        return JSONObject().put("profile", path.profileId)
+            .put("digest", path.selectionDigest)
+            .put("physical_epoch", path.physicalEpoch).toString()
+    }
+
+    @androidx.annotation.Keep
+    fun protectRustTierUnderlay(fd: Int, generation: Long, ticket: String): Boolean {
+        val prepared = rustTierAttachmentOwner ?: return false
+        val owner = data.engineInstance ?: return false
+        val path = owner.directDnsPath() ?: return false
+        if (owner.rustTierRunTicket() != ticket || path.egressEpoch != generation ||
+            prepared.path.physicalEpoch != generation ||
+            rustTierPrivateOwnerContext(ticket, ownedAttachment) == null) return false
+        return runCatching {
+            if (!protect(fd)) return false
+            ParcelFileDescriptor.fromFd(fd).use { duplicate ->
+                path.network.bindSocket(duplicate.fileDescriptor)
+            }
+            data.engineInstance === owner && owner.isCurrentDirectDnsPath(path)
+        }.getOrDefault(false)
+    }
+
+    /** For an already validated signed Moon hostname; never use process DNS. */
+    @androidx.annotation.Keep
+    fun resolveRustTierUnderlay(host: String, generation: Long, ticket: String): Array<String>? {
+        val prepared = rustTierAttachmentOwner ?: return null
+        val owner = data.engineInstance ?: return null
+        val physical = owner.directDnsPath() ?: return null
+        val attachment = ownedAttachment
+        val candidate = host.removeSuffix(".")
+        if (candidate.length !in 1..253 || candidate.split('.').any { label ->
+                label.length !in 1..63 || !label.first().isLetterOrDigit() || !label.last().isLetterOrDigit() ||
+                    label.any { !(it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-') }
+            }
+        ) return null
+        fun stillCurrent() = ownedAttachment == attachment && rustTierAttachmentOwner === prepared &&
+            data.engineInstance === owner && owner.rustTierRunTicket() == ticket &&
+            physical.egressEpoch == generation && prepared.path.physicalEpoch == generation &&
+            owner.isCurrentDirectDnsPath(physical) && rustTierPrivateOwnerContext(ticket, attachment) != null
+        if (!stillCurrent()) return null
+        val addresses = runCatching {
+            physical.network.getAllByName(candidate).asSequence()
+                .filterNot { it.isAnyLocalAddress || it.isLinkLocalAddress || it.isMulticastAddress }
+                .mapNotNull { it.hostAddress?.substringBefore('%') }
+                .distinct().take(8).toList().toTypedArray()
+        }.getOrNull() ?: return null
+        return addresses.takeIf { it.isNotEmpty() && stillCurrent() }
+    }
+
+    override suspend fun currentRustTierTrialSnapshot(observePeers: Boolean): String? {
+        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+            val previewOwner = preview
+            val attached = active?.routes?.owner
+            val owner = previewOwner ?: attached
+            val confirmed = modes.installationSequence.takeIf {
+                owner != null && attached === owner && modes.actual.rustTier == owner.networkId
+            }
+            val status = owner?.snapshot(confirmed, observePeers)
+            val request = modes.request
+            if (status != null && previewOwner?.networkId == request.desired.rustTier &&
+                modes.phase in listOf(HostedModeCoordinator.Phase.AwaitingSignature, HostedModeCoordinator.Phase.AwaitingReview)
+            ) {
+                val awaiting = if (previewOwner?.review() == null) HostedModeCoordinator.Phase.AwaitingSignature
+                    else HostedModeCoordinator.Phase.AwaitingReview
+                if (modes.phase != awaiting) progress(request, awaiting)
+            }
+            return status
+        }
+        val prepared = rustTierAttachmentOwner ?: return null
+        val id = ownedAttachment.takeIf { it > 0 } ?: return null
+        val owner = data.engineInstance ?: return null
+        val result = withContext(Dispatchers.IO) { owner.rustTierTrialSnapshot(id, observePeers) }
+        if (ownedAttachment != id || data.engineInstance !== owner || rustTierAttachmentOwner !== prepared) return null
+        val nativeResult = result?.takeIf { it.encodeToByteArray().size <= 256 * 1024 }
+            ?.let { runCatching { JSONObject(it) }.getOrNull() }
+            ?.takeIf {
+                it.optString("backend") == "rusttier-one" &&
+                    it.optString("sdkVersion") == OverlayBackendSelection.TRIAL_SDK_VERSION &&
+                    it.optString("sdkSource") == OverlayBackendSelection.TRIAL_SDK_COMMIT
+            }
+        val proxy = if (tunPlan != null && proxyForwarding && owner.profile.id != 0L) ForwardingControl.PROXY else 0
+        // Controller readiness is a data-plane indicator; a real pending or
+        // denied connection still has an owner-visible SDK snapshot.
+        val overlay = if (nativeResult?.optBoolean("controllerScopeReady") == true)
+            ForwardingControl.OVERLAY else 0
+        data.setForwarding(proxy or overlay)
+        return nativeResult?.put("ownerAttachment", id)
+            ?.put("ownerSelectionGeneration", prepared.grant.generation)
+            ?.put("ownerPhysicalEpoch", prepared.path.physicalEpoch)
+            ?.toString()
+    }
+
+    private suspend fun hostedManagementCommand(
+        attachment: Long, selection: Long, physical: Long, command: JSONObject,
+    ): String? {
+        val op = command.optString("op")
+        val diagnostic = op == "runHostedMoonDiagnostic" || op == "cancelHostedMoonDiagnostic"
+        if (!diagnostic && op !in setOf("observePeers", "refreshPeers", "viewMoons", "updateMoons")) return null
+        // Only look up the installed owner under the TUN lock. The native
+        // worker receipt cannot hold up VPN transitions or revocation.
+        val (owner, sequence) = tunChanges.withLock {
+            val installed = active?.routes ?: return@withLock null
+            val sequence = modes.installationSequence ?: return@withLock null
+            if (diagnostic && (command.optJSONObject("args")?.opt("ownerInstallationSequence") as? Number)?.toLong() != sequence)
+                return@withLock null
+            val owner = installed.owner.takeIf {
+                it.generation == attachment && attachment == selection && selection == physical &&
+                    modes.actual.rustTier == it.networkId &&
+                    it.ownsInstalledReader(installed.offer) && it.reviewUnderlayCurrent()
+            } ?: return@withLock null
+            owner to sequence
+        } ?: return HostedPeerMoonManagement.failure("stale_owner")
+        if (op == "observePeers") {
+            // Visibility is supplied by the normal polling Binder input. A
+            // peer read has no persistent native subscription to release.
+            return JSONObject().put("ok", true).put("value", JSONObject.NULL).toString()
+        }
+        return owner.runManagementCommand(op, command.opt("args"), sequence)
+    }
+
+    private suspend fun hostedPortPreferenceCommand(
+        enable: Boolean,
+        attachment: Long,
+        selectionGeneration: Long,
+        physicalEpoch: Long,
+        arguments: JSONObject?,
+    ): String {
+        fun response(issue: String?): String = if (issue == null) JSONObject().put("ok", true).toString()
+            else JSONObject().put("ok", false).put("error", issue).toString()
+
+        fun integer(name: String): Long? = when (val raw = arguments?.opt(name)) {
+            is Int -> raw.toLong()
+            is Long -> raw
+            else -> null
+        }
+
+        val revision = integer("preferenceRevision")?.takeIf { it >= 0 }
+            ?: return response("invalid_request")
+        if (!enable) {
+            // Same-UID Off needs only the settings revision. The SDK fences
+            // authorized work and saves Off, also when there is no RT owner.
+            val installedOwner = tunChanges.withLock { active?.routes?.owner }
+            val issue = if (installedOwner != null) installedOwner.disableLocalPortPreference(revision)
+            else HostedPortForwardingControl.disablePersistent(MeowzRustTierPortSettings.preferences, revision)
+            return response(issue)
+        }
+
+        val sequence = integer("installation")?.takeIf { it > 0 } ?: return response("invalid_request")
+        val entrance = when (val value = arguments?.opt("entrance")) {
+            null, JSONObject.NULL -> null
+            is String -> value.ifEmpty { null }
+            else -> return response("invalid_selection")
+        }
+        val configuration = integer("configuration") ?: return response("invalid_selection")
+        val selection = HostedPortForwardingControl.Selection.create(configuration, entrance)
+            ?: return response("invalid_selection")
+
+        val (owner, transport) = tunChanges.withLock {
+            val installed = active?.routes ?: return response("stale_owner")
+            val current = installed.owner
+            if (attachment <= 0 || attachment != current.generation || selectionGeneration != attachment ||
+                physicalEpoch != attachment || modes.installationSequence != sequence ||
+                modes.actual.rustTier != current.networkId || hostedPermissionRevoked.get() ||
+                !verifiedRoute(installed) || !current.ownsInstalledReader(installed.offer)
+            ) return response("stale_owner")
+            val confirmed = current.currentPortPreferenceTransport() ?: return response("binding_unconfirmed")
+            current to confirmed
+        }
+        // The SDK rechecks this exact reference while starting. Do not hold
+        // the VPN lifecycle lock over settings CAS, fsync or SDK activation.
+        return response(owner.enableLocalPortPreference(sequence, selection, revision, transport))
+    }
+
+    override suspend fun runRustTierTrialCommand(
+        attachment: Long, selectionGeneration: Long, physicalEpoch: Long, commandJson: String,
+    ): String? {
+        fun failure(code: String): String = JSONObject().put("ok", false).put("error", code).toString()
+        if (commandJson.length > 128 * 1024 || commandJson.encodeToByteArray().size > 128 * 1024)
+            return failure("invalid_request")
+        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+            val command = runCatching { JSONObject(commandJson) }.getOrNull() ?: return failure("invalid_request")
+            val operation = command.optString("op")
+            if (operation == "enableHostedPortPreference" || operation == "disableHostedPortPreference") {
+                return hostedPortPreferenceCommand(
+                    operation == "enableHostedPortPreference", attachment, selectionGeneration, physicalEpoch,
+                    command.optJSONObject("args"),
+                )
+            }
+            if (operation == "enableHostedPortForwarding" || operation == "disableHostedPortForwarding") {
+                val args = command.optJSONObject("args") ?: return failure("invalid_request")
+                val sequence = (args.opt("installation") as? Number)?.toLong()?.takeIf { it > 0 }
+                    ?: return failure("invalid_request")
+                val hosted = tunChanges.withLock {
+                    val installed = active?.routes ?: return@withLock null
+                    installed.owner.takeIf {
+                        attachment > 0 && attachment == it.generation && selectionGeneration == attachment &&
+                            physicalEpoch == attachment && modes.installationSequence == sequence &&
+                            modes.actual.rustTier == it.networkId && it.ownsInstalledReader(installed.offer)
+                    }?.also {
+                        // Fence before leaving the current installation lock. A
+                        // late stop must not reach this owner's replacement reader.
+                        if (operation == "disableHostedPortForwarding") it.stopLocalPortForwarding()
+                    }
+                } ?: return failure("stale_owner")
+                if (operation == "enableHostedPortForwarding") {
+                    val selectedConfiguration = (args.opt("configuration") as? Number)?.toLong()
+                        ?: return failure("invalid_selection")
+                    val selection = HostedPortForwardingControl.Selection.create(
+                        selectedConfiguration, args.optString("entrance").ifEmpty { null },
+                    ) ?: return failure("invalid_selection")
+                    val issue = withContext(Dispatchers.IO) { hosted.startLocalPortForwarding(sequence, selection) }
+                    if (issue != null) return failure(issue)
+                }
+                return JSONObject().put("ok", true).toString()
+            }
+            return hostedManagementCommand(attachment, selectionGeneration, physicalEpoch, command)
+                ?: hostedUiCommand(attachment, selectionGeneration, physicalEpoch, commandJson)
+        }
+        val prepared = rustTierAttachmentOwner ?: return failure("missing_owner")
+        val owner = data.engineInstance ?: return failure("missing_owner")
+        fun stillCurrent(): Boolean {
+            val path = rustTierColdGate(owner) ?: return false
+            return attachment > 0 && ownedAttachment == attachment && data.engineInstance === owner &&
+                rustTierAttachmentOwner === prepared && prepared.grant.generation == selectionGeneration &&
+                prepared.path.physicalEpoch == physicalEpoch &&
+                prepared.isCurrent(RustTierPrivateConsentStore.default.load(), path)
+        }
+        if (!stillCurrent()) return failure("stale_owner")
+        val result = withContext(Dispatchers.IO) {
+            owner.rustTierTrialCommand(attachment, selectionGeneration, physicalEpoch, commandJson)
+        }
+        if (!stillCurrent()) return failure("stale_owner")
+        return result ?: failure("backend_error")
+    }
+
     private suspend fun stopTunAttachment(): Boolean {
         val instance = data.engineInstance ?: return false
         val attachment = ownedAttachment
+        rustTierAttachmentOwner = null
         val stopped = withContext(Dispatchers.IO) { instance.stopTun2Socks(attachment) }
         if (stopped) ownedAttachment = 0L
         return stopped
@@ -389,21 +2243,52 @@ class VpnService : BaseVpnService(), BaseService.Interface {
 
     private fun publishForwarding() {
         val plan = tunPlan
-        val proxy = if (plan != null && proxyForwarding && data.engineInstance?.profile?.id != 0L)
+        val proxy = if (plan != null && proxyForwarding && data.engineInstance != null)
             ForwardingControl.PROXY else 0
-        val overlay = if (!overlayApplyUnknown && plan?.overlayEnabled == true) ForwardingControl.ZEROTIER else 0
+        val overlay = if (!overlayApplyUnknown && plan?.overlayEnabled == true) ForwardingControl.OVERLAY else 0
         data.setForwarding(proxy or overlay)
+        data.setTunAddresses(plan?.envelope?.let { envelope ->
+            VpnTunAddresses(
+                envelope.addresses.ipv4Cidr,
+                envelope.addresses.ipv6Cidr.takeIf { envelope.ipv6 },
+            )
+        })
     }
 
     private suspend fun startVpn() {
         proxyForwarding = true
         overlayApplyUnknown = false
         val plan = buildPlan()
-        val fd = establish(plan)
+        val fd = try {
+            establish(plan)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            tunFailure(io.github.bryanheby.meowz.android.core.R.string.tun_start_android)
+        }
         conn = fd
-        attachTun(fd, plan)
+        try {
+            attachTun(fd, plan)
+        } catch (e: Exception) {
+            if (plan.rustTierPrivate != null &&
+                e !is MeowzAndroidInstance.TunRetirementPending &&
+                e !is kotlinx.coroutines.CancellationException) {
+                // Native acknowledged failure. Close the same original TUN;
+                // neither a legacy nor a proxy-only fallback is attempted.
+                closeTun(fd)
+                conn = null
+            }
+            if (e is MeowzAndroidInstance.TunRetirementPending ||
+                e is kotlinx.coroutines.CancellationException) throw e
+            tunFailure(if (plan.rustTierPrivate != null) {
+                io.github.bryanheby.meowz.android.core.R.string.tun_start_rusttier
+            } else {
+                io.github.bryanheby.meowz.android.core.R.string.tun_start_native
+            })
+        }
         tunPlan = plan
         publishForwarding()
+        rememberAppliedSubscription()
         // Records in the logbook which network the VPN sits on, and what the
         // apps on it are told, as the networks change.
         networkChanges?.stop()
@@ -430,7 +2315,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     }
 
     override suspend fun applyZeroTier(): Int = tunChanges.withLock {
-        if (!BuildConfig.ZEROTIER) return@withLock ForwardingControl.OFFLINE
+        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL || !BuildConfig.ZEROTIER) return@withLock ForwardingControl.OFFLINE
         if (data.state != BaseService.State.Connected) {
             return@withLock if (data.state == BaseService.State.Stopped)
                 ForwardingControl.OFFLINE else ForwardingControl.FAILED
@@ -543,6 +2428,11 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     }
 
     override suspend fun setProxyForwarding(enabled: Boolean): Int = tunChanges.withLock {
+        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+            if (data.state != BaseService.State.Connected) return@withLock ForwardingControl.FAILED
+            val request = modes.requestProxy(enabled)
+            return@withLock if (reconcileModes(request) == null) ForwardingControl.APPLIED else ForwardingControl.FAILED
+        }
         if (!BuildConfig.ZEROTIER) return@withLock ForwardingControl.OFFLINE
         val plan = tunPlan
         if (data.state != BaseService.State.Connected || overlayApplyUnknown || plan?.overlayEnabled != true ||

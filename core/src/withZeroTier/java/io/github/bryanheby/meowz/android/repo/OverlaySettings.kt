@@ -27,6 +27,7 @@ data class SavedOverlayNetwork(
     @SerialName("allow_default") val allowDefault: Boolean = false,
     @SerialName("dns_mode") val dnsMode: String = "off",
     @SerialName("dns_servers") val dnsServers: List<String> = emptyList(),
+    val label: String = "",
 )
 
 @Serializable
@@ -48,11 +49,24 @@ data class OverlaySettings(
             savedNetworks + SavedOverlayNetwork(network, routes, allowDefault, dnsMode, dnsServers)
         } else savedNetworks
 
-    fun addNetwork(rawId: String, usesDefault: Boolean = false, dns: String = "off", servers: List<String> = emptyList()): OverlaySettings? {
+    fun addNetwork(
+        rawId: String,
+        usesDefault: Boolean = false,
+        dns: String = "off",
+        servers: List<String> = emptyList(),
+        label: String = "",
+    ): OverlaySettings? {
         val id = normalizedNetworkId(rawId) ?: return null
         val known = networkList()
         if (known.any { it.id == id }) return this
-        return copy(savedNetworks = known + SavedOverlayNetwork(id, allowDefault = usesDefault, dnsMode = dns, dnsServers = servers)).validated()
+        val row = SavedOverlayNetwork(id, allowDefault = usesDefault, dnsMode = dns, dnsServers = servers, label = label)
+        return copy(savedNetworks = known + row).validated()
+    }
+
+    fun renameNetwork(id: String, label: String): OverlaySettings? {
+        val known = networkList()
+        if (known.none { it.id == id }) return null
+        return copy(savedNetworks = known.map { if (it.id == id) it.copy(label = label) else it }).validated()
     }
 
     fun activateNetwork(id: String): OverlaySettings? = networkList().firstOrNull { it.id == id }?.let {
@@ -90,7 +104,9 @@ data class OverlaySettings(
             val list = row.routes.map(String::trim).filter(String::isNotEmpty).distinct()
             if (list.size > 128 || list.any { !validRoute(it) }) return null
             val rowServers = normalizeDns(row.dnsMode, row.dnsServers) ?: return null
-            SavedOverlayNetwork(id, list, row.allowDefault, row.dnsMode, rowServers)
+            val label = row.label.trim()
+            if (label.length > 80 || label.any { it.isISOControl() }) return null
+            row.copy(id = id, routes = list, dnsServers = rowServers, label = label)
         }
         if (saved.map { it.id }.distinct().size != saved.size) return null
         if (saved.any { it.id == normalizedNetwork && (it.routes != normalizedRoutes || it.allowDefault != allowDefault || it.dnsMode != dnsMode || it.dnsServers != servers) }) return null

@@ -1,6 +1,7 @@
 package io.github.bryanheby.meowz.android.vpn
 
 import io.github.bryanheby.meowz.android.aidl.ControllerEndpoint
+import io.github.bryanheby.meowz.android.aidl.VpnTunAddresses
 import io.github.bryanheby.meowz.android.bg.BaseService
 
 data class VpnLifecycle(
@@ -10,6 +11,7 @@ data class VpnLifecycle(
     val profileId: Long? = null,
     val profileName: String = "",
     val controller: ControllerEndpoint? = null,
+    val tunAddresses: VpnTunAddresses? = null,
 ) {
     val session: ControllerSession?
         get() = if (state != BaseService.State.Connected || runId == null || controller == null) {
