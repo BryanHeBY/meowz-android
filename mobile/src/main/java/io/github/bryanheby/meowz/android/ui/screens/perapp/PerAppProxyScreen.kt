@@ -58,7 +58,17 @@ fun PerAppProxyScreen(
     onToggleApp: (String) -> Unit,
     iconLoader: suspend (String) -> android.graphics.drawable.Drawable?,
     modifier: Modifier = Modifier,
+    onRetry: () -> Unit = {},
+    onRebuild: () -> Unit = {},
 ) {
+    if (state.loadFailed) {
+        Column(Modifier.padding(contentPadding).padding(16.dp)) {
+            Text(stringResource(R.string.perapp_read_failed))
+            TextButton(onClick = onRetry) { Text(stringResource(R.string.common_retry)) }
+            TextButton(onClick = onRebuild) { Text(stringResource(R.string.perapp_rebuild)) }
+        }
+        return
+    }
     AppPicker(state, contentPadding, onQueryChange, onToggleApp, iconLoader, modifier) {
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
             PerAppMode.entries.forEachIndexed { index, mode ->

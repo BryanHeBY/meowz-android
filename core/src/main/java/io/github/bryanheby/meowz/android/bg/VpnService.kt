@@ -22,13 +22,11 @@ import io.github.bryanheby.meowz.android.diagnostics.FaultKind
 import io.github.bryanheby.meowz.android.diagnostics.FaultProcess
 import io.github.bryanheby.meowz.android.diagnostics.ProxyQueueRecoveryEvent
 import io.github.bryanheby.meowz.android.diagnostics.TunTransitionFailure
-import io.github.bryanheby.meowz.android.preference.DataStore
 import io.github.bryanheby.meowz.android.preference.TunAddressPlan
 import io.github.bryanheby.meowz.android.preference.TunAddressStore
 import io.github.bryanheby.meowz.android.preference.activePhysicalTunCidrs
-import io.github.bryanheby.meowz.android.preference.PerAppConfigStore
 import io.github.bryanheby.meowz.android.preference.forgetNetwork
-import io.github.bryanheby.meowz.android.repo.PerAppMode
+import io.github.bryanheby.meowz.android.repo.PerAppRepository
 import org.rusttier.android.perapp.AtomicPerAppStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -837,13 +835,18 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         existing: TunPlan? = active?.plan,
         restoring: HostedInstallation? = null,
     ): HostedTarget {
+        val previous = restoring ?: active
         val plan = buildPlan(
+            retainedProxy = when {
+                !target.proxy -> VpnAppCapture.None
+                previous?.mode?.proxy == true -> previous.appPolicy.configuredProxy
+                else -> null
+            },
             reconfiguring = existing != null,
             instance = data.engineInstance.takeIf { target.proxy },
             runningEnvelope = existing?.envelope,
         )
         check(target.hasTun && target.rustTier == routes?.owner?.networkId)
-        val previous = restoring ?: active
         val appPolicy = HostedAppPolicy.forTransition(
             savedProxy = plan.envelope.capture,
             enableProxy = target.proxy,
@@ -1687,6 +1690,8 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                 getString(io.github.bryanheby.meowz.android.core.R.string.vpn_rusttier_app_rules_need_direct)
             } else if (failure.code == "rusttier_app_rules_invalid") {
                 getString(io.github.bryanheby.meowz.android.core.R.string.vpn_rusttier_app_rules_invalid)
+            } else if (failure.code == "vpn_proxy_app_rules_invalid") {
+                getString(io.github.bryanheby.meowz.android.core.R.string.vpn_proxy_app_rules_invalid)
             } else if (failure.code == "vpn_proxy_app_rules_empty") {
                 getString(io.github.bryanheby.meowz.android.core.R.string.vpn_proxy_app_rules_empty)
             } else if (failure.code == "rusttier_app_rules_empty") {
@@ -1956,6 +1961,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
 
     private fun buildPlan(
         reconfiguring: Boolean = false,
+        retainedProxy: VpnAppCapture? = null,
         instance: MeowzAndroidInstance? = data.engineInstance,
         runningEnvelope: TunEnvelope? = if (reconfiguring) checkNotNull(tunPlan).envelope else null,
     ): TunPlan {
@@ -1963,29 +1969,15 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         // dormant build-time C ABI compatibility features.
         val overlayConfig = if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) JSONObject()
             else overlayConfig(reconfiguring)
-        // Per-app VPN routing — the file store is authoritative: this process
-        // caches SharedPreferences for its whole lifetime, so edits saved
-        // after the first establish would never reach the next one. A file
-        // holding a mode this build does not know is treated like a missing
-        // one: the prefs keys are written alongside every save and stand in.
-        val perApp = PerAppConfigStore.default.load()
-            ?.takeIf { PerAppMode.from(it.mode) != null }
-        val perAppPackages: Set<String> = perApp?.packages ?: try {
-            JSONArray(DataStore.perAppPackages).let { arr ->
-                (0 until arr.length()).map { arr.getString(it) }.toSet()
+        // A retained or inactive lane never depends on an unrelated draft.
+        val clash = retainedProxy ?: try {
+            PerAppRepository().read().let { VpnAppCapture.fromClash(it.mode, it.packages) }
+        } catch (_: Exception) {
+            if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+                throw HostedFailure(HostedModeCoordinator.Channel.Proxy, "vpn_proxy_app_rules_invalid")
             }
-        } catch (_: Exception) { emptySet() }
-        val perAppMode = perApp?.mode ?: DataStore.perAppMode
-
-        // Note: we deliberately do NOT add the app package to
-        // `addDisallowedApplication` here. The engine and tun2socks run in
-        // the `:vpn` process and rely on `VpnService.protect(fd)` (called
-        // from the patched meow-proxy connect hook and the meow-dns
-        // SocketFactory) to bypass the TUN on a per-socket basis. Excluding
-        // the whole app's uid would also exempt traffic users may want to
-        // intercept (e.g. a built-in browser preview) and would shadow the
-        // protect path the rest of the stack is designed around.
-        val clash = VpnAppCapture.fromClash(PerAppMode.from(perAppMode), perAppPackages)
+            tunFailure(io.github.bryanheby.meowz.android.core.R.string.vpn_proxy_app_rules_invalid)
+        }
         val capture = if (overlayConfig.optBoolean("enabled")) {
             val mode = overlayConfig.getString("app_mode")
             require(mode in setOf("all", "allow", "exclude")) { "Invalid ZeroTier app policy" }

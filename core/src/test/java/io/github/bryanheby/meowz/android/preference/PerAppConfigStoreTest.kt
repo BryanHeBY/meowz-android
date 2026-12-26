@@ -1,5 +1,11 @@
 package io.github.bryanheby.meowz.android.preference
 
+import io.github.bryanheby.meowz.android.repo.PerAppConfig
+import io.github.bryanheby.meowz.android.repo.PerAppMode
+import io.github.bryanheby.meowz.android.repo.PerAppRepository
+import java.io.IOException
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertThrows
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,10 +51,9 @@ class PerAppConfigStoreTest {
     }
 
     @Test
-    fun `an empty file is ignored`() {
+    fun `an empty file is corruption`() {
         storeFile().writeText("")
-
-        assertNull(PerAppConfigStore(storeFile()).load())
+        assertThrows(IOException::class.java) { PerAppConfigStore(storeFile()).load() }
     }
 
     @Test
@@ -77,5 +82,53 @@ class PerAppConfigStoreTest {
         }
         assertEquals(PerAppConfigStore.Stored("bypass", setOf("a.b.c")),
             PerAppConfigStore(file).load())
+    }
+
+    private fun reader(legacy: () -> Pair<String?, String?>) =
+        PerAppRepository(store = PerAppConfigStore(storeFile()), legacy = legacy)
+
+    @Test fun newInstallAndExplicitEmptyAreDistinctFromMissingAfterMigration() {
+        val first = reader { null to null }
+        assertEquals(PerAppConfig(), first.read())
+        assertFalse(storeFile().exists())
+        PerAppConfigStore(storeFile()).save("bypass", emptySet())
+        val next = reader { error("must not use the downgrade mirror") }
+        assertEquals(PerAppConfig(PerAppMode.Bypass), next.read())
+        assertTrue(storeFile().delete())
+        assertThrows(IOException::class.java) { next.read() }
+    }
+
+    @Test fun migrateOnceAndRejectUnreadableTruncatedOrReplacedAuthoritativeRules() {
+        val reader = reader { "proxy" to """["qa.a"]""" }
+        assertEquals(PerAppConfig(PerAppMode.Proxy, setOf("qa.a")), runBlocking { reader.load() })
+        val saved = storeFile().readText()
+        val other = reader { "bypass" to "[]" }
+        assertEquals(reader.read(), other.read())
+        for (bad in listOf("", "proxy", "other", "proxy\nbad/name", saved.dropLast(2), saved.replace("qa.a", "qa.b"))) {
+            storeFile().writeText(bad)
+            assertThrows(IOException::class.java) { other.read() }
+            assertEquals(bad, storeFile().readText())
+        }
+        assertTrue(storeFile().delete())
+        assertTrue(storeFile().mkdir())
+        assertThrows(IOException::class.java) { other.read() }
+    }
+
+    @Test fun incompletePreferencesAndInterruptedMigrationNeverBecomeAll() {
+        for (pair in listOf(null to "[]", "proxy" to null, "other" to "[]", "bypass" to "bad", "proxy" to "[1]")) {
+            assertThrows(IOException::class.java) { reader { pair }.read() }
+            assertFalse(storeFile().exists())
+        }
+        val blocker = File(storeFile().path + ".tmp")
+        assertTrue(blocker.mkdir())
+        val repo = reader { "bypass" to """["qa.a"]""" }
+        assertThrows(IOException::class.java) { repo.read() }
+        blocker.delete()
+        assertEquals(PerAppConfig(PerAppMode.Bypass, setOf("qa.a")), repo.read())
+    }
+
+    @Test fun originalFileWinsOverOldPreferences() {
+        storeFile().writeText("proxy\nqa.a")
+        assertEquals(PerAppConfig(PerAppMode.Proxy, setOf("qa.a")), reader { "bypass" to "[]" }.read())
     }
 }

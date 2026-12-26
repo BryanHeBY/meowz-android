@@ -1,0 +1,4 @@
+<resources>
+    <string name="perapp_read_failed">无法读取分应用规则。请重试或重新编辑。保存新名单会替换原规则，空名单会应用到全部应用。</string>
+    <string name="perapp_rebuild">重新编辑名单</string>
+</resources>

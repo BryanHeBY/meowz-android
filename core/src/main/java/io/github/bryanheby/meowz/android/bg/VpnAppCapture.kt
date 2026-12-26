@@ -35,11 +35,10 @@ internal data class VpnAppCapture(val mode: String, val packages: Set<String> = 
             else -> VpnAppCapture(mode, packages)
         }
 
-        fun fromClash(mode: PerAppMode?, packages: Set<String>): VpnAppCapture = when {
+        fun fromClash(mode: PerAppMode, packages: Set<String>): VpnAppCapture = when {
             packages.isEmpty() -> All
             mode == PerAppMode.Proxy -> VpnAppCapture("allow", packages)
-            mode == PerAppMode.Bypass -> VpnAppCapture("exclude", packages)
-            else -> All
+            else -> VpnAppCapture("exclude", packages)
         }
 
         fun fromPerAppPolicy(policy: PerAppPolicy): VpnAppCapture = when (policy.mode) {

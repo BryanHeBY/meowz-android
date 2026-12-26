@@ -1,0 +1,3 @@
+<resources>
+    <string name="vpn_proxy_app_rules_invalid">无法读取 MeowZ 分应用规则，请检查后重连。</string>
+</resources>

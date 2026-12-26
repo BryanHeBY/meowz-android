@@ -38,6 +38,7 @@ internal data class AppSelectionInspection(val mode: String, val packages: Set<S
 @Immutable
 data class PerAppUiState(
     val loading: Boolean = true,
+    val loadFailed: Boolean = false,
     val mode: PerAppMode = PerAppMode.Proxy,
     val selected: Set<String> = emptySet(),
     val query: String = "",
@@ -47,6 +48,8 @@ data class PerAppUiState(
     val retainSavedSelections: Boolean = false,
     val selectedAppIssues: Map<String, HostedAppCaptureIssue> = emptyMap(),
 ) {
+    val editable get() = !loading && !loadFailed
+
     internal val inspection: AppSelectionInspection
         get() = AppSelectionInspection(
             when {
@@ -94,9 +97,10 @@ class PerAppProxyViewModel(
 
     private val config = MutableStateFlow(PerAppConfig())
     private val inspectHosted = BuildConfig.RUSTTIER_PRIVATE_TRIAL && Build.VERSION.SDK_INT >= 33
-    private var savedMeowZ = PerAppConfig()
+    private var savedMeowZ: PerAppConfig? = null
     private val apps = MutableStateFlow<List<InstalledApp>>(emptyList())
-    private val loading = MutableStateFlow(true)
+    private enum class Load { Loading, Failed, Ready }
+    private val loading = MutableStateFlow(Load.Loading)
     private val query = MutableStateFlow("")
     private val showSystem = MutableStateFlow(false)
     private val inspectionRevision = MutableStateFlow(0L)
@@ -152,7 +156,8 @@ class PerAppProxyViewModel(
         showSystem,
     ) { current, appList, isLoading, search, system ->
         current.copy(
-            loading = isLoading,
+            loading = isLoading == Load.Loading,
+            loadFailed = isLoading == Load.Failed,
             query = search,
             showSystemApps = system,
             apps = appList,
@@ -170,22 +175,33 @@ class PerAppProxyViewModel(
                     inspectedRules.value = draft to issues
                 }
         }
+        loadRules(rebuild = false)
+    }
+
+    fun retryLoad() {
+        if (loading.value == Load.Failed) loadRules(rebuild = false)
+    }
+
+    fun rebuildRules() {
+        if (loading.value == Load.Failed) loadRules(rebuild = true)
+    }
+
+    private fun loadRules(rebuild: Boolean) {
+        loading.value = Load.Loading
         viewModelScope.launch {
             try {
-                savedMeowZ = perApp.load()
-                config.value = savedMeowZ
+                savedMeowZ = if (rebuild) null else perApp.load()
+                config.value = savedMeowZ ?: PerAppConfig()
                 apps.value = installedApps.load()
                 // The package census is only an input to the clipboard import.
                 // Saved selections remain editable even after an app disappears.
                 installedPackages = installedApps.installedPackageNames()
+                loading.value = Load.Ready
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // Whatever survives shows as an empty picker; the alternative
-                // is an uncaught-coroutine crash on the main thread.
+                loading.value = Load.Failed
                 Timber.w(e, "per-app init failed")
-            } finally {
-                loading.value = false
             }
         }
     }
@@ -223,6 +239,7 @@ class PerAppProxyViewModel(
      * a bare list keeps it.
      */
     fun importText(text: String?) {
+        if (loading.value != Load.Ready) return
         val parsed = text?.let(PerAppListCodec::parse)
         if (parsed == null) {
             _events.tryEmit(PerAppEvent.ImportInvalid)
@@ -245,7 +262,7 @@ class PerAppProxyViewModel(
     fun save(onSaved: () -> Unit) {
         // Checked synchronously: two taps within a frame would otherwise launch
         // two coroutines, both finishing with onSaved() → double popBackStack.
-        if (saving) return
+        if (saving || loading.value != Load.Ready) return
         saving = true
         val meowz = config.value
         viewModelScope.launch {

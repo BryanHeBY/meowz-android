@@ -1,0 +1,4 @@
+<resources>
+    <string name="perapp_read_failed">Could not load app rules. Retry or start a new list. Saving the new list replaces the old rules. An empty list applies to all apps.</string>
+    <string name="perapp_rebuild">Start a new list</string>
+</resources>

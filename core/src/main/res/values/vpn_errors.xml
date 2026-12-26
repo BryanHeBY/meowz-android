@@ -1,0 +1,3 @@
+<resources>
+    <string name="vpn_proxy_app_rules_invalid">Could not read the MeowZ app rules. Review them before reconnecting.</string>
+</resources>

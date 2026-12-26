@@ -18,13 +18,14 @@ object DataStore {
         get() = prefs.getInt("portLocalDns", 1053)
         set(value) = prefs.edit().putInt("portLocalDns", value).apply()
 
-    var perAppMode: String
-        get() = prefs.getString("perAppMode", "proxy") ?: "proxy"
-        set(value) = prefs.edit().putString("perAppMode", value).apply()
+    internal fun legacyPerApp(): Pair<String?, String?> {
+        val snapshot = prefs.all
+        return (snapshot["perAppMode"] as String?) to (snapshot["perAppPackages"] as String?)
+    }
 
-    var perAppPackages: String
-        get() = prefs.getString("perAppPackages", "[]") ?: "[]"
-        set(value) = prefs.edit().putString("perAppPackages", value).apply()
+    internal fun mirrorPerApp(mode: String, packages: String) {
+        prefs.edit().putString("perAppMode", mode).putString("perAppPackages", packages).apply()
+    }
 
     /** The UI asks for POST_NOTIFICATIONS once, ever; see `rememberNotificationPermissionRequest`. */
     var notificationPermissionAsked: Boolean
