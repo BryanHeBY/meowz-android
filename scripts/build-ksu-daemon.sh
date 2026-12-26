@@ -5,7 +5,15 @@ set -euo pipefail
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 MANIFEST="$REPO_ROOT/ksu-daemon/Cargo.toml"
 PROFILE="${PROFILE:-release}"
-CARGO_FLAGS=(--manifest-path "$MANIFEST" --target aarch64-linux-android)
+target=aarch64-linux-android
+# The emulator binary is a test input only. Module assembly always takes the
+# ARM64 output, and checks the ELF machine type again before packaging.
+if [[ ${1:-} == --emulator ]]; then
+    shift
+    target=x86_64-linux-android
+    PROFILE=debug
+fi
+CARGO_FLAGS=(--manifest-path "$MANIFEST" --target "$target")
 if [[ "${CARGO_OFFLINE:-0}" == "1" ]]; then
     CARGO_FLAGS+=(--offline)
 fi
@@ -36,17 +44,19 @@ TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
 
 export ANDROID_NDK_HOME
 export LIBCLANG_PATH="$TOOLCHAIN/lib"
-export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android24 --sysroot=$TOOLCHAIN/sysroot -D__ANDROID_API__=24"
-export CC_aarch64_linux_android="$TOOLCHAIN/bin/aarch64-linux-android24-clang"
-export CXX_aarch64_linux_android="$TOOLCHAIN/bin/aarch64-linux-android24-clang++"
-export AR_aarch64_linux_android="$TOOLCHAIN/bin/llvm-ar"
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/bin/aarch64-linux-android24-clang"
+triple=${target//-/_}
+export "BINDGEN_EXTRA_CLANG_ARGS_${triple}=--target=${target}24 --sysroot=$TOOLCHAIN/sysroot -D__ANDROID_API__=24"
+export "CC_${triple}=$TOOLCHAIN/bin/${target}24-clang"
+export "CXX_${triple}=$TOOLCHAIN/bin/${target}24-clang++"
+export "AR_${triple}=$TOOLCHAIN/bin/llvm-ar"
+export "CARGO_TARGET_${triple^^}_LINKER=$TOOLCHAIN/bin/${target}24-clang"
 export BORING_BSSL_RUST_CPPLIB=c++_static
 if command -v ninja >/dev/null 2>&1; then
     export CMAKE_GENERATOR="${CMAKE_GENERATOR:-Ninja}"
 fi
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="${CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384"
+flags="CARGO_TARGET_${triple^^}_RUSTFLAGS"
+export "$flags=${!flags:-} -C link-arg=-Wl,-z,max-page-size=16384"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/ksu-daemon/target}"
 
 cargo build "${CARGO_FLAGS[@]}"
-echo "Built $CARGO_TARGET_DIR/aarch64-linux-android/$PROFILE/meowz-daemon"
+echo "Built $CARGO_TARGET_DIR/$target/$PROFILE/meowz-daemon"

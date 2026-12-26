@@ -53,6 +53,26 @@ the `socketPath` locally.
 - Every mutation returns the **actual** readback state applied by the daemon
   (no optimistic client-side faking).
 
+## Startup and the data directory lock
+
+Serve and offline cleanup take the same nonblocking exclusive lock on
+`daemon.lock`. Android uses the Core `try_lock_exclusive` helper backed by
+libc `flock`. The file stays in place on normal exit and after a crash.
+Only contention means another process holds the lease. Never delete or
+replace the file to recover.
+
+A missing control socket alone cannot identify which step failed. Check
+`logs/daemon.log` for the first error while acquiring the lease, opening
+the store, loading configuration, recovering the network or binding the
+control socket. The supervisor waits for a successful ping from the same
+daemon PID and process start time even if recovery takes over five seconds.
+It slows its retries while the same child remains alive.
+
+The KSU CI emulator exercises two startup, contention and clean shutdown
+cycles on an empty, unprivileged Android store. The host process tests also
+cover abrupt exit, stale sockets and locked or torn journals. Device-specific
+KernelSU startup and SELinux authorization still require separate validation.
+
 ## Network ownership and upgrades
 
 Stop the previous engine before upgrading and check that `pendingCleanup` is

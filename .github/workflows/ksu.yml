@@ -95,6 +95,15 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest meowz-android/tools/test_verify_android_edition.py
 
   ksu-module-package:
+    name: ${{ matrix.job }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - job: ksu-module-package
+            target: aarch64-linux-android
+          - job: ksu-android-lease
+            target: x86_64-linux-android
     needs: resolve-kernel
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -122,7 +131,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: ${{ matrix.target }}
 
       - name: Install pinned CMake and Ninja
         # Runner CMake 3.31 loses NDK configuration when boring-sys reconfigures
@@ -152,19 +161,50 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             meowz-android/ksu-daemon/target
-          key: ksu-arm64-release-${{ runner.os }}-${{ hashFiles('meowz-android/ksu-daemon/Cargo.lock', 'MeowZ/Cargo.lock') }}
-          restore-keys: ksu-arm64-release-${{ runner.os }}-
+          key: ksu-${{ matrix.target }}-${{ runner.os }}-${{ hashFiles('meowz-android/ksu-daemon/Cargo.lock', 'MeowZ/Cargo.lock') }}
+          restore-keys: ksu-${{ matrix.target }}-${{ runner.os }}-
+
+      # Linux tests use std file locking. Exercise the actual Android flock
+      # branch in a separate guest without installing a module or APK.
+      - name: Build daemon for the disposable Android guest
+        if: matrix.target == 'x86_64-linux-android'
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_LOCKED: '1'
+        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358" bash meowz-android/scripts/build-ksu-daemon.sh --emulator
+
+      - name: Enable KVM
+        if: matrix.target == 'x86_64-linux-android'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Check daemon startup and competing cleanup on Android
+        if: matrix.target == 'x86_64-linux-android'
+        timeout-minutes: 12
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: bash meowz-android/tools/ci-ksu-lease.sh
 
       - name: Gradle cache
+        if: matrix.target == 'aarch64-linux-android'
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-home-cache-cleanup: true
 
       - name: Build KSU release APK
+        if: matrix.target == 'aarch64-linux-android'
         working-directory: meowz-android
         run: bash tools/gradle-ci.sh :mobile:assembleKsuRelease
 
       - name: Verify, align, and test-sign KSU APK
+        if: matrix.target == 'aarch64-linux-android'
         run: |
           bt="$ANDROID_HOME/build-tools/36.0.0"
           unsigned="meowz-android/mobile/build/outputs/apk/ksu/release/mobile-ksu-release-unsigned.apk"
@@ -177,9 +217,11 @@ jobs:
           "$bt/apksigner" verify "$RUNNER_TEMP/meowz-ksu-test.apk"
 
       - name: Cross-compile meowz-daemon (aarch64-linux-android)
+        if: matrix.target == 'aarch64-linux-android'
         run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358" CARGO_LOCKED=1 bash meowz-android/scripts/build-ksu-daemon.sh
 
       - name: Package KernelSU module ZIP
+        if: matrix.target == 'aarch64-linux-android'
         run: |
           bash meowz-android/packaging/android-kernelsu/build.sh \
             --binary meowz-android/ksu-daemon/target/aarch64-linux-android/release/meowz-daemon \
@@ -188,6 +230,7 @@ jobs:
             --out meowz-android/ksu-daemon/target/meowz-ksu-module.zip
 
       - name: Verify KernelSU module ZIP and print receipt
+        if: matrix.target == 'aarch64-linux-android'
         run: |
           python3 meowz-android/packaging/android-kernelsu/test_package.py \
             meowz-android/ksu-daemon/target/meowz-ksu-module.zip \
@@ -201,6 +244,7 @@ jobs:
             meowz-android/ksu-daemon/target/meowz-ksu-module.zip
 
       - name: Upload standalone KSU APK (byte-identical to ZIP)
+        if: matrix.target == 'aarch64-linux-android'
         uses: actions/upload-artifact@v4
         with:
           name: meowz-ksu-test-apk
@@ -210,6 +254,7 @@ jobs:
           compression-level: 0
 
       - name: Upload KernelSU module ZIP
+        if: matrix.target == 'aarch64-linux-android'
         uses: actions/upload-artifact@v4
         with:
           name: meowz-ksu-module-zip

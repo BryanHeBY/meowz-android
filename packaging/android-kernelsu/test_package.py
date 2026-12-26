@@ -83,6 +83,15 @@ def check_zip(zip_path: Path, expected_apk: Path | None = None) -> None:
             if readelf:
                 hdr = subprocess.check_output([readelf, "-h", str(bin_path)], text=True)
                 assert "ELF64" in hdr and "AArch64" in hdr, "binary is not ELF64 AArch64"
+                # This checks the packaged ABI only. The Android guest separately
+                # exercises the production lease, since other users of flock
+                # (e.g. traffic history) can keep the same import live.
+                symbols = subprocess.check_output(
+                    [readelf, "--dyn-syms", "--wide", str(bin_path)], text=True
+                )
+                assert re.search(r"\bUND\s+flock(?:@LIBC)?(?:\s|$)", symbols), (
+                    "Android daemon missing libc flock"
+                )
                 dyn = subprocess.check_output([readelf, "-d", str(bin_path)], text=True)
                 needed = re.findall(r"\(NEEDED\).*?\[([^\]]+)\]", dyn)
                 unexpected = [lib for lib in needed if lib not in allowed_needed]
