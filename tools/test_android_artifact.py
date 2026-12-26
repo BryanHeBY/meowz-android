@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from argparse import Namespace
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import android_artifact as artifact
@@ -55,6 +56,16 @@ class AndroidArtifactTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.stage()
         self.assertFalse(self.args.output.exists())
+
+    def test_trial_bridge_and_native_runtime_have_separate_identities(self):
+        bridge = artifact.trial_bridge_identity()
+        refs = artifact.properties(artifact.ROOT / "gradle/android-upstreams.properties")
+        self.assertEqual(bridge["comparisonCommit"], refs["rusttierMain"])
+        self.assertEqual(bridge["comparisonSdkTree"], refs["rusttierAndroidSdkTree"])
+        self.assertEqual(bridge["hostedSessionSha256"], refs["rusttierReferenceBridge"])
+        with patch.object(artifact, "properties", return_value=refs | {"rusttierReferenceBridge": "0" * 64}):
+            with self.assertRaisesRegex(ValueError, "Unreviewed"):
+                artifact.trial_bridge_identity()
 
     def test_missing_wrong_abi_or_replaced_jni_is_rejected(self):
         elf = b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00"

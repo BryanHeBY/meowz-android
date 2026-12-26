@@ -50,12 +50,24 @@ Gradle runs `:mobile:verifyStandardDebugApk` or its matching variant task on ass
 
 The private arm64 build uses `./tools/build-editions.sh release rusttier` with the existing `-PMEOWZ_TRIAL_VERSION_CODE`, `-PMEOWZ_TRIAL_KEYSTORE` and `-PRTO_TRIAL_JNI` Gradle options. Supply an absolute JNI root containing `arm64-v8a/libRustTierOneJNI.so` and `arm64-v8a/libmeowz_hosted_ordinary.so`. The final entries must match the reviewed trial inputs in `gradle/rusttier-trial.properties`. Missing libraries, undeclared ABIs and SDK identity mismatches stop assembly. The separate KSU daemon workflow records the actual companion kernel commit.
 
+To compare two existing upstream checkouts, run the following from this repository.
+
+```sh
+python3 tools/check-upstream-baselines.py --meowz ../MeowZ --rusttier ../../rusttier/src
+```
+
+The check reads local commits and verifies the hosted Kotlin bridge against the SDK source. Use `--rusttier-ref <commit>` to inspect a fetched revision without checking it out. `gradle/android-upstreams.properties` pins the MeowZ commit for the KSU daemon build and records the RustTier SDK comparison revision. A private trial receipt reports the Kotlin comparison under `rusttierKotlin` and the separately verified native inputs under `rusttier`. Advancing the comparison does not authorize a new JNI binary or change the Standard kernel bundle.
+
 Android releases and kernel releases use separate version numbers. The shared Kotlin namespace is `io.github.bryanheby.meowz.android`. Existing application IDs let same-signer releases update installed builds and keep their profiles. Compatibility entry points retain the Android component names for existing Quick Settings tiles and start-on-boot preferences, and the WorkManager class name used by scheduled subscription updates.
 
 ### Test
 
 ```sh
-./gradlew :core:testDebugUnitTest :mobile:testDebugUnitTest -PTARGET_ABI=x86_64
+./gradlew :core-contract:testDebugUnitTest :core:testDebugUnitTest :ksu-client:testDebugUnitTest \
+  :mobile:testStandardDebugUnitTest :mobile:testKsuDebugUnitTest \
+  :rusttier-perapp:testDebugUnitTest :rusttier-sdk-ui:testDebugUnitTest :rusttier-ui:testDebugUnitTest \
+  -PTARGET_ABI=x86_64 -PCARGO_PROFILE=debug
+python3 -B tools/test_android_artifact.py
 ./test-e2e.sh
 ./test-e2e-http.sh
 ```

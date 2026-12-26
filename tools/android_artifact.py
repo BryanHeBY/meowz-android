@@ -93,6 +93,18 @@ def native_libraries(apk, edition, abis, manifest, trial):
     return digests
 
 
+def trial_bridge_identity():
+    # The Android adapter can track a newer source interface than the accepted
+    # native runtime. Never infer the capabilities of a .so from its Kotlin caller.
+    reference = properties(ROOT / "gradle/android-upstreams.properties")
+    bridge = ROOT / "core/src/main/java/org/rusttier/android/RustTierHostedSession.kt"
+    digest = sha(bridge.read_bytes())
+    require(digest == reference["rusttierReferenceBridge"], "Unreviewed RustTier hosted session source")
+    return {"comparisonCommit": reference["rusttierMain"],
+            "comparisonSdkTree": reference["rusttierAndroidSdkTree"],
+            "hostedSessionSha256": digest}
+
+
 def trial_identity(apk, pins):
     package = "io/github/bryanheby/meowz/android"
     owner = (ROOT / f"core/src/main/java/{package}/bg/HostedVpnOwner.kt").read_text()
@@ -158,6 +170,7 @@ def verify(args):
             trial = properties(ROOT / "gradle/rusttier-trial.properties")
             trial_identity(archive, trial)
             receipt["rusttier"] = trial
+            receipt["rusttierKotlin"] = trial_bridge_identity()
         receipt["nativeSha256"] = native_libraries(archive, args.edition, args.abis, manifest, trial)
     require(sha(apk.read_bytes()) == digest, "APK changed during verification")
     write_json(args.receipt, receipt)
