@@ -59,9 +59,12 @@ jobs:
           javac -d "$RUNNER_TEMP" buildSrc/src/main/java/GeoxAssets.java tools/GeoxAssetsTest.java
           java -cp "$RUNNER_TEMP" GeoxAssetsTest
 
+      - name: Test APK identity and variant selection
+        run: python3 -B tools/test_android_artifact.py
+
       - name: Unit tests and mobile instrumentation compilation
         run: |
-          bash tools/gradle-ci.sh \
+          bash tools/gradle-ci.sh --continue \
             :core-contract:testDebugUnitTest :ksu-client:testDebugUnitTest :core:testDebugUnitTest \
             :mobile:compileStandardDebugAndroidTestKotlin :mobile:compileKsuDebugAndroidTestKotlin \
             :mobile:testStandardDebugUnitTest :mobile:testKsuDebugUnitTest \
