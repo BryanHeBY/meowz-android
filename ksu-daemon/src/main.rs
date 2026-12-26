@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -64,21 +64,24 @@ async fn run_serve(
     config_override: Option<PathBuf>,
     no_selinux_check: bool,
 ) -> Result<()> {
-    let _lease = ksu_daemon::storage::lock_data_dir(&data_dir)?;
-    let store = Arc::new(Store::open(&data_dir)?);
+    // A failure before bind looks like a missing socket to the app. Keep the
+    // startup stage and the original error chain in the supervisor log.
+    let _lease = ksu_daemon::storage::lock_data_dir(&data_dir)
+        .context("acquire daemon data directory lease")?;
+    let store = Arc::new(Store::open(&data_dir).context("open daemon data store")?);
     let cfg_path = config_override.unwrap_or_else(|| store.config_path());
-    let mut cfg = DaemonConfig::load(&cfg_path)?;
+    let mut cfg = DaemonConfig::load(&cfg_path).context("load daemon configuration")?;
     if let Some(sock) = socket_override {
         cfg.socket_path = sock.to_string_lossy().into_owned();
     }
     if no_selinux_check {
         cfg.enforce_selinux = false;
     }
-    cfg.validate()?;
+    cfg.validate().context("validate daemon overrides")?;
     let cfg = Arc::new(cfg);
 
     // Recover only resources explicitly recorded as owned by a prior run.
-    cleanup_owned_network_state(&data_dir, &cfg)?;
+    cleanup_owned_network_state(&data_dir, &cfg).context("recover owned network state")?;
 
     let packages = Arc::new(PackageUidCache::android_default());
     let engine = EngineManager::new(Arc::clone(&store), Arc::clone(&cfg), Arc::clone(&packages));
@@ -94,7 +97,9 @@ async fn run_serve(
     };
 
     let socket_path = PathBuf::from(&cfg.socket_path);
-    let listener = PeerAuthUnixListener::bind(&socket_path, auth.clone())?;
+    let (listener, socket_owner) =
+        PeerAuthUnixListener::bind_with_owner(&socket_path, auth.clone())
+            .context("bind daemon control socket")?;
     let router = build_router(Arc::clone(&engine), auth);
 
     let shutdown = CancellationToken::new();
@@ -156,12 +161,12 @@ async fn run_serve(
             Err(anyhow::anyhow!("network cleanup pending: {pending:?}"))
         }
     };
-    let unlink = std::fs::remove_file(&socket_path);
+    let unlink = socket_owner.remove_if_current();
     cleanup?;
     startup?;
     updates?;
     serving?;
-    unlink?;
+    unlink.context("release daemon control socket")?;
     Ok(())
 }
 

@@ -3,9 +3,11 @@
 //! `allow_app_manage = false` read-only guard.
 
 use std::collections::HashSet;
+use std::fs;
 use std::io;
 use std::os::fd::AsRawFd;
-use std::path::Path;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::connect_info::Connected;
@@ -176,24 +178,82 @@ pub struct PeerAuthUnixListener {
     auth: PeerAuthConfig,
 }
 
+/// The directory entry has its own inode, distinct from the listener fd.
+/// Keep it pinned across the stale-socket probe or graceful shutdown so an
+/// unlinked inode cannot be recycled for a different daemon's socket.
+pub struct ControlSocketOwner {
+    path: PathBuf,
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    _pin: fs::File,
+    dev: u64,
+    ino: u64,
+}
+
+impl ControlSocketOwner {
+    fn capture(path: &Path) -> io::Result<Self> {
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        let pin = {
+            use std::os::unix::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+                .open(path)?
+        };
+        #[cfg(any(target_os = "android", target_os = "linux"))]
+        let meta = pin.metadata()?;
+        #[cfg(not(any(target_os = "android", target_os = "linux")))]
+        let meta = fs::symlink_metadata(path)?;
+        if !meta.file_type().is_socket() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "refusing non-socket path",
+            ));
+        }
+        Ok(Self {
+            path: path.to_owned(),
+            #[cfg(any(target_os = "android", target_os = "linux"))]
+            _pin: pin,
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
+
+    /// The daemon lease serializes normal writers in the root-owned socket
+    /// directory. Recheck the entry after waiting, even if the path is unchanged.
+    pub fn remove_if_current(self) -> io::Result<()> {
+        let current = match fs::symlink_metadata(&self.path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        if current.file_type().is_socket() && current.dev() == self.dev && current.ino() == self.ino
+        {
+            fs::remove_file(&self.path)?;
+        }
+        Ok(())
+    }
+}
+
 impl PeerAuthUnixListener {
     pub fn bind(path: &Path, auth: PeerAuthConfig) -> io::Result<Self> {
+        Self::bind_with_owner(path, auth).map(|(listener, _)| listener)
+    }
+
+    pub fn bind_with_owner(
+        path: &Path,
+        auth: PeerAuthConfig,
+    ) -> io::Result<(Self, ControlSocketOwner)> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        if let Ok(meta) = std::fs::symlink_metadata(path) {
-            use std::os::unix::fs::FileTypeExt;
-            if !meta.file_type().is_socket() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "refusing non-socket path",
-                ));
-            }
-            match std::os::unix::net::UnixStream::connect(path) {
+        match ControlSocketOwner::capture(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+            Ok(previous) => match std::os::unix::net::UnixStream::connect(path) {
                 Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
-                    std::fs::remove_file(path)?
+                    previous.remove_if_current()?
                 }
                 Err(e) => return Err(e),
                 Ok(_) => {
@@ -202,9 +262,10 @@ impl PeerAuthUnixListener {
                         "daemon socket is live",
                     ))
                 }
-            }
+            },
         }
         let inner = UnixListener::bind(path)?;
+        let owner = ControlSocketOwner::capture(path)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -227,7 +288,7 @@ impl PeerAuthUnixListener {
                 let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
             }
         }
-        Ok(Self { inner, auth })
+        Ok((Self { inner, auth }, owner))
     }
 }
 

@@ -1056,72 +1056,240 @@ async fn failed_selection_stale_edit_and_unreadable_daily_history_are_visible() 
     server_task.abort();
 }
 
-#[test]
-fn competing_processes_cannot_take_over_or_clean_a_live_daemon() {
-    use std::process::{Command, Stdio};
+// Exercise the actual binary, including the stages before the router exists.
+// Each child sees only this fixture's data and a local Unix control socket.
+// The default settings leave the proxy engine stopped.
+mod daemon_process {
+    use super::{current_uid, Store, Value};
+    use std::fs;
+    use std::io::Read;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, ExitStatus, Stdio};
     use std::time::{Duration, Instant};
-    struct ChildGuard(std::process::Child);
+
+    struct ChildGuard(Child);
+
     impl Drop for ChildGuard {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
     }
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    std::fs::write(
-        store.config_path(),
-        format!("allowed_app_uids = [{}]\n", current_uid()),
-    )
-    .unwrap();
-    let socket = dir.path().join("owned.sock");
-    let bin = env!("CARGO_BIN_EXE_meowz-daemon");
-    // An empty PATH prevents touching host tooling even if installed.
-    let command = || {
-        let mut cmd = Command::new(bin);
-        cmd.env("PATH", dir.path())
-            .env("TOKIO_WORKER_THREADS", "1")
-            .env("MEOWZ_DATA_DIR", dir.path())
-            .env("MEOWZ_SOCKET", &socket);
-        cmd
-    };
-    let mut live = ChildGuard(
-        command()
-            .arg("serve")
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !socket.exists() {
-        assert!(
-            live.0.try_wait().unwrap().is_none(),
-            "daemon failed before bind"
-        );
-        assert!(Instant::now() < deadline, "daemon socket not ready");
-        std::thread::sleep(Duration::from_millis(25));
+
+    impl ChildGuard {
+        fn wait(&mut self) -> ExitStatus {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                if let Some(exit) = self.0.try_wait().unwrap() {
+                    return exit;
+                }
+                assert!(Instant::now() < deadline, "child did not exit");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        fn terminate(mut self) {
+            // SAFETY: this is our own unreaped child, never a PID read from disk.
+            assert_eq!(
+                unsafe { libc::kill(self.0.id() as libc::pid_t, libc::SIGTERM) },
+                0
+            );
+            assert!(self.wait().success(), "graceful shutdown failed");
+        }
     }
-    let status = || {
-        let result = command()
-            .args(["cli", "status", "--json"])
-            .output()
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        socket: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(dir.path()).unwrap();
+            fs::write(
+                store.config_path(),
+                format!("allowed_app_uids = [{}]\n", current_uid()),
+            )
             .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        serde_json::from_slice::<Value>(&result.stdout).unwrap()
-    };
-    assert_eq!(status()["pid"], live.0.id());
-    let state = dir.path().join("state/owned_network.json");
-    std::fs::write(&state, "malformed").unwrap();
-    for args in [vec!["serve"], vec!["cli", "cleanup"]] {
-        let output = command().args(args).output().unwrap();
-        assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("already holds"));
-        assert_eq!(status()["pid"], live.0.id());
-        assert_eq!(std::fs::read_to_string(&state).unwrap(), "malformed");
+            let socket = dir.path().join("control/owned.sock");
+            Self { dir, socket }
+        }
+
+        fn command(&self) -> Command {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_meowz-daemon"));
+            // An empty PATH prevents touching host tooling even if installed.
+            cmd.env("PATH", self.dir.path())
+                .env("TOKIO_WORKER_THREADS", "1")
+                .env("MEOWZ_DATA_DIR", self.dir.path())
+                .env("MEOWZ_SOCKET", &self.socket);
+            cmd
+        }
+
+        fn failed(&self, args: &[&str]) -> String {
+            // Bound the wait in case a broken lock lets "serve" start.
+            let mut child = ChildGuard(
+                self.command()
+                    .args(args)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            );
+            let exit = child.wait();
+            let mut error = String::new();
+            child
+                .0
+                .stderr
+                .take()
+                .unwrap()
+                .read_to_string(&mut error)
+                .unwrap();
+            assert!(!exit.success(), "{args:?} unexpectedly succeeded");
+            error
+        }
+
+        fn status(&self) -> Option<Value> {
+            let result = self
+                .command()
+                .args(["cli", "status", "--json"])
+                .output()
+                .unwrap();
+            result
+                .status
+                .success()
+                .then(|| serde_json::from_slice(&result.stdout).unwrap())
+        }
+
+        fn serve(&self) -> ChildGuard {
+            let mut child = ChildGuard(
+                self.command()
+                    .arg("serve")
+                    .stdout(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            );
+            let deadline = Instant::now() + Duration::from_secs(30);
+            // A pathname may be left by an abrupt exit. Only a status response
+            // from the new PID demonstrates successful startup.
+            loop {
+                assert!(
+                    child.0.try_wait().unwrap().is_none(),
+                    "daemon failed before status"
+                );
+                if let Some(status) = self.status() {
+                    assert_eq!(status["pid"], child.0.id());
+                    assert_eq!(status["runtime"]["state"], "stopped");
+                    return child;
+                }
+                assert!(Instant::now() < deadline, "daemon did not answer status");
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
     }
-    std::fs::remove_file(state).unwrap();
+
+    fn identity(path: &Path) -> (u64, u64) {
+        let m = fs::symlink_metadata(path).unwrap();
+        (m.dev(), m.ino())
+    }
+
+    #[test]
+    fn competing_processes_cannot_take_over_or_clean_a_live_daemon() {
+        let f = Fixture::new();
+        let lock = f.dir.path().join("daemon.lock");
+        fs::write(&lock, b"prior contents").unwrap();
+        let original = identity(&lock);
+        let live = f.serve();
+        let state = f.dir.path().join("state/owned_network.json");
+        fs::write(&state, "malformed").unwrap();
+        for args in [vec!["serve"], vec!["cli", "cleanup"]] {
+            let error = f.failed(&args);
+            assert!(error.contains("already holds"), "{error}");
+            assert_eq!(f.status().unwrap()["pid"], live.0.id());
+            assert_eq!(fs::read_to_string(&state).unwrap(), "malformed");
+        }
+        fs::remove_file(state).unwrap();
+        live.terminate();
+        assert!(!f.socket.exists());
+        assert!(f
+            .command()
+            .args(["cli", "cleanup"])
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(identity(&lock), original);
+
+        let mut crashed = f.serve();
+        crashed.0.kill().unwrap();
+        assert!(!crashed.wait().success());
+        assert!(fs::symlink_metadata(&f.socket)
+            .unwrap()
+            .file_type()
+            .is_socket());
+        f.serve().terminate();
+        assert!(!f.socket.exists());
+        assert_eq!(identity(&lock), original);
+        assert_eq!(fs::read(lock).unwrap(), b"prior contents");
+    }
+
+    #[test]
+    fn socket_replacement_is_preserved_on_shutdown_and_failed_bind() {
+        use std::os::unix::net::UnixListener;
+        let f = Fixture::new();
+        let live = f.serve();
+        fs::remove_file(&f.socket).unwrap();
+        let replacement = UnixListener::bind(&f.socket).unwrap();
+        let other = identity(&f.socket);
+        live.terminate();
+        assert_eq!(identity(&f.socket), other);
+        let error = f.failed(&["serve"]);
+        assert!(
+            error.contains("bind daemon control socket") && error.contains("socket is live"),
+            "{error}"
+        );
+        assert_eq!(identity(&f.socket), other);
+        drop(replacement);
+        fs::remove_file(&f.socket).unwrap();
+        fs::write(&f.socket, b"another owner").unwrap();
+        let error = f.failed(&["serve"]);
+        assert!(error.contains("refusing non-socket"), "{error}");
+        assert_eq!(fs::read(&f.socket).unwrap(), b"another owner");
+    }
+
+    #[test]
+    fn held_or_torn_journal_blocks_startup_before_bind_and_survives_cleanup() {
+        let f = Fixture::new();
+        let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+        let journal = f
+            .dir
+            .path()
+            .join(format!("state/tproxy-{}.journal", boot.trim()));
+        let holder = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&journal)
+            .unwrap();
+        let original = identity(&journal);
+        meowz_common::fs_util::try_lock_exclusive(&holder).unwrap();
+        let check = |contents: &[u8]| {
+            let error = f.failed(&["serve"]);
+            assert!(
+                error.contains("recover owned network state") && error.contains("TPROXY"),
+                "{error}"
+            );
+            assert!(!f.socket.exists());
+            let error = f.failed(&["cli", "cleanup"]);
+            assert!(error.contains("TPROXY"), "{error}");
+            assert_eq!(identity(&journal), original);
+            assert_eq!(fs::read(&journal).unwrap(), contents);
+        };
+        check(b"");
+        drop(holder);
+        f.serve().terminate();
+        assert_eq!(identity(&journal), original);
+        fs::write(&journal, b"torn").unwrap();
+        check(b"torn");
+    }
 }
