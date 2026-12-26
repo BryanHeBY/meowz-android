@@ -74,10 +74,9 @@ impl Default for DaemonConfig {
 impl DaemonConfig {
     pub fn load(path: &Path) -> Result<Self> {
         let mut cfg = Self::default();
-        if !path.exists() {
+        let Some(raw) = read_optional_text(path)? else {
             return Ok(cfg);
-        }
-        let raw = read_text_nofollow(path)?;
+        };
         cfg.parse_toml(&raw)?;
         cfg.validate()?;
         Ok(cfg)
@@ -403,10 +402,9 @@ impl Store {
 
     fn load_settings_unlocked(&self) -> Result<StoredSettings> {
         let path = self.settings_path();
-        if !path.exists() {
+        let Some(text) = read_optional_text(&path)? else {
             return Ok(StoredSettings::default());
-        }
-        let text = read_text_nofollow(&path)?;
+        };
         let mut stored: StoredSettings =
             serde_json::from_str(&text).context("parse state/settings.json")?;
         if stored.revision == 0 {
@@ -1117,6 +1115,27 @@ pub fn now_unix_secs() -> i64 {
 
 pub fn now_millis() -> i64 {
     (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+}
+
+/// Serving, crash recovery, and offline cleanup all require this lease.
+/// Never unlink the lock file: another opener must see the same inode.
+pub fn lock_data_dir(path: &Path) -> Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    ensure_private_dir(path)?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path.join("daemon.lock"))?;
+    if !lock.metadata()?.is_file() {
+        anyhow::bail!("Expected regular daemon lock");
+    }
+    lock.try_lock()
+        .context("Daemon or offline cleanup already holds this data directory")?;
+    Ok(lock)
 }
 
 pub fn ensure_private_dir(path: &Path) -> Result<()> {

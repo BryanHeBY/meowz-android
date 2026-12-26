@@ -12,8 +12,8 @@ SUPERVISOR_PID_FILE=${SUPERVISOR_PID_FILE:-$DATA_DIR/logs/supervisor.pid}
 DAEMON_LOG=${DAEMON_LOG:-$DATA_DIR/logs/daemon.log}
 
 APP_PKG=io.github.bryanheby.meowz.ksu
-SOCK_DIR=/dev/meowz
-SOCK_PATH=/dev/meowz/meowz.sock
+SOCK_DIR=${SOCK_DIR:-/dev/meowz}
+SOCK_PATH=$SOCK_DIR/meowz.sock
 SELINUX_SOCK_CTX=${SELINUX_SOCK_CTX:-u:object_r:meowz_sock_file:s0}
 ROUTE_TABLE=251
 ROUTE_PRIO=9600
@@ -58,8 +58,10 @@ wait_and_label_socket() {
     tries=0
     while [ "$tries" -lt 50 ]; do
         kill -0 "$daemon_pid" >/dev/null 2>&1 || return 1
-        if [ -S "$SOCK_PATH" ]; then
+        if [ -S "$SOCK_PATH" ] && "$CLI_BIN" --socket "$SOCK_PATH" ping 2>/dev/null |
+            grep -Eq '"pid"[[:space:]]*:[[:space:]]*'"$daemon_pid"'[,}]'; then
             app_uid=$(resolve_app_uid || true)
+            ensure_socket_dir "$app_uid" || return 1
             if [ -n "$app_uid" ]; then
                 chown "0:$app_uid" "$SOCK_PATH"
                 chmod 0660 "$SOCK_PATH"
@@ -73,36 +75,58 @@ wait_and_label_socket() {
         sleep 0.1 2>/dev/null || sleep 1
         tries=$((tries + 1))
     done
-    return 0
+    return 1
 }
 
-is_daemon_running() {
-    [ -r "$DAEMON_PID_FILE" ] || return 1
-    pid=$(tr -d ' \t\r\n' < "$DAEMON_PID_FILE")
-    case "$pid" in
-        ''|*[!0-9]*) return 1 ;;
-    esac
-    kill -0 "$pid" >/dev/null 2>&1
+# Hold fd 9 across child exits and backoff. Close it when starting children.
+lock_supervisor() {
+    exec 9>>"$DATA_DIR/logs/supervisor.lock"
+    flock -n 9
+}
+
+process_start() {
+    # /proc/<pid>/stat field 22 is stable across exec and changes on PID reuse.
+    sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk '$1 != "Z" {print $20}'
+}
+
+write_pid_file() {
+    start=$(process_start "$1")
+    [ -n "$start" ] || return 1
+    printf '%s %s\n' "$1" "$start" > "$2.tmp" && mv -f "$2.tmp" "$2"
+}
+
+pid_file_alive() {
+    [ -r "$1" ] || return 1
+    read -r pid start < "$1" || return 1
+    case "$pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
+    [ -n "$start" ] && [ "$(process_start "$pid")" = "$start" ]
 }
 
 stop_pid_file() {
     pidfile=$1
-    [ -r "$pidfile" ] || return 0
-    pid=$(tr -d ' \t\r\n' < "$pidfile")
-    case "$pid" in
-        ''|*[!0-9]*) return 0 ;;
-    esac
-    kill "$pid" >/dev/null 2>&1 || return 0
-    tries=0
-    while kill -0 "$pid" >/dev/null 2>&1 && [ "$tries" -lt 25 ]; do
-        sleep 0.2
-        tries=$((tries + 1))
-    done
+    [ -e "$pidfile" ] || return 0
+    [ -r "$pidfile" ] || return 1
+    if pid_file_alive "$pidfile"; then
+        kill "$pid" >/dev/null 2>&1 || return 1
+        tries=0
+        while pid_file_alive "$pidfile"; do
+            if [ "$tries" -ge 25 ]; then
+                echo "MeowZ process $pid has not exited, cleanup pending" >&2
+                return 1
+            fi
+            sleep 0.2
+            tries=$((tries + 1))
+        done
+    elif [ -n "$pid" ] && [ -z "$start" ] && kill -0 "$pid" >/dev/null 2>&1; then
+        # A legacy pid file cannot safely identify a still-running process.
+        echo "Unverified MeowZ PID, cleanup pending" >&2
+        return 1
+    fi
+    rm -f "$pidfile"
 }
 
 stop_daemon() {
     stop_pid_file "$DAEMON_PID_FILE"
-    rm -f "$SOCK_PATH" "$DAEMON_PID_FILE"
 }
 
 rotate_log() {

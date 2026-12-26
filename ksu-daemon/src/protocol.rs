@@ -137,6 +137,8 @@ pub struct KsuRuntimeDto {
     pub actual_firewall_v6: Option<String>,
     pub actual_ports: KsuActualPortsDto,
     pub system_proxy_applied: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_cleanup: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tun_addresses: Option<KsuTunAddressesDto>,
     #[serde(skip_serializing_if = "Option::is_none")]

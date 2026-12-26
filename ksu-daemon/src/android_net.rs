@@ -1133,6 +1133,7 @@ impl KernelTunDevice {
         use std::os::fd::FromRawFd;
         const IFF_TUN: libc::c_short = 0x0001;
         const IFF_NO_PI: libc::c_short = 0x1000;
+        const IFF_TUN_EXCL: libc::c_short = 0x8000u16 as libc::c_short;
         const TUNSETIFF: libc::c_ulong = 0x4004_54ca;
 
         #[repr(C)]
@@ -1162,7 +1163,7 @@ impl KernelTunDevice {
 
         let mut ifr = IfReq {
             ifr_name: [0u8; libc::IFNAMSIZ],
-            ifr_flags: IFF_TUN | IFF_NO_PI,
+            ifr_flags: IFF_TUN | IFF_NO_PI | IFF_TUN_EXCL,
             _pad: [0u8; 22],
         };
         let bytes = TUN_DEV_NAME.as_bytes();
@@ -1796,6 +1797,7 @@ mod tun_routing {
         route_rule_priority: u32,
         intercept_mark: u32,
         use_v6: bool,
+        ifindex: u32,
         rules_installed: bool,
         routes_installed: bool,
         torn_down: bool,
@@ -1861,6 +1863,7 @@ mod tun_routing {
                 route_rule_priority: cfg.route_rule_priority,
                 intercept_mark: cfg.intercept_mark,
                 use_v6,
+                ifindex: idx,
                 rules_installed: false,
                 routes_installed: false,
                 torn_down: false,
@@ -1875,10 +1878,10 @@ mod tun_routing {
             guard.routes_installed = true;
             if use_v6 {
                 let route6 = build_default_route(true, cfg.route_table, idx);
-                let _ = nl.request(
+                nl.request(
                     RouteNetlinkMessage::NewRoute(route6),
                     NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE,
-                );
+                )?;
             }
 
             // 4. Policy rules matching intercept_mark -> route_table.
@@ -1906,10 +1909,11 @@ mod tun_routing {
                     cfg.intercept_mark,
                     cfg.route_table,
                 );
-                let _ = nl.request(
+                guard.rules_installed = true;
+                nl.request(
                     RouteNetlinkMessage::NewRule(rule6),
                     NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL,
-                );
+                )?;
             }
             guard.rules_installed = true;
 
@@ -1951,7 +1955,7 @@ mod tun_routing {
                     &bypass_cidrs_v4,
                     &bypass_cidrs_v6,
                 ) {
-                    warn!("IPv6 Kernel TUN OUTPUT mark rules unavailable: {err}");
+                    return Err(err);
                 }
             }
             Ok(guard)
@@ -1967,8 +1971,14 @@ mod tun_routing {
                     first_err = Some(err);
                 }
             };
-            remove_tun_iptables_rules(false);
-            remove_tun_iptables_rules(true);
+            for v6 in [false, true] {
+                if v6 && !self.use_v6 {
+                    continue;
+                }
+                if let Err(err) = remove_tun_iptables_rules(v6) {
+                    record_err(err);
+                }
+            }
             match Netlink::open() {
                 Ok(mut nl) => {
                     if self.rules_installed {
@@ -1993,18 +2003,10 @@ mod tun_routing {
                     }
                     if self.routes_installed {
                         for v6 in [false, true] {
-                            let mut route = RouteMessage::default();
-                            route.header.address_family = if v6 {
-                                AddressFamily::Inet6
-                            } else {
-                                AddressFamily::Inet
-                            };
-                            route.header.protocol = RouteProtocol::Static;
-                            route.header.scope = RouteScope::Universe;
-                            route.header.kind = RouteType::Unicast;
-                            route
-                                .attributes
-                                .push(RouteAttribute::Table(self.route_table));
+                            if v6 && !self.use_v6 {
+                                continue;
+                            }
+                            let route = build_default_route(v6, self.route_table, self.ifindex);
                             if let Err(err) =
                                 nl.request(RouteNetlinkMessage::DelRoute(route), NLM_F_ACK)
                             {
@@ -2041,30 +2043,26 @@ mod tun_routing {
                 ))
     }
 
-    pub fn cleanup_stale_tun_rules(table: u32, prio: u32, intercept_mark: u32) -> io::Result<()> {
-        remove_tun_iptables_rules(false);
-        remove_tun_iptables_rules(true);
+    pub fn cleanup_stale_tun_rules(
+        table: u32,
+        prio: u32,
+        intercept_mark: u32,
+        ipv6: bool,
+    ) -> io::Result<()> {
+        for v6 in [false, true] {
+            if !v6 || ipv6 {
+                remove_tun_iptables_rules(v6)?;
+            }
+        }
+        // mz0 is non-persistent. Its routes vanish with the device; never
+        // delete unrelated defaults by specifying only a routing table.
         let mut nl = Netlink::open()?;
         for v6 in [false, true] {
-            let rule = build_rule(v6, prio, intercept_mark, table);
-            for _ in 0..8 {
-                match nl.request(RouteNetlinkMessage::DelRule(rule.clone()), NLM_F_ACK) {
-                    Ok(()) => {}
-                    Err(err) if is_ignorable_cleanup_error(&err, v6) => break,
-                    Err(err) => return Err(err),
-                }
+            if v6 && !ipv6 {
+                continue;
             }
-            let mut route = RouteMessage::default();
-            route.header.address_family = if v6 {
-                AddressFamily::Inet6
-            } else {
-                AddressFamily::Inet
-            };
-            route.header.protocol = RouteProtocol::Static;
-            route.header.scope = RouteScope::Universe;
-            route.header.kind = RouteType::Unicast;
-            route.attributes.push(RouteAttribute::Table(table));
-            match nl.request(RouteNetlinkMessage::DelRoute(route), NLM_F_ACK) {
+            let rule = build_rule(v6, prio, intercept_mark, table);
+            match nl.request(RouteNetlinkMessage::DelRule(rule), NLM_F_ACK) {
                 Ok(()) => {}
                 Err(err) if is_ignorable_cleanup_error(&err, v6) => {}
                 Err(err) => return Err(err),
@@ -2105,18 +2103,10 @@ mod tun_routing {
         Ok(())
     }
 
-    fn remove_tun_iptables_rules(v6: bool) {
+    fn remove_tun_iptables_rules(v6: bool) -> io::Result<()> {
         let cmd = if v6 { "ip6tables" } else { "iptables" };
         let chain = if v6 { TUN_CHAIN_V6 } else { TUN_CHAIN_V4 };
-        for _ in 0..8 {
-            if run_cmd_android_fallback(cmd, &["-t", "mangle", "-D", "OUTPUT", "-j", chain])
-                .is_err()
-            {
-                break;
-            }
-        }
-        let _ = run_cmd_android_fallback(cmd, &["-t", "mangle", "-F", chain]);
-        let _ = run_cmd_android_fallback(cmd, &["-t", "mangle", "-X", chain]);
+        remove_output_chain(chain, |args| run_cmd_android_fallback_output(cmd, args))
     }
 
     fn run_iptables_restore(cmd: &str, script: &str) -> io::Result<()> {
@@ -2186,7 +2176,12 @@ impl KernelTunGuard {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-pub fn cleanup_stale_tun_rules(_table: u32, _prio: u32, _intercept_mark: u32) -> io::Result<()> {
+pub fn cleanup_stale_tun_rules(
+    _table: u32,
+    _prio: u32,
+    _intercept_mark: u32,
+    _ipv6: bool,
+) -> io::Result<()> {
     Ok(())
 }
 
@@ -2196,9 +2191,17 @@ pub fn cleanup_stale_tun_rules(_table: u32, _prio: u32, _intercept_mark: u32) ->
 
 const OWNED_STATE_REL: &str = "state/owned_network.json";
 
+fn legacy_dual_stack() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OwnedRuleSpec {
+    #[serde(default = "legacy_dual_stack")]
+    ipv6: bool,
+    #[serde(default)]
+    owner_pid: Option<u32>,
     pub route_table: u32,
     pub route_rule_priority: u32,
     pub intercept_mark: u32,
@@ -2272,7 +2275,7 @@ fn save_owned_state(path: &Path, state: &OwnedNetworkState) -> io::Result<()> {
     write_text_atomic(path, &encoded).map_err(|e| io::Error::other(format!("{e:#}")))
 }
 
-pub fn mark_tproxy_owned(data_dir: &Path, cfg: &DaemonConfig) -> io::Result<()> {
+pub fn mark_tproxy_owned(data_dir: &Path, cfg: &DaemonConfig, ipv6: bool) -> io::Result<()> {
     let path = owned_state_path(data_dir);
     let mut state = load_owned_state(&path)?;
     if state.tproxy.is_some() {
@@ -2281,7 +2284,10 @@ pub fn mark_tproxy_owned(data_dir: &Path, cfg: &DaemonConfig) -> io::Result<()> 
             "pending network cleanup",
         ));
     }
+    check_tproxy_namespace(None, true)?;
     state.tproxy = Some(OwnedRuleSpec {
+        ipv6,
+        owner_pid: Some(std::process::id()),
         route_table: cfg.route_table,
         route_rule_priority: cfg.route_rule_priority,
         intercept_mark: cfg.intercept_mark,
@@ -2292,11 +2298,12 @@ pub fn mark_tproxy_owned(data_dir: &Path, cfg: &DaemonConfig) -> io::Result<()> 
 pub fn clear_tproxy_owned(data_dir: &Path) -> io::Result<()> {
     let path = owned_state_path(data_dir);
     let mut state = load_owned_state(&path)?;
+    check_tproxy_namespace(None, true)?;
     state.tproxy = None;
     save_owned_state(&path, &state)
 }
 
-pub fn mark_tun_owned(data_dir: &Path, cfg: &DaemonConfig) -> io::Result<()> {
+pub fn mark_tun_owned(data_dir: &Path, cfg: &DaemonConfig, ipv6: bool) -> io::Result<()> {
     let path = owned_state_path(data_dir);
     let mut state = load_owned_state(&path)?;
     if state.tun.is_some() {
@@ -2305,7 +2312,21 @@ pub fn mark_tun_owned(data_dir: &Path, cfg: &DaemonConfig) -> io::Result<()> {
             "pending network cleanup",
         ));
     }
+    for (cmd, chain) in [("iptables", "MZ_TUN_OUT4"), ("ip6tables", "MZ_TUN_OUT6")] {
+        if !ipv6 && cmd == "ip6tables" {
+            continue;
+        }
+        let listing = run_cmd_android_fallback_output(cmd, &["-t", "mangle", "-S"])?;
+        if listing.split_whitespace().any(|word| word == chain) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "TUN chain is already in use",
+            ));
+        }
+    }
     state.tun = Some(OwnedRuleSpec {
+        ipv6,
+        owner_pid: Some(std::process::id()),
         route_table: cfg.route_table,
         route_rule_priority: cfg.route_rule_priority,
         intercept_mark: cfg.intercept_mark,
@@ -2604,7 +2625,41 @@ fn try_restore_proxy(path: &Path, backend: &dyn SystemProxyBackend) -> io::Resul
     })
 }
 
-#[cfg(target_os = "android")]
+// Read back actual mangle state. A failed command is never proof that a
+// rule was absent, and a zero exit alone is not proof of removal.
+fn remove_output_chain(
+    chain: &str,
+    mut run: impl FnMut(&[&str]) -> io::Result<String>,
+) -> io::Result<()> {
+    let inspect = |listing: &str| {
+        let mut jumps = 0;
+        let mut exists = false;
+        for line in listing.lines() {
+            let parts = line.split_whitespace().collect::<Vec<_>>();
+            if parts == ["-A", "OUTPUT", "-j", chain] {
+                jumps += 1;
+            }
+            if parts == ["-N", chain] {
+                exists = true;
+            }
+        }
+        (jumps, exists)
+    };
+    let query = ["-t", "mangle", "-S"];
+    let (jumps, exists) = inspect(&run(&query)?);
+    for _ in 0..jumps {
+        run(&["-t", "mangle", "-D", "OUTPUT", "-j", chain])?;
+    }
+    if exists {
+        run(&["-t", "mangle", "-F", chain])?;
+        run(&["-t", "mangle", "-X", chain])?;
+    }
+    if inspect(&run(&query)?) != (0, false) {
+        return Err(io::Error::other(format!("Incomplete cleanup of {chain}")));
+    }
+    Ok(())
+}
+
 fn run_cmd_android_fallback_output(cmd: &str, args: &[&str]) -> io::Result<String> {
     let run = |bin: &str| {
         let out = Command::new(bin).args(args).output()?;
@@ -2647,33 +2702,106 @@ fn run_cmd_android_fallback(cmd: &str, args: &[&str]) -> io::Result<()> {
     }
 }
 
+// The upstream crash sweeper can remove stale names from other instances
+// and does not report all backend errors. Refuse foreign resources before
+// calling it and verify that no owned entries remain afterwards.
+fn check_tproxy_namespace(owner: Option<u32>, require_empty: bool) -> io::Result<()> {
+    let mut checked = false;
+    for (cmd, args) in [
+        ("iptables", &["-t", "mangle", "-S"][..]),
+        ("ip6tables", &["-t", "mangle", "-S"][..]),
+        ("nft", &["list", "tables"][..]),
+    ] {
+        let listing = match run_cmd_android_fallback_output(cmd, args) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            other => other?,
+        };
+        checked = true;
+        for word in listing.split_whitespace() {
+            if let Some(pid) = managed_tproxy_pid(word) {
+                if require_empty || owner.is_some_and(|expected| expected != pid) {
+                    return Err(io::Error::other(format!(
+                        "TPROXY resource still present: {word}"
+                    )));
+                }
+            }
+        }
+    }
+    if !checked {
+        return Err(io::Error::other("Cannot inspect TPROXY firewall"));
+    }
+    Ok(())
+}
+
+fn managed_tproxy_pid(name: &str) -> Option<u32> {
+    let rest = [
+        "MZ_TPO_",
+        "MZ_TPP_",
+        "MZ_TPM_",
+        "MZ_TPD_",
+        "MZ_TPL_",
+        "MZ_TPE_",
+        "meowz_tproxy4_",
+        "meowz_tproxy6_",
+    ]
+    .iter()
+    .find_map(|prefix| name.strip_prefix(prefix))?;
+    let (pid, seq) = rest.split_once('_')?;
+    seq.parse::<u32>().ok()?;
+    pid.parse().ok()
+}
+
 /// Recover ONLY resources explicitly recorded in `<data_dir>/state/owned_network.json`.
 /// On a clean cold start or when no proxy was enabled, this is a strict no-op.
 /// Entries whose cleanup fails stay recorded so a subsequent recovery retries them.
-pub fn cleanup_owned_network_state(data_dir: &Path, cfg: &DaemonConfig) {
-    cleanup_owned_network_state_with_backend(data_dir, cfg, &AndroidSettingsBackend);
+pub fn cleanup_owned_network_state(data_dir: &Path, cfg: &DaemonConfig) -> io::Result<()> {
+    cleanup_owned_network_state_with_backend(data_dir, cfg, &AndroidSettingsBackend)
+}
+
+pub fn pending_cleanup(data_dir: &Path) -> Vec<String> {
+    let Ok(state) = load_owned_state(&owned_state_path(data_dir)) else {
+        return vec!["ownership_record".into()];
+    };
+    let mut pending = Vec::new();
+    if state.tproxy.is_some() {
+        pending.push("tproxy".into());
+    }
+    if state.tun.is_some() {
+        pending.push("tun".into());
+    }
+    if state.system_proxy.is_some() {
+        pending.push("system_proxy".into());
+    }
+    pending
 }
 
 pub fn cleanup_owned_network_state_with_backend(
     data_dir: &Path,
     _cfg: &DaemonConfig,
     backend: &dyn SystemProxyBackend,
-) {
+) -> io::Result<()> {
     let path = owned_state_path(data_dir);
-    let Ok(mut state) = load_owned_state(&path) else {
-        return;
-    };
+    let mut state = load_owned_state(&path)?;
     if state.is_empty() {
-        return;
+        return Ok(());
     }
+    let mut failures = Vec::new();
     if let Some(spec) = state.tproxy.as_ref() {
-        match TproxyFirewall::cleanup_stale(
-            spec.route_table,
-            spec.route_rule_priority,
-            (spec.intercept_mark, spec.intercept_mark),
-        ) {
-            Ok(()) => state.tproxy = None,
-            Err(err) => warn!("owned TPROXY cleanup failed (retaining retry record): {err}"),
+        match check_tproxy_namespace(spec.owner_pid, false)
+            .and_then(|_| {
+                TproxyFirewall::cleanup_stale(
+                    spec.route_table,
+                    spec.route_rule_priority,
+                    (spec.intercept_mark, spec.intercept_mark),
+                )
+            })
+            .and_then(|_| check_tproxy_namespace(spec.owner_pid, true))
+        {
+            Ok(()) => {
+                state.tproxy = None;
+                save_owned_state(&path, &state)?;
+            }
+            Err(err) => failures.push(format!("TPROXY: {err}")),
         }
     }
     if let Some(spec) = state.tun.as_ref() {
@@ -2681,36 +2809,30 @@ pub fn cleanup_owned_network_state_with_backend(
             spec.route_table,
             spec.route_rule_priority,
             spec.intercept_mark,
+            spec.ipv6,
         ) {
-            Ok(()) => state.tun = None,
-            Err(err) => warn!("owned TUN cleanup failed (retaining retry record): {err}"),
+            Ok(()) => {
+                state.tun = None;
+                save_owned_state(&path, &state)?;
+            }
+            Err(err) => failures.push(format!("TUN: {err}")),
         }
     }
-    if let Err(err) = save_owned_state(&path, &state) {
-        warn!("failed updating owned_network.json during cleanup: {err}");
-        return;
-    }
     if state.system_proxy.is_some() {
-        let _ = restore_owned_system_proxy(&path, backend);
+        if let Err(e) = try_restore_proxy(&path, backend) {
+            failures.push(format!("system proxy: {e}"));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::other(failures.join(", ")))
     }
 }
 
-/// Uninstall / explicit root cleanup: restore owned system proxy ONLY if owned,
-/// and sweep strictly MeowZ-namespaced TPROXY/TUN chains and table.
-pub fn cleanup_for_uninstall(data_dir: &Path, cfg: &DaemonConfig) {
-    cleanup_owned_network_state(data_dir, cfg);
-    if let Err(err) = TproxyFirewall::cleanup_stale(
-        cfg.route_table,
-        cfg.route_rule_priority,
-        (cfg.intercept_mark, cfg.intercept_mark),
-    ) {
-        warn!("stale TPROXY cleanup returned warning: {err}");
-    }
-    if let Err(err) =
-        cleanup_stale_tun_rules(cfg.route_table, cfg.route_rule_priority, cfg.intercept_mark)
-    {
-        warn!("stale TUN cleanup returned warning: {err}");
-    }
+/// Never sweep namespaces when this installation has no ownership record.
+pub fn cleanup_for_uninstall(data_dir: &Path, cfg: &DaemonConfig) -> io::Result<()> {
+    cleanup_owned_network_state(data_dir, cfg)
 }
 
 #[cfg(test)]
@@ -3045,6 +3167,36 @@ mod tests {
     }
 
     #[test]
+    fn output_chain_cleanup_requires_confirmed_absence() {
+        let rules = "-N MZ_TUN_OUT4\n-A OUTPUT -j MZ_TUN_OUT4\n-A OUTPUT -j OTHER";
+        for fail in ["-S", "-D", "-F", "-X"] {
+            assert!(remove_output_chain("MZ_TUN_OUT4", |args| {
+                assert!(!args.contains(&"OTHER"));
+                if args.contains(&fail) {
+                    return Err(io::Error::other("fault"));
+                }
+                Ok(rules.into())
+            })
+            .is_err());
+        }
+        assert!(remove_output_chain("MZ_TUN_OUT4", |_| Ok(rules.into())).is_err());
+        let mut deleted = false;
+        remove_output_chain("MZ_TUN_OUT4", |args| {
+            if args.contains(&"-X") {
+                deleted = true;
+            }
+            Ok(if deleted { "-A OUTPUT -j OTHER" } else { rules }.into())
+        })
+        .unwrap();
+        assert!(deleted);
+        remove_output_chain("MZ_TUN_OUT4", |args| {
+            assert!(args.contains(&"-S"));
+            Ok("-N OTHER".into())
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn recovery_refuses_corrupt_ownership_and_dangling_links() {
         let dir = tempfile::tempdir().unwrap();
         let path = owned_state_path(dir.path());
@@ -3056,8 +3208,8 @@ mod tests {
             r#"{"systemProxy":{"appliedValue":"127.0.0.1:7890"}}"#,
         ] {
             std::fs::write(&path, raw).unwrap();
-            assert!(mark_tun_owned(dir.path(), &DaemonConfig::default()).is_err());
-            assert!(mark_tproxy_owned(dir.path(), &DaemonConfig::default()).is_err());
+            assert!(mark_tun_owned(dir.path(), &DaemonConfig::default(), false).is_err());
+            assert!(mark_tproxy_owned(dir.path(), &DaemonConfig::default(), false).is_err());
             assert!(
                 SystemProxyGuard::enable_with_backend(path.clone(), 7890, mock.clone()).is_err()
             );
@@ -3161,7 +3313,9 @@ mod tests {
             read_fail.get("http_proxy").as_deref(),
             Some("127.0.0.1:7890")
         );
-        cleanup_owned_network_state_with_backend(dir.path(), &cfg, read_fail.as_ref());
+        assert!(
+            cleanup_owned_network_state_with_backend(dir.path(), &cfg, read_fail.as_ref()).is_err()
+        );
         assert!(state_path.exists());
 
         read_fail.set_fail_reads(false);

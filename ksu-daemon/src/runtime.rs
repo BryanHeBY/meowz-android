@@ -116,6 +116,7 @@ impl RuntimeSnapshot {
             actual_firewall_v6: self.actual_firewall_v6.clone(),
             actual_ports: self.actual_ports.clone(),
             system_proxy_applied: self.system_proxy_applied,
+            pending_cleanup: Vec::new(),
             tun_addresses: self.tun_addresses.clone(),
             last_error: self.last_error.clone(),
             last_error_code: self.last_error_code.clone(),
@@ -356,13 +357,25 @@ impl EngineManager {
             .ok()
             .flatten()
             .map(|p| p.id);
+        let mut runtime = snap.to_dto();
+        if runtime.state == KsuServiceState::Stopped {
+            runtime.pending_cleanup = crate::android_net::pending_cleanup(self.store.data_dir());
+            if !runtime.pending_cleanup.is_empty() {
+                let cause = runtime.last_error.unwrap_or_default();
+                runtime.last_error = Some(format!(
+                    "Stopped with cleanup pending for {:?}. {cause}",
+                    runtime.pending_cleanup
+                ));
+                runtime.last_error_code = Some("cleanup_pending".into());
+            }
+        }
         KsuStatusResponse {
             daemon_version: DAEMON_VERSION.into(),
             engine_version: ENGINE_VERSION.into(),
             pid: Some(std::process::id() as i32),
             allow_app_manage: self.daemon_cfg.allow_app_manage,
             revision: stored.revision,
-            runtime: snap.to_dto(),
+            runtime,
             capabilities: caps,
             settings: stored.settings,
             traffic: snap.traffic,
@@ -573,6 +586,8 @@ impl EngineManager {
             self.stop_locked().await;
         }
 
+        crate::android_net::cleanup_owned_network_state(self.store.data_dir(), &self.daemon_cfg)
+            .context("Cannot start with cleanup pending")?;
         let stored = self.store.load_settings()?;
         let settings = stored.settings;
         let profile = match profile_id {
@@ -969,12 +984,11 @@ impl EngineManager {
                         uid_filter,
                     );
                     let pref = firewall_pref_from_str(&self.daemon_cfg.firewall_backend);
-                    mark_tproxy_owned(&data_dir, &self.daemon_cfg)
+                    mark_tproxy_owned(&data_dir, &self.daemon_cfg, use_v6)
                         .context("record owned TPROXY state")?;
                     match TproxyFirewall::apply(plan, pref) {
                         Ok(fw) => tproxy_firewall = Some(fw),
                         Err(err) => {
-                            clear_tproxy_owned(&data_dir)?;
                             return Err(err).context("apply dual-backend TPROXY firewall");
                         }
                     }
@@ -1021,7 +1035,7 @@ impl EngineManager {
                         .and_then(|p| TunAddressPlan::parse(&p.ipv4_subnet, &p.ipv6_subnet).ok())
                         .unwrap_or_default();
                     let device = KernelTunDevice::open().context("open /dev/tun")?;
-                    mark_tun_owned(&data_dir, &self.daemon_cfg)
+                    mark_tun_owned(&data_dir, &self.daemon_cfg, use_v6)
                         .context("record owned TUN state")?;
                     let guard = match KernelTunGuard::setup(
                         device.name(),
@@ -1033,7 +1047,6 @@ impl EngineManager {
                     ) {
                         Ok(g) => g,
                         Err(err) => {
-                            clear_tun_owned(&data_dir)?;
                             return Err(err).context("configure Kernel TUN routing");
                         }
                     };
@@ -1301,6 +1314,12 @@ impl EngineManager {
 
     async fn stop_locked(self: &Arc<Self>) -> KsuStatusResponse {
         let Some(mut handle) = self.running.lock().await.take() else {
+            if let Err(e) = crate::android_net::cleanup_owned_network_state(
+                self.store.data_dir(),
+                &self.daemon_cfg,
+            ) {
+                warn!("Network cleanup pending: {e}");
+            }
             return self.status();
         };
         self.runtime_state.write().state = KsuServiceState::Stopping;

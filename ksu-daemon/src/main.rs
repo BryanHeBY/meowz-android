@@ -64,6 +64,7 @@ async fn run_serve(
     config_override: Option<PathBuf>,
     no_selinux_check: bool,
 ) -> Result<()> {
+    let _lease = ksu_daemon::storage::lock_data_dir(&data_dir)?;
     let store = Arc::new(Store::open(&data_dir)?);
     let cfg_path = config_override.unwrap_or_else(|| store.config_path());
     let mut cfg = DaemonConfig::load(&cfg_path)?;
@@ -77,7 +78,7 @@ async fn run_serve(
     let cfg = Arc::new(cfg);
 
     // Recover only resources explicitly recorded as owned by a prior run.
-    cleanup_owned_network_state(&data_dir, &cfg);
+    cleanup_owned_network_state(&data_dir, &cfg)?;
 
     let packages = Arc::new(PackageUidCache::android_default());
     let engine = EngineManager::new(Arc::clone(&store), Arc::clone(&cfg), Arc::clone(&packages));
@@ -104,7 +105,11 @@ async fn run_serve(
         .is_ok_and(|s| s.settings.start_on_boot)
     {
         let start_engine = Arc::clone(&engine);
+        let stopping = shutdown.clone();
         tokio::spawn(async move {
+            if stopping.is_cancelled() {
+                return;
+            }
             if let Err(err) = start_engine.start(None).await {
                 warn!("start-on-boot engine launch failed: {err:#}");
             }
@@ -121,17 +126,20 @@ async fn run_serve(
         }
     };
 
-    axum::serve(
+    let serving = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<PeerIdentity>(),
     )
     .with_graceful_shutdown(shutdown_signal)
-    .await?;
+    .await;
 
     shutdown.cancel();
     engine.stop().await;
-    cleanup_owned_network_state(&data_dir, &cfg);
-    let _ = std::fs::remove_file(&socket_path);
+    let cleanup = cleanup_owned_network_state(&data_dir, &cfg);
+    let unlink = std::fs::remove_file(&socket_path);
+    cleanup?;
+    serving?;
+    unlink?;
     Ok(())
 }
 

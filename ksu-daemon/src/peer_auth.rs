@@ -184,13 +184,25 @@ impl PeerAuthUnixListener {
             }
         }
         if let Ok(meta) = std::fs::symlink_metadata(path) {
-            if meta.file_type().is_symlink() {
+            use std::os::unix::fs::FileTypeExt;
+            if !meta.file_type().is_socket() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    format!("refusing symlink socket path {}", path.display()),
+                    "refusing non-socket path",
                 ));
             }
-            let _ = std::fs::remove_file(path);
+            match std::os::unix::net::UnixStream::connect(path) {
+                Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                    std::fs::remove_file(path)?
+                }
+                Err(e) => return Err(e),
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        "daemon socket is live",
+                    ))
+                }
+            }
         }
         let inner = UnixListener::bind(path)?;
         #[cfg(unix)]
