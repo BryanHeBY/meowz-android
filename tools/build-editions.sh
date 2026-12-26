@@ -1,19 +1,26 @@
 #!/usr/bin/env bash
-# Stage the Full APK built with the pinned MeowZ release.
+# Stage only an APK verified during this invocation.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 profile=${1:-debug}
-if [[ "$profile" != debug && "$profile" != release ]]; then
-    echo "Usage: $0 [debug|release]" >&2
+edition=${2:-standard}
+usage() {
+    echo "Usage: $0 [debug|release] [standard|ksu|rusttier] [Gradle options...]" >&2
     exit 2
-fi
-out="build/editions/$profile"
-mkdir -p "$out"
-./gradlew ":mobile:assemble${profile^}" -PTARGET_ABI=arm64 "-PCARGO_PROFILE=$profile"
-dir="mobile/build/outputs/apk/$profile"
-apk=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["elements"][0]["outputFile"])' \
-    "$dir/output-metadata.json")
-suffix=""
-if [[ "$apk" == *-unsigned.apk ]]; then suffix="-unsigned"; fi
-cp -- "$dir/$apk" "$out/meowz-android-full-arm64-v8a-$profile$suffix.apk"
-printf 'APK outputs: %s\n' "$out"
+}
+[[ "$profile" == debug || "$profile" == release ]] || usage
+if (( $# >= 2 )); then shift 2; else set --; fi
+case "$edition" in
+    standard) flavor=standard; flags=(-PZEROTIER=true -PRUSTTIER_PRIVATE_TRIAL=false -PTARGET_ABI=arm64) ;;
+    rusttier) flavor=standard; flags=(-PZEROTIER=false -PRUSTTIER_PRIVATE_TRIAL=true -PTARGET_ABI=arm64) ;;
+    ksu) flavor=ksu; flags=(-PRUSTTIER_PRIVATE_TRIAL=false) ;;
+    *) usage ;;
+esac
+variant="${flavor}${profile^}"
+invocation=$(python3 -c 'import uuid; print(uuid.uuid4())')
+./gradlew ":mobile:assemble${variant^}" "$@" "${flags[@]}" \
+    "-PCARGO_PROFILE=$profile" "-PMEOWZ_APK_INVOCATION=$invocation"
+python3 tools/android_artifact.py stage --edition "$edition" --profile "$profile" \
+    --directory "mobile/build/outputs/apk/$flavor/$profile" \
+    --receipt "mobile/build/reports/apk/$variant.json" \
+    --invocation "$invocation" --output "build/editions/$profile"

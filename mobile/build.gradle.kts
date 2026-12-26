@@ -213,3 +213,48 @@ dependencies {
     androidTestImplementation(libs.compose.ui.test.junit4)
     androidTestImplementation(libs.okhttp.mockwebserver)
 }
+
+// Consume the exact AGP output. Compilation and JVM tests do not package an APK.
+androidComponents.onVariants { variant ->
+    val type = requireNotNull(variant.buildType)
+    val edition = when {
+        variant.flavorName == "ksu" -> "ksu"
+        privateRustTierTrial -> "rusttier"
+        withZeroTier -> "standard"
+        else -> return@onVariants
+    }
+    val suffix = variant.name.replaceFirstChar { it.uppercaseChar() }
+    val apk = variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.APK)
+    val output = variant.outputs.single()
+    val report = layout.buildDirectory.file("reports/apk/${variant.name}.json")
+    val tools = androidComponents.sdkComponents.sdkDirectory.map { it.dir("build-tools/36.0.0") }
+    val invocation = providers.gradleProperty("MEOWZ_APK_INVOCATION").orElse("gradle")
+    val cargoProfile = providers.gradleProperty("CARGO_PROFILE").orElse(currentFlavor)
+    val abis = targetAndroidAbi?.let { listOf(it) } ?: listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+    val pin = if (providers.gradleProperty("MEOWZ_LOCAL_ARM64_BUNDLE").orNull == "true")
+        "meowz-android-arm64-preview.properties" else "meowz-android-bundle.properties"
+    val applicationId = variant.applicationId
+    val code = output.versionCode
+    val version = output.versionName
+    val verify = tasks.register<Exec>("verify${suffix}Apk") {
+        group = "verification"
+        description = "Verify the packaged $edition libraries, identity and signing status."
+        inputs.dir(apk)
+        workingDir(rootProject.projectDir)
+        doFirst {
+            commandLine(
+                listOf(
+                    "python3", "tools/android_artifact.py", "verify",
+                    "--directory", apk.get().asFile.absolutePath,
+                    "--receipt", report.get().asFile.absolutePath,
+                    "--edition", edition, "--profile", type,
+                    "--build-tools", tools.get().asFile.absolutePath,
+                    "--invocation", invocation.get(), "--package", applicationId.get(),
+                    "--version-code", code.get().toString(), "--version-name", version.get(),
+                    "--cargo-profile", cargoProfile.get(), "--bundle-pin", pin, "--abis",
+                ) + abis,
+            )
+        }
+    }
+    tasks.matching { it.name == "assemble$suffix" }.configureEach { dependsOn(verify) }
+}

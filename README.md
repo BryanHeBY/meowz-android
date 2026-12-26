@@ -41,12 +41,14 @@ Install JDK 17, Android SDK Platform 36, Build Tools 36, NDK `27.0.12077973`, an
 
 ```sh
 rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
-./gradlew :mobile:assembleDebug -PTARGET_ABI=arm64 -PCARGO_PROFILE=release
+./gradlew :mobile:assembleStandardDebug -PTARGET_ABI=arm64 -PCARGO_PROFILE=release
 ```
 
-Gradle writes the intermediate APK to `mobile/build/outputs/apk/debug/mobile-debug.apk`. Use `./tools/build-editions.sh debug` or `./tools/build-editions.sh release` to stage branded arm64 APKs in `build/editions/<build-type>/`.
+Use `./tools/build-editions.sh debug standard` or `./tools/build-editions.sh release standard` for an arm64 Full APK with ZeroTier. Use `./tools/build-editions.sh debug ksu` for the KernelSU client. The script reads the single output named by `mobile/build/outputs/apk/<standard|ksu>/<debug|release>/output-metadata.json` and stages it alongside a JSON receipt in `build/editions/<build-type>/`. An unsigned release keeps the `-unsigned` suffix. Verify its certificate again after external signing.
 
-The current release build produces the Full edition with ZeroTier and application ID `io.github.bryanheby.meowz`. Omit `-PTARGET_ABI` for a universal APK.
+Gradle runs `:mobile:verifyStandardDebugApk` or its matching variant task on assembly. The task needs Python 3.9+, Git and Build Tools 36.0.0. The receipt at `mobile/build/reports/apk/<variant>.json` records the Android source, build options, package, version, signing certificate when present, APK SHA-256 and every packaged native library by ABI. Standard uses `io.github.bryanheby.meowz` and KSU uses `io.github.bryanheby.meowz.ksu`. For a universal Full APK omit `-PTARGET_ABI` from the Gradle command.
+
+The private arm64 build uses `./tools/build-editions.sh release rusttier` with the existing `-PMEOWZ_TRIAL_VERSION_CODE`, `-PMEOWZ_TRIAL_KEYSTORE` and `-PRTO_TRIAL_JNI` Gradle options. Supply an absolute JNI root containing `arm64-v8a/libRustTierOneJNI.so` and `arm64-v8a/libmeowz_hosted_ordinary.so`. The final entries must match the reviewed trial inputs in `gradle/rusttier-trial.properties`. Missing libraries, undeclared ABIs and SDK identity mismatches stop assembly. The separate KSU daemon workflow records the actual companion kernel commit.
 
 Android releases and kernel releases use separate version numbers. The shared Kotlin namespace is `io.github.bryanheby.meowz.android`. Existing application IDs let same-signer releases update installed builds and keep their profiles. Compatibility entry points retain the Android component names for existing Quick Settings tiles and start-on-boot preferences, and the WorkManager class name used by scheduled subscription updates.
 

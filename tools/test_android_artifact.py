@@ -1,0 +1,82 @@
+import io
+import json
+import tempfile
+import unittest
+from argparse import Namespace
+from pathlib import Path
+from zipfile import ZipFile
+
+import android_artifact as artifact
+
+
+class AndroidArtifactTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.directory = self.root / "standard/release"
+        self.directory.mkdir(parents=True)
+        # The obsolete, single-variant directory must never be consulted.
+        (self.root / "release").mkdir()
+        (self.root / "release/mobile-release.apk").write_bytes(b"old")
+        self.apk = self.directory / "mobile-standard-release-unsigned.apk"
+        self.apk.write_bytes(b"new")
+        self.item = dict(type="SINGLE", filters=[], versionCode=1000029,
+                         versionName="1.0.0", outputFile=self.apk.name)
+        self.metadata = dict(artifactType={"type": "APK"}, applicationId=artifact.APP,
+                             variantName="standardRelease", elements=[self.item])
+        self.receipt = dict(invocation="current", edition="standard", variant="standardRelease",
+                            package=artifact.APP, certificatesSha256=[], cargoProfile="release",
+                            targetAbis=["arm64-v8a"], sha256=artifact.sha(b"new"), **self.item)
+        self.args = Namespace(edition="standard", profile="release", directory=self.directory,
+                              receipt=self.root / "receipt.json", output=self.root / "out", invocation="current")
+
+    def stage(self, **overrides):
+        artifact.write_json(self.directory / "output-metadata.json", self.metadata)
+        artifact.write_json(self.args.receipt, self.receipt | overrides)
+        artifact.stage(self.args)
+
+    def test_uses_the_single_verified_output(self):
+        self.stage()
+        self.assertEqual(next(self.args.output.glob("*.apk")).read_bytes(), b"new")
+        self.assertEqual(json.loads(next(self.args.output.glob("*.json")).read_text())["sha256"], artifact.sha(b"new"))
+
+    def test_refuses_ambiguous_metadata_stale_receipt_and_modified_output(self):
+        with self.assertRaises(ValueError):
+            self.stage(invocation="old")
+        with self.assertRaises(ValueError):
+            self.stage(sha256=artifact.sha(b"old"))
+        with self.assertRaises(ValueError):
+            self.stage(targetAbis=["x86"])
+        self.metadata["elements"] *= 2
+        with self.assertRaises(ValueError):
+            self.stage()
+        self.metadata["elements"] = [self.item | {"outputFile": "../../release/mobile-release.apk"}]
+        with self.assertRaises(ValueError):
+            self.stage()
+        self.assertFalse(self.args.output.exists())
+
+    def test_missing_wrong_abi_or_replaced_jni_is_rejected(self):
+        elf = b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00"
+        records = {name: elf + name.encode() for name in artifact.RT_LIBS | artifact.CORE_LIBS}
+        trial = {f"arm64-v8a.{name}": artifact.sha(records[name]) for name in artifact.RT_LIBS}
+        manifest = {"libraries": {"arm64-v8a": artifact.sha(records["libmeowz_ffi.so"])}}
+
+        def check(values):
+            with ZipFile(io.BytesIO(), "w") as apk:
+                for name, binary in values.items():
+                    apk.writestr(f"lib/arm64-v8a/{name}", binary)
+                return artifact.native_libraries(apk, "rusttier", ["arm64-v8a"], manifest, trial)
+
+        self.assertEqual(len(check(records)), 4)
+        for name in artifact.RT_LIBS:
+            with self.assertRaises(ValueError):
+                check({k: v for k, v in records.items() if k != name})
+            with self.assertRaises(ValueError):
+                check(records | {name: elf + b"replacement"})
+            with self.assertRaises(ValueError):
+                check(records | {name: elf[:18] + b"\x3e\x00"})
+
+
+if __name__ == "__main__":
+    unittest.main()
