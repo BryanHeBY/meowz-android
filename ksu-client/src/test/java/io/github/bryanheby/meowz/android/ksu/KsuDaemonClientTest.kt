@@ -226,6 +226,28 @@ class KsuDaemonClientTest {
     }
 
     @Test
+    fun `first write verifies protocol on this pool even when UI has not run`() = runBlocking {
+        // Rewrite only inside the fixture, before connection/DNS. Use the production URL policy.
+        fun socket() = OkHttpClient.Builder().addInterceptor { chain ->
+            chain.proceed(chain.request().newBuilder().url(server.url(chain.request().url.encodedPath)).build())
+        }.build()
+        var current = socket()
+        val guarded = KsuDaemonClient(clientProvider = { current })
+        server.enqueue(MockResponse().setBody("""{"ok":true,"pid":11,"daemonVersion":"1","protocolVersion":99}"""))
+        assertTrue(runCatching { guarded.stopRuntime() }.isFailure)
+        assertEquals("/ksu/ping", server.takeRequest().path)
+        assertEquals(1, server.requestCount)
+        current.dispatcher.executorService.shutdownNow()
+        current = socket()
+        server.enqueue(MockResponse().setBody("""{"ok":true,"pid":12,"daemonVersion":"1","protocolVersion":1}"""))
+        server.enqueue(MockResponse().setBody("""{"revision":1,"runtime":{"state":"stopped"}}"""))
+        guarded.stopRuntime()
+        assertEquals("/ksu/ping", server.takeRequest().path)
+        assertEquals("/ksu/runtime/stop", server.takeRequest().path)
+        current.dispatcher.executorService.shutdown()
+    }
+
+    @Test
     fun `ping rejects ok false and missing daemon fields`() = runBlocking {
         server.enqueue(MockResponse().setBody("""{"ok":false,"pid":123,"daemonVersion":"0.1.0"}"""))
         val okFalse = runCatching { client.ping() }.exceptionOrNull()

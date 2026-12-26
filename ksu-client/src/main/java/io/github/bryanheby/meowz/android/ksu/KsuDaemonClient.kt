@@ -127,7 +127,26 @@ class KsuDaemonClient(
 
     // Timeout-specific clients share their socket binding's connection pool.
     // A different socket path must not inherit this daemon's incompatible version.
-    @Volatile private var incompatiblePool: okhttp3.ConnectionPool? = null
+    private data class Protocol(val pool: okhttp3.ConnectionPool, val compatible: Boolean)
+    @Volatile private var protocol: Protocol? = null
+
+    // The tile can be the first caller in a fresh process. Verify before its first mutation,
+    // using the exact peer-checked client that will write, including timeout-specific clones.
+    private fun checkProtocol(client: OkHttpClient, request: Request) {
+        if (request.url.encodedPath == "/ksu/ping") return
+        val known = protocol?.takeIf { it.pool === client.connectionPool }
+        if (known?.compatible == false) throw unsupportedProtocol()
+        if (request.method == "GET" || baseUrl != DEFAULT_BASE_URL) return
+        if (known == null) {
+            val ping = Request.Builder().url(url("ksu", "ping").build()).build()
+            client.newCall(ping).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) throw toHttpException(response.code, body)
+                recordProtocol(client, decode(KsuPingResponse.serializer(), body))
+            }
+        }
+        if (client.connectionPool !== standardClient().connectionPool) throw IOException("stale_connection")
+    }
 
     private fun unsupportedProtocol() = KsuHttpException(
         code = 200, errorKind = "unsupported_protocol", errorCode = "unsupported_protocol",
@@ -139,6 +158,10 @@ class KsuDaemonClient(
         val resp = execute(Request.Builder().url(url("ksu", "ping").build()).build(), client) {
             decode(KsuPingResponse.serializer(), it)
         }
+        return recordProtocol(client, resp)
+    }
+
+    private fun recordProtocol(client: OkHttpClient, resp: KsuPingResponse): KsuPingResponse {
         if (!resp.ok || resp.pid <= 0 || resp.daemonVersion.isBlank()) {
             throw KsuHttpException(
                 code = 200,
@@ -147,11 +170,10 @@ class KsuDaemonClient(
                 message = "Daemon ping rejected: ok=${resp.ok}, pid=${resp.pid}, version='${resp.daemonVersion}'",
             )
         }
-        if (resp.protocolVersion != 1) {
-            if (client.connectionPool === standardClient().connectionPool) incompatiblePool = client.connectionPool
-            throw unsupportedProtocol()
+        if (client.connectionPool === standardClient().connectionPool) {
+            protocol = Protocol(client.connectionPool, resp.protocolVersion == 1)
         }
-        if (incompatiblePool === client.connectionPool) incompatiblePool = null
+        if (resp.protocolVersion != 1) throw unsupportedProtocol()
         return resp
     }
 
@@ -416,7 +438,9 @@ class KsuDaemonClient(
                 ).toRequestBody(JSON_MEDIA),
             )
             .build()
-        return longTimeoutClient(90).newCall(req).execute().use { response ->
+        val client = longTimeoutClient(90)
+        checkProtocol(client, req)
+        return client.newCall(req).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) throw toHttpException(response.code, body)
             body
@@ -429,7 +453,9 @@ class KsuDaemonClient(
             .delete()
             .build()
         runCatching {
-            standardClient().newCall(req).execute().close()
+            val client = standardClient()
+            checkProtocol(client, req)
+            client.newCall(req).execute().close()
         }
     }
 
@@ -567,9 +593,7 @@ class KsuDaemonClient(
         client: OkHttpClient = standardClient(),
         parse: (String) -> T,
     ): T = withContext(Dispatchers.IO) {
-        if (incompatiblePool === client.connectionPool && request.url.encodedPath != "/ksu/ping") {
-            throw unsupportedProtocol()
-        }
+        checkProtocol(client, request)
         val responseText = client.newCall(request).awaitBody { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) throw toHttpException(response.code, text)

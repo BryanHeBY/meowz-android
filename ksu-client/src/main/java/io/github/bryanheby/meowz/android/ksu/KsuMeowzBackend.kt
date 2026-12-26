@@ -621,10 +621,14 @@ class KsuMeowzBackend(
 
     override suspend fun testConnection(): Result<KsuDaemonSnapshot> {
         val conn = currentConnection()
-        _snapshot.value = _snapshot.value.copy(
-            connectionStatus = KsuConnectionStatus.Connecting,
-            socketPath = conn.second,
-        )
+        val epoch = synchronized(stateLock) {
+            if (!isCurrentConnection(conn)) return Result.failure(IOException("stale_connection"))
+            _snapshot.value = _snapshot.value.copy(
+                connectionStatus = KsuConnectionStatus.Connecting,
+                socketPath = conn.second,
+            )
+            readbackEpoch.get()
+        }
         return try {
             val ping = client.ping()
             if (!isCurrentConnection(conn)) return Result.failure(IOException("stale_connection"))
@@ -641,11 +645,16 @@ class KsuMeowzBackend(
             throw e
         } catch (e: Exception) {
             if (!isCurrentConnection(conn)) return Result.failure(IOException("stale_connection"))
-            val status = classifyKsuFailure(e, conn.second)
-            _snapshot.value = _snapshot.value.copy(
-                connectionStatus = status,
-                socketPath = conn.second,
-            )
+            synchronized(stateLock) {
+                if (isCurrentConnection(conn) && readbackEpoch.get() == epoch &&
+                    _snapshot.value.connectionStatus == KsuConnectionStatus.Connecting
+                ) {
+                    _snapshot.value = _snapshot.value.copy(
+                        connectionStatus = classifyKsuFailure(e, conn.second),
+                        socketPath = conn.second,
+                    )
+                }
+            }
             Result.failure(e)
         }
     }
@@ -880,8 +889,11 @@ class KsuMeowzBackend(
         }
 
         override suspend fun delete(id: Long) {
+            val conn = currentConnection()
             client.deleteProfile(id)
-            refreshProfilesInternal()
+            // Deleting the active profile also stops the daemon's current runtime.
+            refreshStatusInternal(conn)
+            refreshProfilesInternal(conn)
         }
 
         override suspend fun refresh(id: Long, onlyIfUnedited: Boolean): SubscriptionRefresh {

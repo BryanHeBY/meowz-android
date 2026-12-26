@@ -542,6 +542,39 @@ class KsuMeowzBackendTest {
     }
 
     @Test
+    fun `late connection failure cannot replace an authoritative start`() = runBlocking {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val (srv, inst) = newFastBackend(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/ksu/ping" -> {
+                    entered.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    MockResponse().setResponseCode(500)
+                }
+                "/ksu/runtime/start", "/ksu/status" -> MockResponse().setBody(
+                    """{"revision":1,"runtime":{"state":"connected","runId":"new","desiredMode":"tproxy","actualMode":"tproxy"}}""",
+                )
+                "/ksu/profiles" -> MockResponse().setBody("""{"profiles":[]}""")
+                else -> MockResponse().setResponseCode(404)
+            }
+        })
+        try {
+            val old = async(Dispatchers.IO) { inst.testConnection() }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            assertNull(inst.connect(dummyContext()))
+            val connected = inst.snapshot.value.connectionStatus
+            release.countDown()
+            assertTrue(old.await().isFailure)
+            assertEquals(ServiceState.Connected, inst.state.value)
+            assertEquals(connected, inst.snapshot.value.connectionStatus)
+        } finally {
+            release.countDown()
+            srv.shutdown()
+        }
+    }
+
+    @Test
     fun `a future protocol cannot be reported as compatible`() = runBlocking {
         server.enqueue(MockResponse().setBody("""{"ok":true,"pid":11,"daemonVersion":"1","protocolVersion":99}"""))
         assertTrue(backend.testConnection().isFailure)
