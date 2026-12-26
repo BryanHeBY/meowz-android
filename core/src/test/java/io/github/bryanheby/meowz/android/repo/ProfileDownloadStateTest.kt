@@ -14,6 +14,7 @@ class ProfileDownloadStateTest {
 
     @Test fun acceptsOnlyTheSameProviderSnapshot() {
         assertTrue(before.copy().sameDownloadState(before))
+        assertFalse(before.copy(revision = before.revision + 1).sameDownloadState(before))
         assertFalse(before.copy(lastUpdated = 13).sameDownloadState(before))
         assertFalse(before.copy(yamlContent = "B", yamlBackup = "B").sameDownloadState(before))
         assertFalse(before.copy(yamlBackup = "last good B").sameDownloadState(before))

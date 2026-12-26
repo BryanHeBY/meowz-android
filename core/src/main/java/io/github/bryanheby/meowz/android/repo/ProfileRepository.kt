@@ -1,5 +1,6 @@
 package io.github.bryanheby.meowz.android.repo
 
+import io.github.bryanheby.meowz.android.contract.ProfileActivation
 import io.github.bryanheby.meowz.android.core.MeowzAndroidCore
 import io.github.bryanheby.meowz.android.database.ClashProfile
 import io.github.bryanheby.meowz.android.database.PrivateDatabase
@@ -24,7 +25,7 @@ import kotlinx.coroutines.withContext
  * [ConfigReloader.applying], so a connected VPN picks them up.
  */
 internal fun ClashProfile?.sameDownloadState(expected: ClashProfile): Boolean =
-    this != null && id == expected.id && url == expected.url && lastUpdated == expected.lastUpdated &&
+    this != null && id == expected.id && revision == expected.revision && url == expected.url && lastUpdated == expected.lastUpdated &&
         yamlContent == expected.yamlContent && yamlBackup == expected.yamlBackup && userInfo == expected.userInfo
 
 class ProfileRepository(
@@ -136,34 +137,52 @@ class ProfileRepository(
         dao.getById(id)?.yamlContent.orEmpty()
     }
 
-    suspend fun recordAppliedSubscription(profile: ClashProfile) = withContext(Dispatchers.IO) {
-        if (profile.url.isNotEmpty()) dao.recordAppliedYaml(profile.id, profile.yamlContent)
+    suspend fun recordAppliedSubscription(profile: ClashProfile): Boolean = withContext(Dispatchers.IO) {
+        profile.url.isEmpty() || dao.recordAppliedYaml(profile.id, profile.yamlContent) == 1
     }
 
-    suspend fun restoreAppliedSubscription(refused: ClashProfile): ClashProfile? = withContext(Dispatchers.IO) {
+    suspend fun recordRejectedSubscription(refused: ClashProfile, startupFailed: Boolean = false) =
+        withContext(Dispatchers.IO) { markRejected(refused, startupFailed) }
+
+    private fun markRejected(refused: ClashProfile, startupFailed: Boolean): Boolean =
+        dao.markRejected(
+            refused.id, refused.revision, refused.url, refused.yamlContent,
+            if (startupFailed) ProfileActivation.StartFailed else ProfileActivation.ValidationRejected,
+        ) == 1
+
+    suspend fun restoreAppliedSubscription(
+        refused: ClashProfile,
+        startupFailed: Boolean = false,
+    ): ClashProfile? = restoreSubscription(refused, null, startupFailed)
+
+    suspend fun restoreRefusedFetch(
+        refused: ClashProfile,
+        running: ClashProfile,
+        startupFailed: Boolean = false,
+    ): Boolean = restoreSubscription(refused, running, startupFailed) != null
+
+    private suspend fun restoreSubscription(
+        refused: ClashProfile,
+        running: ClashProfile?,
+        startupFailed: Boolean,
+    ): ClashProfile? = withContext(Dispatchers.IO) {
         PrivateDatabase.withProfileTransaction {
-            if (dao.restoreAppliedYaml(refused.id, refused.url, refused.yamlContent, refused.appliedYaml) != 1) {
+            // Never copy another profile's body or its source into the refused record.
+            if (running != null && (running.id != refused.id || running.url.isEmpty())) {
+                markRejected(refused, startupFailed)
+                return@withProfileTransaction null
+            }
+            val restored = dao.restoreAppliedYaml(
+                refused.id, refused.url, refused.yamlContent, running?.yamlContent ?: refused.appliedYaml,
+                refused.revision,
+                if (startupFailed) ProfileActivation.RestoredAfterStartFailure else ProfileActivation.RestoredAfterRejection,
+                running = running != null,
+            )
+            if (restored != 1) {
+                markRejected(refused, startupFailed)
                 return@withProfileTransaction null
             }
             dao.getById(refused.id)
-        }
-    }
-
-    suspend fun restoreRefusedFetch(refused: ClashProfile, running: ClashProfile): Boolean = withContext(Dispatchers.IO) {
-        if (running.id != refused.id || running.url.isEmpty() ||
-            refused.yamlContent == running.yamlContent
-        ) return@withContext false
-        PrivateDatabase.withProfileTransaction {
-            val current = dao.getById(refused.id) ?: return@withProfileTransaction false
-            if (current.name != refused.name || !current.sameDownloadState(refused)) return@withProfileTransaction false
-            // Restore the refused body without undoing a separate source edit.
-            // The running engine can predate a source change with identical YAML.
-            dao.updateFetched(
-                current.id, running.yamlContent, current.lastUpdated,
-                current.userInfo.upload, current.userInfo.download,
-                current.userInfo.total, current.userInfo.expire,
-                onlyIfUnedited = false, backup = running.yamlContent,
-            ) == 1
         }
     }
 

@@ -1,0 +1,11 @@
+<resources>
+    <string name="subs_downloaded">Downloaded %1$s</string>
+    <string name="profile_downloaded">Revision %1$d downloaded</string>
+    <string name="profile_validated">Revision %1$d passed validation</string>
+    <string name="profile_applied">Revision %1$d matches the last applied config</string>
+    <string name="profile_validation_rejected">Revision %1$d failed validation</string>
+    <string name="profile_start_failed">Revision %1$d failed to start</string>
+    <string name="profile_restored_validation">Revision %2$d failed validation. Previous config restored as %1$d.</string>
+    <string name="profile_restored_start">Revision %2$d failed to start. Previous config restored as %1$d.</string>
+    <string name="profile_last_applied">Last applied revision %1$d</string>
+</resources>

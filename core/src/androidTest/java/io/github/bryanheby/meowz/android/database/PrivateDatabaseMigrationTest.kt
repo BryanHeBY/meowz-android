@@ -52,6 +52,40 @@ class PrivateDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun migrate6To8_preservesSelectionEditsAndLastKnownGoodWithoutInventingAnInstall() {
+        helper.createDatabase(DB, 6).use { db ->
+            db.execSQL(
+                "INSERT INTO clash_profile (name, url, yaml_content, selected, last_updated, tx, rx, " +
+                    "selected_proxy, yaml_backup, sub_upload, sub_download, sub_total, sub_expire) " +
+                    "VALUES ('source', 'https://example.invalid/body', 'edit', 1, 123, 5, 6, 'node', " +
+                    "'backup', 7, 8, 9, 10)",
+            )
+        }
+        helper.runMigrationsAndValidate(DB, 7, true, PrivateDatabase.MIGRATION_6_7).use { db ->
+            db.query("SELECT applied_yaml FROM clash_profile WHERE selected = 1").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("", it.getString(0))
+            }
+            db.execSQL("UPDATE clash_profile SET applied_yaml = 'good'")
+        }
+        helper.runMigrationsAndValidate(DB, 8, true, PrivateDatabase.MIGRATION_7_8).use { db ->
+            db.query(
+                "SELECT yaml_content, yaml_backup, applied_yaml, revision, applied_revision, rejected_revision, " +
+                    "activation FROM clash_profile WHERE selected = 1",
+            ).use {
+                assertTrue(it.moveToFirst())
+                assertEquals("edit", it.getString(0))
+                assertEquals("backup", it.getString(1))
+                assertEquals("good", it.getString(2))
+                assertEquals(1L, it.getLong(3))
+                assertEquals(0L, it.getLong(4))
+                assertEquals(0L, it.getLong(5))
+                assertEquals("Unknown", it.getString(6))
+            }
+        }
+    }
+
     private companion object {
         const val DB = "migration-test"
     }

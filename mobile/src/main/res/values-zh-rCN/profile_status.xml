@@ -1,0 +1,11 @@
+<resources>
+    <string name="subs_downloaded">已下载 %1$s</string>
+    <string name="profile_downloaded">已下载第 %1$d 版</string>
+    <string name="profile_validated">第 %1$d 版已通过校验</string>
+    <string name="profile_applied">第 %1$d 版与上次应用的正文相同</string>
+    <string name="profile_validation_rejected">第 %1$d 版校验未通过</string>
+    <string name="profile_start_failed">第 %1$d 版启动失败</string>
+    <string name="profile_restored_validation">第 %2$d 版校验未通过，已恢复旧配置并存为第 %1$d 版</string>
+    <string name="profile_restored_start">第 %2$d 版启动失败，已恢复旧配置并存为第 %1$d 版</string>
+    <string name="profile_last_applied">上次应用的是第 %1$d 版</string>
+</resources>

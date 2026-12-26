@@ -1,6 +1,7 @@
 package io.github.bryanheby.meowz.android.database
 
 import androidx.room.*
+import io.github.bryanheby.meowz.android.contract.ProfileActivation
 import io.github.bryanheby.meowz.android.contract.ProfileRecord
 import io.github.bryanheby.meowz.android.subscription.AutoUpdateSchedule
 import io.github.bryanheby.meowz.android.subscription.SubscriptionUserInfo
@@ -21,6 +22,10 @@ fun ClashProfile.toRecord(): ProfileRecord = ProfileRecord(
     autoUpdate = autoUpdate,
     updateIntervalHours = updateIntervalHours,
     appliedYaml = appliedYaml,
+    revision = revision,
+    activation = activation,
+    appliedRevision = appliedRevision,
+    rejectedRevision = rejectedRevision,
 )
 
 @Entity(tableName = "clash_profile")
@@ -43,6 +48,10 @@ data class ClashProfile(
     @ColumnInfo(name = "update_interval_hours", defaultValue = "24")
     var updateIntervalHours: Int = AutoUpdateSchedule.DEFAULT_INTERVAL_HOURS,
     @ColumnInfo(name = "applied_yaml", defaultValue = "''") val appliedYaml: String = "",
+    @ColumnInfo(defaultValue = "1") val revision: Long = 1,
+    @ColumnInfo(defaultValue = "'Unknown'") val activation: ProfileActivation = ProfileActivation.Unknown,
+    @ColumnInfo(name = "applied_revision", defaultValue = "0") val appliedRevision: Long = 0,
+    @ColumnInfo(name = "rejected_revision", defaultValue = "0") val rejectedRevision: Long = 0,
 )
 
 @Dao
@@ -53,14 +62,32 @@ interface ProfileDao {
     @Query("SELECT * FROM clash_profile WHERE selected = 1 LIMIT 1")
     fun getSelected(): ClashProfile?
 
-    @Query("UPDATE clash_profile SET applied_yaml = :yaml WHERE id = :id AND selected = 1 " +
-        "AND url <> '' AND yaml_content = :yaml AND applied_yaml <> :yaml")
+    // Changing the source without changing the bytes does not invalidate an installation.
+    @Query("UPDATE clash_profile SET applied_yaml = :yaml, applied_revision = revision, " +
+        "activation = CASE WHEN activation IN ('RestoredAfterRejection', 'RestoredAfterStartFailure') " +
+        "THEN activation ELSE 'Applied' END WHERE id = :id AND selected = 1 AND url <> '' AND yaml_content = :yaml")
     fun recordAppliedYaml(id: Long, yaml: String): Int
 
-    @Query("UPDATE clash_profile SET yaml_content = applied_yaml, yaml_backup = applied_yaml " +
-        "WHERE id = :id AND selected = 1 AND url = :url AND url <> '' AND yaml_content = :refused " +
-        "AND applied_yaml = :expected AND applied_yaml <> '' AND applied_yaml <> yaml_content")
-    fun restoreAppliedYaml(id: Long, url: String, refused: String, expected: String): Int
+    // Late UI-process validation cannot downgrade a result already published by the VPN process.
+    @Query("UPDATE clash_profile SET activation = :result, " +
+        "rejected_revision = CASE WHEN :result = 'ValidationRejected' THEN revision ELSE 0 END " +
+        "WHERE id = :id AND selected = 1 AND revision = :revision AND url <> '' AND activation = 'Downloaded'")
+    fun markChecked(id: Long, revision: Long, result: ProfileActivation): Int
+
+    @Query("UPDATE clash_profile SET activation = :result, rejected_revision = revision " +
+        "WHERE id = :id AND selected = 1 AND revision = :revision AND url = :url AND url <> '' AND yaml_content = :refused")
+    fun markRejected(id: Long, revision: Long, url: String, refused: String, result: ProfileActivation): Int
+
+    @Query("UPDATE clash_profile SET yaml_content = :expected, yaml_backup = :expected, applied_yaml = :expected, " +
+        "activation = :result, rejected_revision = revision, revision = revision + 1 " +
+        "WHERE id = :id AND selected = 1 AND revision = :revision AND url = :url AND url <> '' " +
+        "AND yaml_content = :refused AND :expected <> '' AND :expected <> yaml_content " +
+        "AND (:running OR applied_yaml = :expected)")
+    fun restoreAppliedYaml(
+        id: Long, url: String, refused: String, expected: String, revision: Long,
+        result: ProfileActivation = ProfileActivation.RestoredAfterRejection,
+        running: Boolean = false,
+    ): Int
 
     /**
      * Observable variants for the Compose UI, so a subscription edit propagates
@@ -138,6 +165,8 @@ interface ProfileDao {
      */
     @Query(
         "UPDATE clash_profile SET yaml_content = :yaml, yaml_backup = :backup, last_updated = :lastUpdated, " +
+            "revision = revision + 1, rejected_revision = 0, " +
+            "activation = CASE WHEN applied_yaml = :yaml AND :yaml <> '' THEN 'Applied' ELSE 'Downloaded' END, " +
             "sub_upload = :upload, sub_download = :download, sub_total = :total, sub_expire = :expire " +
             "WHERE id = :id AND (NOT :onlyIfUnedited OR yaml_content = yaml_backup)",
     )

@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import io.github.bryanheby.meowz.android.Core
 import java.io.File
 
-@Database(entities = [ClashProfile::class, DailyTraffic::class], version = 7)
+@Database(entities = [ClashProfile::class, DailyTraffic::class], version = 8)
 abstract class PrivateDatabase : RoomDatabase() {
     companion object {
         // Every shipped schema step must have a migration here; the SQL
@@ -68,6 +68,16 @@ abstract class PrivateDatabase : RoomDatabase() {
             }
         }
 
+        @VisibleForTesting
+        internal val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE clash_profile ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE clash_profile ADD COLUMN activation TEXT NOT NULL DEFAULT 'Unknown'")
+                db.execSQL("ALTER TABLE clash_profile ADD COLUMN applied_revision INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE clash_profile ADD COLUMN rejected_revision INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         private val instance by lazy {
             // Keep the original SQLite name on an unmigrated install. SQLite
             // opens its WAL together with the database even across a restart.
@@ -76,7 +86,7 @@ abstract class PrivateDatabase : RoomDatabase() {
             Room.databaseBuilder(Core.deviceStorage, PrivateDatabase::class.java, profileDatabaseName(legacy, current))
                 .enableMultiInstanceInvalidation()
                 .allowMainThreadQueries()
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 // Only reached when no migration path exists (e.g. a downgrade).
                 .fallbackToDestructiveMigration()
                 .build()

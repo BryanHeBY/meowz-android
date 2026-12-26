@@ -1,5 +1,6 @@
 package io.github.bryanheby.meowz.android.subscription
 
+import io.github.bryanheby.meowz.android.contract.ProfileActivation
 import io.github.bryanheby.meowz.android.database.ClashProfile
 import io.github.bryanheby.meowz.android.database.PrivateDatabase
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +51,7 @@ object SubscriptionService {
             yamlBackup = yaml,
             lastUpdated = System.currentTimeMillis(),
             userInfo = userInfo,
+            activation = ProfileActivation.Downloaded,
         )
     }
 

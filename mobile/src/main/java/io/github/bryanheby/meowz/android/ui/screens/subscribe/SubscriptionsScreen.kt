@@ -66,6 +66,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.bryanheby.meowz.android.R
+import io.github.bryanheby.meowz.android.contract.ProfileActivation
 import io.github.bryanheby.meowz.android.api.ControllerStatus
 import io.github.bryanheby.meowz.android.subscription.AutoUpdateSchedule
 import io.github.bryanheby.meowz.android.subscription.SubscriptionUserInfo
@@ -237,6 +238,30 @@ private fun ProfileRow(profile: ProfileUi, onSelect: () -> Unit) {
             )
             if (profile.userInfo.hasQuota || profile.userInfo.hasExpiry) {
                 PlanUsage(profile.userInfo)
+            }
+            if (profile.url.isNotEmpty() && profile.activation != ProfileActivation.Unknown) {
+                val text = when (profile.activation) {
+                    ProfileActivation.Downloaded -> R.string.profile_downloaded
+                    ProfileActivation.Validated -> R.string.profile_validated
+                    ProfileActivation.Applied -> R.string.profile_applied
+                    ProfileActivation.ValidationRejected -> R.string.profile_validation_rejected
+                    ProfileActivation.StartFailed -> R.string.profile_start_failed
+                    ProfileActivation.RestoredAfterRejection -> R.string.profile_restored_validation
+                    ProfileActivation.RestoredAfterStartFailure -> R.string.profile_restored_start
+                    ProfileActivation.Unknown -> error("Unknown profile status")
+                }
+                Text(
+                    stringResource(text, profile.revision, profile.rejectedRevision),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (profile.rejectedRevision != 0L) colors.danger else colors.mutedText,
+                )
+                if (profile.appliedRevision > 0) {
+                    Text(
+                        stringResource(R.string.profile_last_applied, profile.appliedRevision),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedText,
+                    )
+                }
             }
             if (profile.lastUpdated > 0) {
                 Text(

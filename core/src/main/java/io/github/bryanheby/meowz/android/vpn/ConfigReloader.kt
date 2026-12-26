@@ -5,6 +5,7 @@ import io.github.bryanheby.meowz.android.Core
 import io.github.bryanheby.meowz.android.bg.ActiveConfig
 import io.github.bryanheby.meowz.android.bg.MeowzAndroidInstance
 import io.github.bryanheby.meowz.android.bg.ReloadPolicy
+import io.github.bryanheby.meowz.android.contract.ProfileActivation
 import io.github.bryanheby.meowz.android.database.PrivateDatabase
 import io.github.bryanheby.meowz.android.core.MeowzAndroidCore
 import io.github.bryanheby.meowz.android.preference.ConfigurationOverrideStore
@@ -136,7 +137,7 @@ class ConfigReloader(
                     }
                     Outcome.CheckDns -> sendReload()
                     is Outcome.Rejected -> {
-                        // The hosted service rechecks the exact selected config
+                        // The service rechecks the exact selected config
                         // and can restore last good bytes. No reload event is sent to the UI.
                         recheckRefused()
                         Timber.w("ConfigReloader: update rejected, keeping the running config")
@@ -168,7 +169,7 @@ class ConfigReloader(
         } catch (e: Throwable) {
             // Including a native library that failed to load. Unknown is not
             // valid: keep what runs.
-            Timber.w(e, "ConfigReloader: validating the updated profile failed")
+            Timber.w("ConfigReloader: validating the updated profile failed")
             return Outcome.Keep
         }
         if (readSelected() != now) return Outcome.Keep
@@ -196,6 +197,9 @@ class ConfigReloader(
             ConfigReloader(
                 selected = { ActiveConfig.of(PrivateDatabase.profileDao.getSelected()) },
                 validate = validateCandidate@ { candidate ->
+                    val dao = PrivateDatabase.profileDao
+                    val profile = dao.getSelected()?.takeIf { ActiveConfig.of(it) == candidate }
+                        ?: return@validateCandidate Outcome.Keep
                     // A background refresh can run without MainActivity;
                     // seed and register the home before opting in to GeoIP.
                     val store = DnsSettingsStore.default
@@ -207,7 +211,7 @@ class ConfigReloader(
                     }
                     val optedIntoGeoIp = policy.usesFallbackGeoIp
                     if (optedIntoGeoIp) withContext(Dispatchers.IO) { MeowzAndroidInstance.prepareEngineHome(Core.app) }
-                    if (store.freshActivationIssue(settings, candidate, { policy }, MeowzAndroidCore::nativeCheckCachedDns) != null) {
+                    val outcome = if (store.freshActivationIssue(settings, candidate, { policy }, MeowzAndroidCore::nativeCheckCachedDns) != null) {
                         // Let the VPN process report the typed DNS rejection
                         // against the selection and the session it still runs.
                         val error = ConfigValidator().validateStructure(candidate.yaml)
@@ -217,14 +221,17 @@ class ConfigReloader(
                         val error = ConfigValidator().validate(candidate.yaml, settings, policy)
                         if (error == null) Outcome.Reload else Outcome.Rejected(error)
                     }
+                    if (profile.url.isNotEmpty() && outcome != Outcome.CheckDns) {
+                        val result = if (outcome == Outcome.Reload) ProfileActivation.Validated
+                            else ProfileActivation.ValidationRejected
+                        dao.markChecked(profile.id, profile.revision, result)
+                    }
+                    // Native errors can include user-supplied provider URLs and credentials.
+                    if (outcome is Outcome.Rejected) Outcome.Rejected("Profile validation failed.") else outcome
                 },
                 // The package-scoped broadcast goes to the app's private :vpn receiver.
                 sendReload = ::requestRevalidation,
-                recheckRefused = {
-                    if (io.github.bryanheby.meowz.android.core.BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
-                        requestRevalidation()
-                    }
-                },
+                recheckRefused = ::requestRevalidation,
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
             )
         }

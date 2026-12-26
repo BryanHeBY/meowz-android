@@ -606,7 +606,7 @@ private fun SubscriptionsRoute(
     val exportFailedFmt = stringResource(R.string.subs_export_failed)
     val importedFmt = stringResource(R.string.subs_imported)
     val importFailedFmt = stringResource(R.string.subs_import_failed)
-    val updatedFmt = stringResource(R.string.subs_updated)
+    val updatedFmt = stringResource(R.string.subs_downloaded)
     val duplicatedFmt = stringResource(R.string.subs_duplicated)
     val refreshFailedFmt = stringResource(R.string.subs_refresh_failed)
     // Plurals need the count, so they are resolved when an event lands.

@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.bryanheby.meowz.android.analytics.Analytics
+import io.github.bryanheby.meowz.android.contract.ProfileActivation
 import io.github.bryanheby.meowz.android.contract.MeowzConfigValidator
 import io.github.bryanheby.meowz.android.contract.MeowzProfileStore
 import io.github.bryanheby.meowz.android.subscription.AutoUpdateSchedule
@@ -42,6 +43,10 @@ data class ProfileUi(
     val hasLocalEdits: Boolean,
     /** The config has `rule-providers:`; see [declaresRuleSets]. */
     val declaresRuleSets: Boolean,
+    val activation: ProfileActivation = ProfileActivation.Unknown,
+    val revision: Long = 0,
+    val rejectedRevision: Long = 0,
+    val appliedRevision: Long = 0,
 )
 
 @Immutable
@@ -101,6 +106,10 @@ class SubscribeViewModel(
                 updateIntervalHours = it.updateIntervalHours,
                 hasLocalEdits = AutoUpdateSchedule.hasLocalEdits(it),
                 declaresRuleSets = declaresRuleSets(it.yamlContent),
+                activation = it.activation,
+                revision = it.revision,
+                rejectedRevision = it.rejectedRevision,
+                appliedRevision = it.appliedRevision,
             )
         }
     }.flowOn(Dispatchers.Default)

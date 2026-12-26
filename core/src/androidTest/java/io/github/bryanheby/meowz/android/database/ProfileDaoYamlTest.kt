@@ -1,6 +1,7 @@
 package io.github.bryanheby.meowz.android.database
 
 import androidx.room.Room
+import io.github.bryanheby.meowz.android.contract.ProfileActivation
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
@@ -126,16 +127,29 @@ class ProfileDaoYamlTest {
         )
         val id = dao.insert(before)
         assertEquals(1, dao.recordAppliedYaml(id, before.yamlContent))
+        assertEquals(ProfileActivation.Applied, dao.getSelected()!!.activation)
         dao.updateSource(id, "B", "https://b.invalid/config")
+        dao.storeFetched(before.copy(id = id))
+        assertEquals(ProfileActivation.Applied, dao.getSelected()!!.activation)
         val refused = "proxies: [refused]"
         assertEquals(1, dao.storeFetched(before.copy(id = id, yamlContent = refused)))
         assertEquals(before.yamlContent, dao.getById(id)!!.appliedYaml)
 
-        assertEquals(0, dao.restoreAppliedYaml(id, before.url, refused, before.yamlContent))
-        assertEquals(0, dao.restoreAppliedYaml(id, "https://b.invalid/config", "stale", before.yamlContent))
-        assertEquals(1, dao.restoreAppliedYaml(id, "https://b.invalid/config", refused, before.yamlContent))
+        assertEquals(0, dao.restoreAppliedYaml(id, before.url, refused, before.yamlContent, dao.getSelected()!!.revision))
+        assertEquals(0, dao.restoreAppliedYaml(id, "https://b.invalid/config", "stale", before.yamlContent, dao.getSelected()!!.revision))
+        val downloaded = dao.getSelected()!!
+        assertEquals(ProfileActivation.Downloaded, downloaded.activation)
+        assertEquals(0, dao.markChecked(id, downloaded.revision - 1, ProfileActivation.Validated))
+        assertEquals(1, dao.markChecked(id, downloaded.revision, ProfileActivation.Validated))
+        assertEquals(1, dao.restoreAppliedYaml(
+            id, downloaded.url, refused, before.yamlContent, downloaded.revision, ProfileActivation.RestoredAfterStartFailure,
+        ))
+        assertEquals(1, dao.recordAppliedYaml(id, before.yamlContent))
 
         val restored = dao.getById(id)!!
+        assertEquals(ProfileActivation.RestoredAfterStartFailure, restored.activation)
+        assertEquals(downloaded.revision, restored.rejectedRevision)
+        assertEquals(restored.revision, restored.appliedRevision)
         assertEquals("B", restored.name)
         assertEquals("https://b.invalid/config", restored.url)
         assertEquals(before.yamlContent, restored.yamlContent)
