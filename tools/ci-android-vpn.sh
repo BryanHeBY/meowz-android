@@ -41,6 +41,11 @@ failed=0
 for class in "$@"; do
     [[ "$class" =~ ^io\.github\.bryanheby\.meowz\.android\.[A-Za-z0-9_.]+Test$ ]]
     adb shell pm clear "$pkg" | grep -q Success
+    # Only this test starts the VPN from Home. On API 33+ the first
+    # connection launches a system notification dialog over the Compose UI.
+    if [[ "$class" == *.AdaptiveProxyRuntimeTest ]]; then
+        adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS
+    fi
     # Test-only VPN consent on this fresh CI guest. The tests still check
     # VpnService.prepare(), the current session and the actual kernel addresses.
     adb shell appops set "$pkg" ACTIVATE_VPN allow
