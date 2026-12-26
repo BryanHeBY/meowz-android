@@ -1,6 +1,5 @@
 import com.android.build.api.variant.LibraryAndroidComponentsExtension
 import java.io.File
-import java.net.URI
 import java.util.Properties
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
@@ -56,43 +55,34 @@ val targetAbi = findProperty("TARGET_ABI")?.toString()
 // MetaCubeX does not publish as a release asset, so geosite is omitted —
 // any user config with GEOSITE rules will need to ship its own .mrs file.
 //
-// Downloaded at build time via jsdelivr CDN (more reliable than
-// github.com from CN) and cached under build/ to keep multi-MB binaries
-// out of git. Wired via AGP's `addGeneratedSourceDirectory` so every
-// assets consumer (merge, lint, package) picks up the dependency.
+// A mirror may supply the exact pinned files for offline builds. Recheck even a warm cache:
+// a truncated file or an interrupted previous download must never be packaged.
 abstract class DownloadGeoxAssets : DefaultTask() {
-    @get:OutputDirectory
-    abstract val outputDir: DirectoryProperty
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+    @get:org.gradle.api.tasks.Optional
+    @get:InputDirectory
+    @get:org.gradle.api.tasks.PathSensitive(org.gradle.api.tasks.PathSensitivity.RELATIVE)
+    abstract val mirror: DirectoryProperty
+
+    @get:org.gradle.api.tasks.Input abstract val offline: org.gradle.api.provider.Property<Boolean>
 
     @TaskAction
     fun run() {
-        val base = "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release"
-        val files = mapOf(
-            "country.mmdb" to "$base/country.mmdb",
-            "GeoLite2-ASN.mmdb" to "$base/GeoLite2-ASN.mmdb",
+        GeoxAssets.prepare(
+            outputDir.dir("geox").get().asFile.toPath(),
+            mirror.asFile.orNull?.toPath(),
+            offline.get(),
         )
-        val dir = outputDir.get().asFile.resolve("geox")
-        dir.mkdirs()
-        // Prune stale files from a previous task run with a different
-        // `files` map, so they don't sneak into the APK as dead weight.
-        dir.listFiles()?.forEach { existing ->
-            if (existing.isFile && existing.name !in files) {
-                logger.lifecycle("downloadGeoxAssets: pruning stale ${existing.name}")
-                existing.delete()
-            }
-        }
-        files.forEach { (name, url) ->
-            val target = dir.resolve(name)
-            if (target.exists() && target.length() > 0) return@forEach
-            logger.lifecycle("downloadGeoxAssets: $url -> $target")
-            URI(url).toURL().openStream().use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
-            }
-        }
     }
 }
 
-val downloadGeoxAssets = tasks.register<DownloadGeoxAssets>("downloadGeoxAssets")
+val downloadGeoxAssets = tasks.register<DownloadGeoxAssets>("downloadGeoxAssets") {
+    inputs.property("geoxCommit", GeoxAssets.COMMIT)
+    inputs.property("geoxHashes", GeoxAssets.PINS)
+    outputs.upToDateWhen { false }
+    offline.set(gradle.startParameter.isOffline)
+    mirror.set(layout.dir(providers.gradleProperty("GEOX_ASSETS_DIR").map { rootProject.file(it) }))
+}
 
 abstract class StageMeowzNotices : DefaultTask() {
     @get:InputDirectory

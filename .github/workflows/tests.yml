@@ -54,6 +54,11 @@ jobs:
         with:
           cache-read-only: ${{ github.event.repository.default_branch != github.ref_name }}
 
+      - name: Verify GeoX cache recovery without network
+        run: |
+          javac -d "$RUNNER_TEMP" buildSrc/src/main/java/GeoxAssets.java tools/GeoxAssetsTest.java
+          java -cp "$RUNNER_TEMP" GeoxAssetsTest
+
       - name: Unit tests and mobile instrumentation compilation
         run: |
           bash tools/gradle-ci.sh \
