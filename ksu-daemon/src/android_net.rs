@@ -2361,7 +2361,7 @@ pub fn mark_tproxy_owned(data_dir: &Path, cfg: &DaemonConfig, ipv6: bool) -> io:
             "pending network cleanup",
         ));
     }
-    check_tproxy_namespace(None, true)?;
+    check_tproxy_namespace(None)?;
     state.tproxy = Some(OwnedRuleSpec {
         ipv6,
         owner_pid: Some(std::process::id()),
@@ -2375,7 +2375,7 @@ pub fn mark_tproxy_owned(data_dir: &Path, cfg: &DaemonConfig, ipv6: bool) -> io:
 pub fn clear_tproxy_owned(data_dir: &Path) -> io::Result<()> {
     let path = owned_state_path(data_dir);
     let mut state = load_owned_state(&path)?;
-    check_tproxy_namespace(None, true)?;
+    check_tproxy_namespace(None)?;
     state.tproxy = None;
     save_owned_state(&path, &state)
 }
@@ -2810,7 +2810,7 @@ fn run_cmd_android_fallback(cmd: &str, args: &[&str]) -> io::Result<()> {
 // The upstream crash sweeper can remove stale names from other instances
 // and does not report all backend errors. Refuse foreign resources before
 // calling it and verify that no owned entries remain afterwards.
-fn check_tproxy_namespace(owner: Option<u32>, require_empty: bool) -> io::Result<()> {
+fn check_tproxy_namespace(owner: Option<u32>) -> io::Result<()> {
     let mut checked = false;
     for (cmd, args) in [
         ("iptables", &["-t", "mangle", "-S"][..]),
@@ -2822,18 +2822,25 @@ fn check_tproxy_namespace(owner: Option<u32>, require_empty: bool) -> io::Result
             other => other?,
         };
         checked = true;
-        for word in listing.split_whitespace() {
-            if let Some(pid) = managed_tproxy_pid(word) {
-                if require_empty || owner.is_some_and(|expected| expected != pid) {
-                    return Err(io::Error::other(format!(
-                        "TPROXY resource still present: {word}"
-                    )));
-                }
-            }
-        }
+        check_tproxy_listing(&listing, owner)?;
     }
     if !checked {
         return Err(io::Error::other("Cannot inspect TPROXY firewall"));
+    }
+    Ok(())
+}
+
+fn check_tproxy_listing(listing: &str, owner: Option<u32>) -> io::Result<()> {
+    for word in listing.split_whitespace() {
+        if let Some(pid) = managed_tproxy_pid(word) {
+            // A legacy record lacks a PID. It cannot authorize sweeping an
+            // arbitrary installation's stale chains or probe tables.
+            if owner != Some(pid) {
+                return Err(io::Error::other(format!(
+                    "TPROXY resource still present: {word}"
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -2846,6 +2853,8 @@ fn managed_tproxy_pid(name: &str) -> Option<u32> {
         "MZ_TPD_",
         "MZ_TPL_",
         "MZ_TPE_",
+        "meowz_tproxy4_probe_",
+        "meowz_tproxy6_probe_",
         "meowz_tproxy4_",
         "meowz_tproxy6_",
     ]
@@ -2892,7 +2901,7 @@ pub fn cleanup_owned_network_state_with_backend(
     }
     let mut failures = Vec::new();
     if let Some(spec) = state.tproxy.as_ref() {
-        match check_tproxy_namespace(spec.owner_pid, false)
+        match check_tproxy_namespace(spec.owner_pid)
             .and_then(|_| {
                 TproxyFirewall::cleanup_stale(
                     spec.route_table,
@@ -2900,7 +2909,7 @@ pub fn cleanup_owned_network_state_with_backend(
                     (spec.intercept_mark, spec.intercept_mark),
                 )
             })
-            .and_then(|_| check_tproxy_namespace(spec.owner_pid, true))
+            .and_then(|_| check_tproxy_namespace(None))
         {
             Ok(()) => {
                 state.tproxy = None;
@@ -3314,6 +3323,21 @@ mod tests {
             self.values.lock().remove(key);
             Ok(())
         }
+    }
+
+    #[test]
+    fn tproxy_sweep_only_accepts_the_recorded_owner() {
+        for listing in [
+            "-N MZ_TPO_123_4",
+            "-A OUTPUT -j MZ_TPE_123_0",
+            "table ip meowz_tproxy4_123_2",
+            "table ip6 meowz_tproxy6_probe_123_1",
+        ] {
+            assert!(check_tproxy_listing(listing, Some(123)).is_ok());
+            assert!(check_tproxy_listing(listing, None).is_err());
+            assert!(check_tproxy_listing(listing, Some(456)).is_err());
+        }
+        assert!(check_tproxy_listing("-N OTHER", None).is_ok());
     }
 
     #[test]
