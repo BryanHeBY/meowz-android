@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
-private data class MoonEdit(
+internal data class MoonEdit(
     val token: String,
     val id: String,
     val seed: String?,
@@ -37,6 +37,17 @@ private data class MoonEdit(
     }
 }
 
+/** Keep an edit visible until its own token and a matching list have both arrived. */
+internal fun MoonEdit.readbackFailure(results: JSONObject, present: Boolean, prior: String?): String? = when {
+    !results.has(token) -> prior
+    !results.isNull(token) -> results.optionalString(token) ?: "unavailable"
+    present == remove -> "unconfirmed"
+    else -> null
+}
+
+internal fun MoonEdit.confirmed(results: JSONObject, present: Boolean): Boolean =
+    results.has(token) && results.isNull(token) && present != remove
+
 class LocalMoonStore(
     context: Context,
     private val onRefreshPeers: () -> Boolean,
@@ -57,7 +68,7 @@ class LocalMoonStore(
         val endpoint = value.optionalString("endpoint") ?: return@mapNotNull null
         world to MoonEndpointRow(root, endpoint)
     }.toMap()
-    private var failures = emptyMap<String, String>()
+    private var failures = edits.associate { it.token to "unconfirmed" }
     private val state = MutableStateFlow(entries())
     val view: StateFlow<List<MoonEntry>> = state.asStateFlow()
     private val probeState = MutableStateFlow<Map<String, MoonProbeState>>(emptyMap())
@@ -172,7 +183,7 @@ class LocalMoonStore(
         edits = edits.filterNot { it.id == id } + edit
         persist()
         state.value = entries()
-        onAddMoon(pendingJson(), id, seed, importedName, definition)
+        onAddMoon(JSONArray().put(edit.json()).toString(), id, seed, importedName, definition)
     }
 
     fun remove(id: String) {
@@ -181,7 +192,17 @@ class LocalMoonStore(
         edits = edits.filterNot { it.id == id } + edit
         persist()
         state.value = entries()
-        onRemoveMoon(pendingJson(), id)
+        onRemoveMoon(JSONArray().put(edit.json()).toString(), id)
+    }
+
+    fun retry(id: String) {
+        val edit = edits.singleOrNull { it.id == id && it.token in failures } ?: return
+        if (edit.remove) remove(id) else add(id, edit.seed, edit.name.orEmpty(), edit.definition)
+    }
+
+    fun retireCommands() {
+        clearProbes()
+        failEdits(edits.map { it.token }.filterNot(failures::containsKey), "stale_owner")
     }
 
     fun prefer(id: String, endpoint: MoonEndpointRow?) {
@@ -207,11 +228,17 @@ class LocalMoonStore(
 
     fun pendingJson(): String = JSONArray(edits.map(MoonEdit::json)).toString()
 
-    fun receive(encoded: String): Boolean {
+    fun receive(encoded: String, completeRefresh: Boolean = false): Boolean {
         val snapshot = JSONObject(encoded)
         val results = snapshot.getJSONObject("results")
-        val nextApplied = snapshot.getJSONArray("entries").objects().mapNotNull(MoonEntry::parse)
-        val nextEdits = edits.filter { !results.has(it.token) || !results.isNull(it.token) }
+        val source = snapshot.getJSONArray("entries")
+        // A malformed row must not be interpreted as confirmation of a removal.
+        val nextApplied = List(source.length()) { index ->
+            requireNotNull(MoonEntry.parse(source.getJSONObject(index)))
+        }
+        val ids = nextApplied.mapTo(hashSetOf(), MoonEntry::id)
+        require(ids.size == nextApplied.size)
+        val nextEdits = edits.filterNot { it.confirmed(results, it.id in ids) }
         val updated = edits != nextEdits
         val changed = applied != nextApplied || updated
         val previous = applied.associateBy(MoonEntry::id)
@@ -221,10 +248,12 @@ class LocalMoonStore(
         }
         applied = nextApplied
         edits = nextEdits
-        failures = edits.mapNotNull { edit -> results.optionalString(edit.token)?.let { edit.token to it } }.toMap()
+        failures = edits.mapNotNull { edit ->
+            edit.readbackFailure(results, edit.id in current, failures[edit.token])?.let { edit.token to it }
+        }.toMap()
         if (changed) persist()
         state.value = entries()
-        if (refreshPending.value) {
+        if (completeRefresh && refreshPending.value) {
             state.value.filter { moon ->
                 !moon.waiting && moon.revision != null && moon.roots.any { it.endpoints.isNotEmpty() }
             }.mapTo(queuedProbes) { ProbeRequest(it.id) }
@@ -249,10 +278,6 @@ class LocalMoonStore(
         val rows = applied.associateByTo(linkedMapOf(), MoonEntry::id)
         for (edit in edits) {
             val failure = failures[edit.token]
-            if (edit.remove && failure == null) {
-                rows.remove(edit.id)
-                continue
-            }
             val entry = rows[edit.id] ?: MoonEntry(edit.id, edit.seed, edit.name.orEmpty())
             rows[edit.id] = entry.copy(queued = true, error = failure)
         }

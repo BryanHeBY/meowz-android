@@ -17,11 +17,14 @@ internal object RustTierTrialUiCommandWire {
         "unsupported", "busy", "timeout", "backend_error",
     )
 
-    fun encode(operation: HostedUiOperation, args: JsonElement): String? =
-        buildJsonObject {
+    fun encode(operation: HostedUiOperation, args: JsonElement, installation: Long?): String? {
+        if (installation == null || installation <= 0L) return null
+        return buildJsonObject {
+            put("ownerInstallationSequence", installation)
             put("op", operation.name.replaceFirstChar { it.lowercaseChar() })
             put("args", args)
         }.toString().takeIf { it.length <= maxText }
+    }
 
     fun decode(raw: String?): RustTierTrialCommandResult {
         if (raw == null) return RustTierTrialCommandResult.Failure("missing_owner")

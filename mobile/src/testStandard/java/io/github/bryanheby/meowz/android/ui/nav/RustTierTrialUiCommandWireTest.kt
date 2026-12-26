@@ -12,11 +12,13 @@ class RustTierTrialUiCommandWireTest {
         val args = Json.parseToJsonElement("""{"peer":"0011223344","network":"0011223344556677"}""")
         assertEquals(
             Json.parseToJsonElement(
-                """{"op":"viewMoons","args":{"peer":"0011223344","network":"0011223344556677"}}""",
+                """{"ownerInstallationSequence":8,"op":"viewMoons","args":{"peer":"0011223344","network":"0011223344556677"}}""",
             ),
-            Json.parseToJsonElement(checkNotNull(RustTierTrialUiCommandWire.encode(HostedUiOperation.ViewMoons, args))),
+            Json.parseToJsonElement(checkNotNull(RustTierTrialUiCommandWire.encode(HostedUiOperation.ViewMoons, args, 8))),
         )
-        assertNull(RustTierTrialUiCommandWire.encode(HostedUiOperation.UpdateMoons, JsonPrimitive("1".repeat(262_145))))
+        assertNull(RustTierTrialUiCommandWire.encode(HostedUiOperation.UpdateMoons, JsonPrimitive("1".repeat(262_145)), 8))
+        assertNull(RustTierTrialUiCommandWire.encode(HostedUiOperation.UpdateMoons, args, null))
+        assertNull(RustTierTrialUiCommandWire.encode(HostedUiOperation.RefreshPeers, args, 0))
     }
 
     @Test fun onlyTypedExplicitAckIsSuccess() {

@@ -1,0 +1,5 @@
+<resources>
+    <string name="rt_peers_refresh_failed">Could not refresh peers. Try again.</string>
+    <string name="rt_moons_refresh_failed">Peers refreshed. Could not read the Moon list.</string>
+    <string name="rt_moon_unavailable">Cannot start this Moon test. Check the connection and selected endpoint, then try again.</string>
+</resources>

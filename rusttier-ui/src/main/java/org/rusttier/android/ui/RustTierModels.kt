@@ -68,34 +68,75 @@ internal fun prefixedPreferencesName(prefix: String, baseName: String): String {
 }
 
 /** Local SharedPreferences-backed profile store matching the standalone app storage keys. */
-class LocalProfileStore(context: Context, preferencesPrefix: String = "") {
-    private val preferences = (context.applicationContext ?: context)
-        .getSharedPreferences(prefixedPreferencesName(preferencesPrefix, "networks"), Context.MODE_PRIVATE)
+class LocalProfileStore internal constructor(
+    private val readProfiles: () -> String?,
+    private val writeProfiles: (String) -> Unit,
+) {
+    constructor(context: Context, preferencesPrefix: String = "") : this(
+        (context.applicationContext ?: context)
+            .getSharedPreferences(prefixedPreferencesName(preferencesPrefix, "networks"), Context.MODE_PRIVATE),
+    )
+
+    private constructor(preferences: android.content.SharedPreferences) : this(
+        readProfiles = { preferences.getString("profiles", "[]") },
+        writeProfiles = { encoded -> preferences.edit().putString("profiles", encoded).apply() },
+    )
+
     private val saved = MutableStateFlow(load())
     val entries: StateFlow<List<Profile>> = saved.asStateFlow()
+    private class Removal(var replaced: Boolean = false)
+    private val removing = mutableMapOf<String, Removal>()
 
     fun find(id: String): Profile? = saved.value.firstOrNull { it.id == id }
 
+    @Synchronized
     fun reload() {
-        saved.value = load()
+        // Retain untouched instances so reloading another network cannot invalidate its neighbour.
+        saved.value = load().map { profile -> find(profile.id)?.takeIf { it == profile } ?: profile }
     }
 
+    @Synchronized
     fun save(profile: Profile) {
         require(Profile.validId(profile.id))
-        val updated = saved.value.map { if (it.id == profile.id) profile else it }
-        saveAll(if (updated.any { it.id == profile.id }) updated else updated + profile)
+        // A caller can re-add the very same object after a delete. Give each stored entry its own identity.
+        val next = profile.copy()
+        val updated = saved.value.map { if (it.id == next.id) next else it }
+        removing[next.id]?.replaced = true
+        saveAll(if (updated.any { it.id == next.id }) updated else updated + next)
     }
 
-    fun remove(id: String) = saveAll(saved.value.filterNot { it.id == id })
+    @Synchronized
+    fun remove(id: String) {
+        removing[id]?.replaced = true
+        saveAll(saved.value.filterNot { it.id == id })
+    }
+
+    /** Bind the request to the actual entry opened by the UI. Never hold this lock across Binder. */
+    suspend fun removeIfCurrent(expected: Profile, forget: suspend () -> Boolean): Boolean {
+        val id = expected.id
+        val request = synchronized(this) {
+            if (find(id) !== expected || id in removing) return false
+            Removal().also { removing[id] = it }
+        }
+        try {
+            if (!forget()) return false
+            return synchronized(this) {
+                if (request.replaced || find(id) !== expected) return false
+                saveAll(saved.value.filterNot { it.id == id })
+                true
+            }
+        } finally {
+            synchronized(this) { removing.remove(id) }
+        }
+    }
 
     private fun saveAll(profiles: List<Profile>) {
-        val encoded = JSONArray(profiles.map { it.json() }).toString()
-        preferences.edit().putString("profiles", encoded).apply()
+        writeProfiles(JSONArray(profiles.map { it.json() }).toString())
         saved.value = profiles
     }
 
     private fun load(): List<Profile> = runCatching {
-        val array = JSONArray(preferences.getString("profiles", "[]"))
+        val array = JSONArray(readProfiles() ?: "[]")
         (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let(Profile::fromJson) }
             .distinctBy { it.id }
     }.getOrDefault(emptyList())
@@ -119,7 +160,14 @@ data class ConnectionState(
     val selectedProfiles: Set<String> = emptySet(),
     val profiles: Map<String, ConnectionState> = emptyMap(),
     val managedRoutes: List<String> = emptyList(),
+    val hostedPeerState: String? = null,
 )
+
+internal fun ConnectionState.emptyPeerMessage(): Int = when {
+    hostedPeerState == "loading" -> R.string.rusttier_peer_loading
+    peersObserved && (hostedPeerState == "empty" || hostedPeerState == null) -> R.string.rusttier_no_peers
+    else -> R.string.rusttier_peer_unavailable
+}
 
 // Native readiness and root connectivity arrive independently. Retain the first
 // usable state only while the profile stays selected in this VPN session.

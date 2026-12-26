@@ -1,0 +1,7 @@
+<resources>
+    <string name="rusttier_peer_loading">Loading peers…</string>
+    <string name="rusttier_peer_unavailable">The peer list is unavailable.</string>
+    <string name="rusttier_peer_speed_missing">Peer speed tests are unavailable in this app.</string>
+    <string name="rusttier_refresh_unavailable">Cannot refresh right now. Try again when connected.</string>
+    <string name="rusttier_retry_edit">Retry change</string>
+</resources>

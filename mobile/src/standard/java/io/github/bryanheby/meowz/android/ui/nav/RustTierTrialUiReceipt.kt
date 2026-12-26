@@ -147,6 +147,7 @@ internal class RustTierTrialUiReceipt private constructor(
     val events: List<RustTierTrialUiEvent>,
     val reviewNetwork: String?,
     val reviewRevision: ULong?,
+    val installationSequence: Long?,
 ) {
     companion object {
         // Matches HostedVpnOwner.PRODUCT_TREE / RUSTTIER_ARCHIVE in :core.
@@ -201,6 +202,7 @@ internal class RustTierTrialUiReceipt private constructor(
                 owner, expectedSdk, capabilities, moonProbeScope, diagnostics,
                 envelope.servicePorts(owner), connection, events,
                 envelope.text("reviewNetwork"), envelope.text("reviewRevision")?.toULongOrNull(),
+                envelope.number("ownerInstallationSequence")?.takeIf { it > 0L },
             )
         }
 

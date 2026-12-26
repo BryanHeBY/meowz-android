@@ -143,9 +143,8 @@ fun SpeedTestDialog(
         sequenceFile = sequenceFile,
         dismiss = dismiss,
     )
-    DisposableEffect(target) {
-        onDispose { onClearTest(target) }
-    }
+    // A dialog can leave composition during navigation or rotation. The request and
+    // export belong to the host until explicit cancellation, clearing or retirement.
 }
 
 @Composable

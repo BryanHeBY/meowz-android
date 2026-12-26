@@ -39,6 +39,9 @@ data class RustTierHostCapabilities(
     val requiresNotificationPermissionPrompt: Boolean = true,
     val captureSpeedSequence: Boolean = false,
     val copyStyle: RustTierCopyStyle = RustTierCopyStyle.Vpn,
+    val supportsMoonSpeedTest: Boolean = supportsPeerSpeedTest,
+    val supportsMoonFileImport: Boolean = true,
+    val supportsMoonEditRetry: Boolean = false,
 )
 
 interface RustTierPerAppHost {
@@ -91,13 +94,14 @@ interface RustTierHost {
     fun onForegroundChanged(visible: Boolean, observePeers: Boolean) {}
     fun configureNetworks(ids: Set<String>)
     fun saveProfile(profile: Profile, isActive: Boolean)
-    suspend fun removeProfile(id: String, isActive: Boolean): Boolean
+    suspend fun removeProfile(profile: Profile, isActive: Boolean): Boolean
 
     fun refreshPeers(): Boolean
     fun requestPeerIps(peer: String, network: String)
     fun savePeerName(peer: String?, name: String?)
 
     fun addMoon(id: String, seed: String?, name: String?, definitionHex: String?)
+    fun retryMoonEdit(id: String) = Unit
     fun removeMoon(id: String)
     fun preferMoonEndpoint(id: String, endpoint: MoonEndpointRow?)
     fun probeMoon(id: String, endpoint: MoonEndpointRow?): Boolean

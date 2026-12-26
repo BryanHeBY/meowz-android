@@ -253,11 +253,11 @@ fun RustTierAppScreen(
                         remove = {
                             scope.launch {
                                 removeFailedProfileId = null
-                                if (host.removeProfile(profile.id, profile.id in active)) {
-                                    selected = null
-                                } else {
-                                    removeFailedProfileId = profile.id
-                                }
+                                val removed = host.removeProfile(profile, profile.id in active)
+                                if (selected != profile.id) return@launch
+                                val current = host.profiles.value.firstOrNull { it.id == profile.id }
+                                if (removed && current == null) selected = null
+                                else if (!removed && current === profile) removeFailedProfileId = profile.id
                             }
                         },
                         openAuthUrl = { url -> host.openAuthUrl(context, url) },
@@ -513,7 +513,10 @@ private fun Peers(
 
     MoonPeerList(host, connection, modifier, moonNavigation, navigate) {
         if (connection.peers.isEmpty()) item {
-            Text(stringResource(R.string.rusttier_no_peers), Modifier.padding(vertical = 10.dp), color = colors.onSurfaceVariant)
+            Text(stringResource(connection.emptyPeerMessage()), Modifier.padding(vertical = 10.dp), color = colors.onSurfaceVariant)
+        } else if (!supportsSpeedTest) item {
+            Text(stringResource(R.string.rusttier_peer_speed_missing), style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant)
         }
         items(connection.peers, key = Peer::id) { peer ->
             val sharedNetworks = speedNetworks(peer, connection)

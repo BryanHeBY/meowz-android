@@ -78,6 +78,7 @@ internal fun MoonPeerList(
     val sessionActive = connection.selectedProfiles.isNotEmpty()
     val entries by host.moons.collectAsState()
     val probes by host.moonProbes.collectAsState()
+    val context = LocalContext.current
     val refreshing by host.moonsRefreshing.collectAsState()
     val speedSupport by host.speedSupport.collectAsState()
     val speedTestState by host.speedTestState.collectAsState()
@@ -104,8 +105,13 @@ internal fun MoonPeerList(
             busy = busy,
             modifier = modifier,
             openEndpoint = { navigate(MoonNavigation(viewedMoon.id, it.root, it.url)) },
-            test = { host.probeMoon(viewedMoon.id, endpoint) },
+            test = {
+                if (!host.probeMoon(viewedMoon.id, endpoint)) android.widget.Toast.makeText(
+                    context, R.string.rusttier_moon_probe_unavailable, android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            },
             remove = { removing = viewedMoon.id },
+            retryEdit = if (host.capabilities.supportsMoonEditRetry) ({ host.retryMoonEdit(viewedMoon.id) }) else null,
             prefer = { host.preferMoonEndpoint(viewedMoon.id, it) },
             speedSupport = speedSupport,
             onCheckSpeedSupport = host::checkPeerSpeedSupport,
@@ -114,7 +120,7 @@ internal fun MoonPeerList(
             onStartSpeedTest = host::startPeerSpeedTest,
             onCancelSpeedTest = host::cancelPeerSpeedTest,
             onClearSpeedTest = host::clearPeerSpeedTest,
-            supportsPeerSpeedTest = host.capabilities.supportsPeerSpeedTest,
+            supportsPeerSpeedTest = host.capabilities.supportsMoonSpeedTest,
             captureSpeedSequence = host.capabilities.captureSpeedSequence,
             sequenceFile = host::speedSequenceFile,
             copyStyle = copyStyle,
@@ -136,7 +142,11 @@ internal fun MoonPeerList(
                     val accent = RustTierTheme.colors.moonAccent
                     val refreshEnabled = sessionActive && !busy
                     OutlinedButton(
-                        onClick = { host.refreshPeers() },
+                        onClick = {
+                            if (!host.refreshPeers()) android.widget.Toast.makeText(
+                                context, R.string.rusttier_refresh_unavailable, android.widget.Toast.LENGTH_SHORT,
+                            ).show()
+                        },
                         enabled = refreshEnabled,
                         border = BorderStroke(1.dp, if (refreshEnabled) accent else scheme.outlineVariant),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = accent),
@@ -197,6 +207,7 @@ internal fun MoonPeerList(
         AddMoon(
             existing = entries.mapTo(HashSet(), MoonEntry::id),
             inspectMoon = host::inspectMoon,
+            allowFileImport = host.capabilities.supportsMoonFileImport,
             dismiss = { showAdd = false },
         ) { id, seed, name, file ->
             host.addMoon(id, seed, name, file)
@@ -279,6 +290,7 @@ fun MoonDetail(
     openEndpoint: (MoonEndpointRow) -> Unit,
     test: () -> Unit,
     remove: () -> Unit,
+    retryEdit: (() -> Unit)? = null,
     prefer: (MoonEndpointRow?) -> Unit,
     speedSupport: Map<SpeedSupportTarget, SpeedSupport> = emptyMap(),
     onCheckSpeedSupport: (SpeedSupportTarget, Boolean) -> Unit = { _, _ -> },
@@ -296,7 +308,7 @@ fun MoonDetail(
     val monospace = FontFamily.Monospace
     val sessionActive = connection.selectedProfiles.isNotEmpty()
     val hasEndpoints = moon.revision != null && moon.roots.any { it.endpoints.isNotEmpty() }
-    val canTest = sessionActive && !busy && hasEndpoints
+    val canTest = sessionActive && !busy && hasEndpoints && !moon.queued && speedTestState?.running != true
     var choosingSpeedEndpoint by rememberSaveable(moon.id) { mutableStateOf(false) }
     var speedEndpoint by rememberSaveable(moon.id) { mutableStateOf<String?>(null) }
     val endpoints = moon.endpoints()
@@ -381,7 +393,12 @@ fun MoonDetail(
                         )
                     }
                 }
-                moon.error?.let { Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall) }
+                moon.error?.let {
+                    Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall)
+                    if (retryEdit != null) TextButton(enabled = sessionActive, onClick = retryEdit) {
+                        Text(stringResource(R.string.rusttier_retry_edit))
+                    }
+                }
             }
         }
         item(key = "path-preference") {
@@ -420,7 +437,7 @@ fun MoonDetail(
                             Text(stringResource(R.string.rusttier_moon_probe_test))
                         }
                         if (supportsPeerSpeedTest) {
-                            MoonSpeedButton(onClick = { choosingSpeedEndpoint = true }, enabled = hasEndpoints)
+                            MoonSpeedButton(onClick = { choosingSpeedEndpoint = true }, enabled = canTest)
                         }
                     }
                 } else {
@@ -429,7 +446,7 @@ fun MoonDetail(
                             Text(stringResource(R.string.rusttier_moon_test_endpoint))
                         }
                         if (supportsPeerSpeedTest) {
-                            MoonSpeedButton(onClick = { speedEndpoint = endpoint.selectionKey }, enabled = sessionActive)
+                            MoonSpeedButton(onClick = { speedEndpoint = endpoint.selectionKey }, enabled = canTest)
                             if (verifiedRoot == null && rootTargets.isNotEmpty()) {
                                 OutlinedButton(onClick = { speedEndpoint = endpoint.selectionKey }) {
                                     Text(stringResource(R.string.rusttier_peer_speed_support_check))
@@ -477,7 +494,7 @@ fun MoonDetail(
                         results = probe.rowsFor(row),
                         probe = probe,
                         preferred = moon.preferred == row,
-                        speedEnabled = sessionActive && supportsPeerSpeedTest,
+                        speedEnabled = canTest && supportsPeerSpeedTest,
                         showSpeed = supportsPeerSpeedTest,
                         changePreference = { prefer(if (moon.preferred == row) null else row) },
                         openDetails = { openEndpoint(row) },
@@ -723,6 +740,7 @@ internal fun AddMoon(
     existing: Set<String>,
     inspectMoon: (ByteArray) -> String?,
     dismiss: () -> Unit,
+    allowFileImport: Boolean = true,
     save: (String, String?, String, String?) -> Unit,
 ) {
     val context = LocalContext.current
@@ -731,7 +749,8 @@ internal fun AddMoon(
     var seed by rememberSaveable { mutableStateOf("") }
     var world by rememberSaveable { mutableStateOf("") }
     var name by rememberSaveable { mutableStateOf("") }
-    var importing by rememberSaveable { mutableStateOf(false) }
+    var importSelected by rememberSaveable { mutableStateOf(false) }
+    val importing = allowFileImport && importSelected
     var fileId by remember { mutableStateOf<String?>(null) }
     var definition by remember { mutableStateOf<String?>(null) }
     var fileError by remember { mutableStateOf(false) }
@@ -773,15 +792,15 @@ internal fun AddMoon(
         title = { Text(stringResource(R.string.rusttier_moon_add)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (allowFileImport) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(
                         selected = !importing,
-                        onClick = { importing = false },
+                        onClick = { importSelected = false },
                         label = { Text(stringResource(R.string.rusttier_moon_enter_ids)) },
                     )
                     FilterChip(
                         selected = importing,
-                        onClick = { importing = true },
+                        onClick = { importSelected = true },
                         label = { Text(stringResource(R.string.rusttier_moon_import_file)) },
                     )
                 }
