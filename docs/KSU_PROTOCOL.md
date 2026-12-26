@@ -53,6 +53,37 @@ the `socketPath` locally.
 - Every mutation returns the **actual** readback state applied by the daemon
   (no optimistic client-side faking).
 
+## Network ownership and upgrades
+
+Stop the previous engine before upgrading and check that `pendingCleanup` is
+empty. A legacy TPROXY record only identifies a PID and selectors. It cannot
+prove that any individual resources were installed. Resolve such a record with
+the previous owner before migration. Never delete records to force startup.
+
+- The daemon holds its data-directory lease across startup, recovery and stop.
+  The core maintains `state/tproxy-<boot-id>.journal` under that directory.
+  Keep it private and exclude it from backups. Never move, edit or unlink
+  journals. A live lock, a different namespace, an incomplete record or a
+  missing creation acknowledgement prevents speculative deletion. Repeated
+  Stop retries the live guard. Offline cleanup uses the same core journal.
+- `state/owned_network.json` continues to track Android system proxy values
+  and per-family TUN receipts. The exclusive nonpersistent TUN fd owns the
+  device and its routes. Only confirmed policy rules and tagged OUTPUT entries
+  from the same boot and namespace may be removed. A changed or ambiguous
+  owner leaves cleanup pending.
+- The daemon preserves the low 20 netd mark bits. Routing table 250 and
+  priorities 9498 through 9500 are reserved for RT. The default KSU table
+  and priority are 251 and 9600.
+- For TUN and TPROXY the daemon rechecks interface and prefix exemptions
+  before publishing the running state and every two seconds while connected.
+  A failed sample retains the last confirmed plan and records a fault. A
+  confirmed change updates TPROXY in place or restarts the TUN with the
+  active profile. A TUN restart can interrupt existing connections.
+- A typed listener conflict returns HTTP 409 `port_in_use`, including a
+  candidate rejected during profile replacement. Check the current status
+  for `profile_restored` or `profile_restore_failed`. An already committed
+  settings patch reports runtime application errors through `applyError`.
+
 ## Error Envelope
 
 Non-2xx `/ksu/*` responses return JSON:

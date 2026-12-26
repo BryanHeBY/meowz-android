@@ -39,11 +39,11 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::android_net::{
-    backend_name, build_per_app_policy, build_tproxy_firewall_plan, clear_tproxy_owned,
-    clear_tun_owned, detect_active_network, detect_local_time_zone, firewall_pref_from_str,
-    mark_tproxy_owned, mark_tun_owned, mixed_bind_addr, preflight_check_ports, probe_capabilities,
-    ActiveNetworkKind, AndroidMarkProtector, AndroidOwnerLookup, KernelTunDevice, KernelTunGuard,
-    PackageUidCache, PortConflictError, SystemProxyGuard,
+    backend_name, build_per_app_policy, build_tproxy_firewall_plan, detect_active_network,
+    detect_local_time_zone, firewall_pref_from_str, mixed_bind_addr, preflight_check_ports,
+    probe_capabilities, ActiveNetworkKind, AndroidMarkProtector, AndroidOwnerLookup,
+    BypassSnapshot, KernelTunDevice, KernelTunGuard, PackageUidCache, PortConflictError,
+    SystemProxyGuard,
 };
 use crate::config_patch::{
     check_fallback_geoip, load_prepared_fallback_geoip, prepare_runtime_yaml, DnsIssue,
@@ -330,6 +330,16 @@ impl InstalledApps {
     }
 }
 
+fn selected_tun_plan(settings: &KsuSettingsDto) -> Result<TunAddressPlan> {
+    settings
+        .tun_address_plan
+        .as_ref()
+        .map(|p| TunAddressPlan::parse(&p.ipv4_subnet, &p.ipv6_subnet))
+        .transpose()
+        .context("Invalid stored TUN address plan")
+        .map(Option::unwrap_or_default)
+}
+
 struct RunningHandle {
     profile: KsuProfileDto,
     clash_router: axum::Router,
@@ -352,8 +362,11 @@ struct RunningHandle {
     dns_revision: Mutex<u64>,
     network_generation: u64,
     installed_apps: InstalledApps,
+    bypass: BypassSnapshot,
+    tproxy_port: u16,
     tproxy_firewall: Option<TproxyFirewall>,
     tun_guard: Option<KernelTunGuard>,
+    tun_addresses: Option<KsuTunAddressesDto>,
     system_proxy_guard: Option<SystemProxyGuard>,
     api_shutdown: CancellationToken,
     stop_token: CancellationToken,
@@ -368,6 +381,7 @@ pub struct EngineManager {
     pub packages: Arc<PackageUidCache>,
     pub active_clash_router: Arc<RwLock<Option<axum::Router>>>,
     lifecycle_lock: tokio::sync::Mutex<()>,
+    tproxy_lease: crate::tproxy_lease::TproxyLease,
     runtime_state: Arc<RwLock<RuntimeSnapshot>>,
     running: Arc<tokio::sync::Mutex<Option<RunningHandle>>>,
     capabilities: Arc<RwLock<KsuCapabilitiesDto>>,
@@ -394,6 +408,7 @@ impl EngineManager {
             packages,
             active_clash_router: Arc::new(RwLock::new(None)),
             lifecycle_lock: tokio::sync::Mutex::new(()),
+            tproxy_lease: Default::default(),
             runtime_state: Arc::new(RwLock::new(RuntimeSnapshot::from_settings(&settings))),
             running: Arc::new(tokio::sync::Mutex::new(None)),
             capabilities: Arc::new(RwLock::new(caps_dto)),
@@ -423,6 +438,10 @@ impl EngineManager {
             runtime.profile_id = None;
             runtime.profile_name.clear();
             runtime.pending_cleanup = crate::android_net::pending_cleanup(self.store.data_dir());
+            if self.tproxy_lease.pending() && !runtime.pending_cleanup.iter().any(|s| s == "tproxy")
+            {
+                runtime.pending_cleanup.push("tproxy".into());
+            }
             if !runtime.pending_cleanup.is_empty() {
                 let cause = runtime.last_error.unwrap_or_default();
                 runtime.last_error = Some(format!(
@@ -741,6 +760,7 @@ impl EngineManager {
                                         handle.use_v6,
                                         &handle.effective_flags,
                                         filter.clone(),
+                                        &handle.bypass,
                                     ))?;
                                 }
                                 Ok(())
@@ -761,6 +781,16 @@ impl EngineManager {
                         }
                     }
                 }
+            }
+        }
+        // The core may be shutting down after a partial dual-stack update.
+        // Do not advertise a still-running installation with unknown policy.
+        if let Some(message) = apply_error.as_ref() {
+            if self.running.lock().await.is_some() {
+                self.stop_locked().await;
+                let mut snap = self.runtime_state.write();
+                snap.last_error = Some(message.clone());
+                snap.last_error_code = Some("apply_failed".into());
             }
         }
         let mut status = self.status();
@@ -817,6 +847,7 @@ impl EngineManager {
         mut profile: KsuProfileDto,
         publish: Option<bool>,
     ) -> Result<KsuProfileDto> {
+        self.tproxy_lease.retry().context("Retry TPROXY teardown")?;
         crate::android_net::cleanup_owned_network_state(self.store.data_dir(), &self.daemon_cfg)
             .context("Cannot start with cleanup pending")?;
         let settings = self.store.load_settings()?.settings;
@@ -869,17 +900,7 @@ impl EngineManager {
                     .system_proxy_guard
                     .as_ref()
                     .is_some_and(SystemProxyGuard::is_active);
-                let tun_addresses = (actual_mode == KsuProxyMode::Tun).then(|| {
-                    let plan = settings
-                        .tun_address_plan
-                        .as_ref()
-                        .and_then(|p| TunAddressPlan::parse(&p.ipv4_subnet, &p.ipv6_subnet).ok())
-                        .unwrap_or_default();
-                    KsuTunAddressesDto {
-                        ipv4_cidr: plan.ipv4_cidr(),
-                        ipv6_cidr: handle.use_v6.then(|| plan.ipv6_cidr()),
-                    }
-                });
+                let tun_addresses = handle.tun_addresses.clone();
                 let started_at = now_millis();
                 *self.running.lock().await = Some(handle);
                 {
@@ -983,6 +1004,8 @@ impl EngineManager {
         // Fail fast on port conflicts before mutating globals, firewall rules,
         // routing tables, or Android system proxy settings.
         preflight_check_ports(settings, effective_flags.ipv6_enabled)?;
+        let bypass = BypassSnapshot::read(&self.daemon_cfg, settings.mode, &effective_flags)
+            .context("collect interface and route exemptions")?;
 
         meowz_common::set_home_dir(home.clone());
         let protector = AndroidMarkProtector {
@@ -1139,6 +1162,7 @@ impl EngineManager {
         let mut tasks = JoinSet::new();
         let mut tproxy_firewall = None;
         let mut tun_guard = None;
+        let mut tun_addresses = None;
         let mut system_proxy_guard = None;
         let mut use_v6 = effective_flags.ipv6_enabled;
 
@@ -1214,16 +1238,14 @@ impl EngineManager {
                         use_v6,
                         &effective_flags,
                         uid_filter,
+                        &bypass,
                     );
                     let pref = firewall_pref_from_str(&self.daemon_cfg.firewall_backend);
-                    mark_tproxy_owned(&data_dir, &self.daemon_cfg, use_v6)
-                        .context("record owned TPROXY state")?;
-                    match TproxyFirewall::apply(plan, pref) {
-                        Ok(fw) => tproxy_firewall = Some(fw),
-                        Err(err) => {
-                            return Err(err).context("apply dual-backend TPROXY firewall");
-                        }
-                    }
+                    tproxy_firewall = Some(
+                        self.tproxy_lease
+                            .apply(&data_dir, plan, pref)
+                            .context("apply journaled TPROXY firewall")?,
+                    );
 
                     spawn_scoped_tproxy(
                         &mut tasks,
@@ -1253,7 +1275,6 @@ impl EngineManager {
                             stop_token.clone(),
                         );
                     }
-                    Ok(())
                 }
                 KsuProxyMode::Tun => {
                     let mixed_tcp = if settings.mixed_port > 0 {
@@ -1261,21 +1282,17 @@ impl EngineManager {
                     } else {
                         None
                     };
-                    let tun_plan = settings
-                        .tun_address_plan
-                        .as_ref()
-                        .and_then(|p| TunAddressPlan::parse(&p.ipv4_subnet, &p.ipv6_subnet).ok())
-                        .unwrap_or_default();
+                    let tun_plan = selected_tun_plan(settings)?;
                     let device = KernelTunDevice::open().context("open /dev/tun")?;
-                    mark_tun_owned(&data_dir, &self.daemon_cfg, use_v6)
-                        .context("record owned TUN state")?;
                     let guard = match KernelTunGuard::setup(
+                        &data_dir,
                         device.name(),
                         &tun_plan,
                         use_v6,
                         &self.daemon_cfg,
                         &effective_flags,
                         &uid_filter,
+                        &bypass,
                     ) {
                         Ok(g) => g,
                         Err(err) => {
@@ -1283,6 +1300,10 @@ impl EngineManager {
                         }
                     };
                     tun_guard = Some(guard);
+                    tun_addresses = Some(KsuTunAddressesDto {
+                        ipv4_cidr: tun_plan.ipv4_cidr(),
+                        ipv6_cidr: use_v6.then(|| tun_plan.ipv6_cidr()),
+                    });
 
                     let tun_cfg = TunListenerConfig {
                         device: Some(device.name().to_owned()),
@@ -1343,7 +1364,6 @@ impl EngineManager {
                             stop_token.clone(),
                         );
                     }
-                    Ok(())
                 }
                 KsuProxyMode::SystemProxy => {
                     let mixed_tcp = bind_mixed_listener(settings).await?;
@@ -1361,34 +1381,26 @@ impl EngineManager {
                                 .context("enable Android global http_proxy")?,
                         );
                     }
-                    Ok(())
                 }
             }
+            // Refuse to publish the first snapshot if installation raced
+            // an interface or managed-prefix change.
+            if BypassSnapshot::read(&self.daemon_cfg, settings.mode, &effective_flags)? != bypass {
+                return Err(anyhow!("Route exemptions changed during startup"));
+            }
+            Ok(())
         }
         .await;
 
         if let Err(err) = setup_res {
             api_shutdown.cancel();
             stop_token.cancel();
-            if let Some(mut fw) = tproxy_firewall.take() {
-                match fw.teardown() {
-                    Ok(()) => {
-                        if let Err(err) = clear_tproxy_owned(&data_dir) {
-                            warn!("Failed clearing tproxy record: {err}");
-                        }
-                    }
-                    Err(teardown_err) => {
-                        warn!("TPROXY rollback teardown failed (retaining retry record): {teardown_err}");
-                    }
-                }
+            if let Some(fw) = tproxy_firewall.take() {
+                self.tproxy_lease.release(fw);
             }
             if let Some(mut tun) = tun_guard.take() {
                 match tun.teardown() {
-                    Ok(()) => {
-                        if let Err(err) = clear_tun_owned(&data_dir) {
-                            warn!("Failed clearing tun record: {err}");
-                        }
-                    }
+                    Ok(()) => {}
                     Err(teardown_err) => {
                         warn!(
                             "TUN rollback teardown failed (retaining retry record): {teardown_err}"
@@ -1415,6 +1427,15 @@ impl EngineManager {
 
         let traffic_accountant = Arc::new(Mutex::new(TrafficAccountant::default()));
         let session_meter = Arc::new(Mutex::new(SessionNetworkMeter::new(initial_net)));
+
+        if settings.mode != KsuProxyMode::SystemProxy {
+            self.watch_exemptions(
+                &mut tasks,
+                run_id.clone(),
+                settings.mode,
+                effective_flags.clone(),
+            );
+        }
 
         // Periodic traffic sampler updating runtime snapshot & daily totals.
         // Reads lock-free monotonic `Statistics::snapshot()` so totals stay
@@ -1535,8 +1556,11 @@ impl EngineManager {
             dns_revision: Mutex::new(1),
             network_generation: 1,
             installed_apps,
+            bypass,
+            tproxy_port: settings.tproxy_port,
             tproxy_firewall,
             tun_guard,
+            tun_addresses,
             system_proxy_guard,
             api_shutdown,
             stop_token,
@@ -1546,8 +1570,119 @@ impl EngineManager {
         })
     }
 
+    /// Collection runs outside the lifecycle lock. A slow sysfs or rtnetlink
+    /// read must not block Stop or the traffic sampler. Only the active run can
+    /// submit a changed snapshot, and only once under the lifecycle lock.
+    fn watch_exemptions(
+        self: &Arc<Self>,
+        tasks: &mut JoinSet<()>,
+        id: String,
+        mode: KsuProxyMode,
+        flags: crate::config_patch::EffectiveRuntimeFlags,
+    ) {
+        let mgr = self.clone();
+        tasks.spawn(async move {
+            let mut failed = false;
+            loop {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let sample = || {
+                    let cfg = mgr.daemon_cfg.clone();
+                    let flags = flags.clone();
+                    tokio::task::spawn_blocking(move || BypassSnapshot::read(&cfg, mode, &flags))
+                };
+                let snapshot = match sample().await {
+                    Ok(Ok(snapshot)) => {
+                        failed = false;
+                        snapshot
+                    }
+                    err => {
+                        if !failed {
+                            warn!("Cannot refresh bypass routes, keeping last confirmed plan: {err:?}");
+                            mgr.store.record_fault("BYPASS_DISCOVERY_FAILED", 1);
+                        }
+                        failed = true;
+                        continue;
+                    }
+                };
+                let changed = mgr.running.lock().await.as_ref().is_some_and(|h|
+                    h.run_id == id && h.bypass != snapshot);
+                // Recheck outside both locks. A single transient or partial
+                // observation cannot displace a known good installation.
+                if changed && matches!(sample().await, Ok(Ok(fresh)) if fresh == snapshot) {
+                    // The transition can shut down this very JoinSet. Detach
+                    // before starting it, but wait here to avoid backlogging.
+                    let owner = mgr.clone();
+                    let token = id.clone();
+                    if let Err(err) = tokio::spawn(async move {
+                        owner.refresh_exemptions(&token, snapshot).await;
+                    }).await {
+                        error!("bypass refresh task failed: {err}");
+                    }
+                }
+            }
+        });
+    }
+
+    async fn refresh_exemptions(self: &Arc<Self>, run_id: &str, candidate: BypassSnapshot) {
+        // Busy transitions invalidate this observation. Resample next tick
+        // rather than queueing stale routing work behind a user command.
+        let Ok(_lifecycle) = self.lifecycle_lock.try_lock() else {
+            return;
+        };
+        let Ok(mut running) = self.running.try_lock() else {
+            return;
+        };
+        let Some(h) = running.as_mut().filter(|h| h.run_id == run_id) else {
+            return;
+        };
+        if h.bypass == candidate || !h.installed_apps.is_current(&self.packages) {
+            return;
+        }
+        match h.actual_mode {
+            KsuProxyMode::SystemProxy => (),
+            KsuProxyMode::Tproxy => {
+                let result = h.bypass.apply(candidate, |next| {
+                    let fw = h
+                        .tproxy_firewall
+                        .as_mut()
+                        .ok_or_else(|| std::io::Error::other("TPROXY unavailable"))?;
+                    fw.update(build_tproxy_firewall_plan(
+                        &self.daemon_cfg,
+                        h.tproxy_port,
+                        h.use_v6,
+                        &h.effective_flags,
+                        h.installed_apps.filter.clone(),
+                        next,
+                    ))
+                });
+                if let Err(err) = result {
+                    drop(running);
+                    self.stop_locked().await;
+                    let mut snap = self.runtime_state.write();
+                    snap.last_error = Some(format!("Route exemption update failed: {err}"));
+                    snap.last_error_code = Some("apply_failed".into());
+                }
+            }
+            KsuProxyMode::Tun => {
+                // TUN has an exclusive fd and generation-specific chains, not
+                // a live update API. Retire those before reacquiring mz0. Use
+                // the installed profile without publishing a new selection.
+                let profile = h.profile.clone();
+                drop(running);
+                self.stop_locked().await;
+                if let Err(err) = self.start_candidate_locked(profile, None).await {
+                    warn!("Failed to reapply TUN route exemptions: {err}");
+                }
+            }
+        }
+    }
+
     async fn stop_locked(self: &Arc<Self>) -> KsuStatusResponse {
         let Some(mut handle) = self.running.lock().await.take() else {
+            if let Err(e) = self.tproxy_lease.retry() {
+                warn!("TPROXY cleanup pending: {e}");
+                return self.status();
+            }
             if let Err(e) = crate::android_net::cleanup_owned_network_state(
                 self.store.data_dir(),
                 &self.daemon_cfg,
@@ -1562,23 +1697,12 @@ impl EngineManager {
         handle.api_shutdown.cancel();
 
         // 2. Remove OS traffic-diversion guards first; retain retry state on teardown error.
-        if let Some(mut fw) = handle.tproxy_firewall.take() {
-            match fw.teardown() {
-                Ok(()) => {
-                    if let Err(err) = clear_tproxy_owned(self.store.data_dir()) {
-                        warn!("Failed clearing tproxy record: {err}");
-                    }
-                }
-                Err(err) => warn!("TPROXY teardown failed (retaining retry record): {err}"),
-            }
+        if let Some(fw) = handle.tproxy_firewall.take() {
+            self.tproxy_lease.release(fw);
         }
         if let Some(mut tun) = handle.tun_guard.take() {
             match tun.teardown() {
-                Ok(()) => {
-                    if let Err(err) = clear_tun_owned(self.store.data_dir()) {
-                        warn!("Failed clearing tun record: {err}");
-                    }
-                }
+                Ok(()) => {}
                 Err(err) => warn!("TUN teardown failed (retaining retry record): {err}"),
             }
         }
@@ -2357,6 +2481,33 @@ mod tests {
             assert!(!err.is::<PortConflictError>());
             assert!(!format!("{err:#}").contains("SECRET"));
         }
+    }
+
+    #[test]
+    fn only_an_absent_tun_plan_falls_back_to_default() {
+        let mut settings = KsuSettingsDto {
+            tun_address_plan: None,
+            ..Default::default()
+        };
+        assert_eq!(
+            selected_tun_plan(&settings).unwrap(),
+            TunAddressPlan::default()
+        );
+        settings.tun_address_plan = Some(crate::protocol::KsuTunPlanDto {
+            ipv4_subnet: "10.90.0.0/24".into(),
+            ipv6_subnet: "fd7b::/126".into(),
+        });
+        assert_eq!(
+            selected_tun_plan(&settings).unwrap().ipv4_cidr(),
+            "10.90.0.1/24"
+        );
+        settings
+            .tun_address_plan
+            .as_mut()
+            .unwrap()
+            .ipv6_subnet
+            .clear();
+        assert!(selected_tun_plan(&settings).is_err());
     }
 
     #[test]

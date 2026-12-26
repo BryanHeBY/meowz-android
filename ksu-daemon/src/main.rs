@@ -143,8 +143,19 @@ async fn run_serve(
         Ok(())
     };
     let updates = updater.await;
-    engine.stop().await;
-    let cleanup = cleanup_owned_network_state(&data_dir, &cfg);
+    let status = engine.stop().await;
+    // Retry through EngineManager so a retained live guard gets the first
+    // chance to finish instead of competing against its own journal lock.
+    let cleanup = if status.runtime.pending_cleanup.is_empty() {
+        Ok(())
+    } else {
+        let pending = engine.stop().await.runtime.pending_cleanup;
+        if pending.is_empty() {
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!("network cleanup pending: {pending:?}"))
+        }
+    };
     let unlink = std::fs::remove_file(&socket_path);
     cleanup?;
     startup?;
