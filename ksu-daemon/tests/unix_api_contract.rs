@@ -1258,7 +1258,7 @@ mod daemon_process {
     }
 
     #[test]
-    fn held_or_torn_journal_blocks_startup_before_bind_and_survives_cleanup() {
+    fn held_or_torn_journal_blocks_engine_but_keeps_control_and_survives_cleanup() {
         let f = Fixture::new();
         let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
         let journal = f
@@ -1274,10 +1274,19 @@ mod daemon_process {
         let original = identity(&journal);
         meowz_common::fs_util::try_lock_exclusive(&holder).unwrap();
         let check = |contents: &[u8]| {
-            let error = f.failed(&["serve"]);
+            let mut child = f.serve();
+            let status = f.status().unwrap();
+            assert_eq!(status["runtime"]["startupPhase"], "recovery_blocked");
+            assert_eq!(status["runtime"]["lastErrorCode"], "recovery_blocked");
+            assert!(f.socket.exists());
+            // SAFETY: this is the fixture's own unreaped child.
+            assert_eq!(
+                unsafe { libc::kill(child.0.id() as libc::pid_t, libc::SIGTERM) },
+                0
+            );
             assert!(
-                error.contains("recover owned network state") && error.contains("TPROXY"),
-                "{error}"
+                !child.wait().success(),
+                "cannot acknowledge unverified cleanup"
             );
             assert!(!f.socket.exists());
             let error = f.failed(&["cli", "cleanup"]);

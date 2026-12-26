@@ -122,6 +122,8 @@ pub struct KsuTunAddressesDto {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KsuRuntimeDto {
+    #[serde(default)]
+    pub lan_interfaces: Vec<LanStatus>,
     pub state: KsuServiceState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
@@ -145,6 +147,12 @@ pub struct KsuRuntimeDto {
     pub last_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error_code: Option<String>,
+    #[serde(default)]
+    pub startup_phase: String,
+    #[serde(default)]
+    pub retry_attempt: u32,
+    #[serde(default)]
+    pub retry_in_seconds: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -192,6 +200,29 @@ impl Default for KsuTunPlanDto {
     }
 }
 
+/// A selection survives disconnects. Addresses and indices come exclusively
+/// from kernel observations and cannot be provided by an RPC client.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LanSelection {
+    pub name: String,
+    #[serde(default)]
+    pub sources: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanStatus {
+    pub name: String,
+    pub kind: String,
+    pub index: u32,
+    pub addresses: Vec<String>,
+    pub listening: Vec<String>,
+    pub forwarding: bool,
+    pub explicit_error: String,
+    pub forward_error: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KsuSettingsDto {
@@ -205,6 +236,12 @@ pub struct KsuSettingsDto {
     pub tproxy_port: u16,
     #[serde(default)]
     pub allow_lan: bool,
+    #[serde(default)]
+    pub forward_interfaces: Vec<LanSelection>,
+    #[serde(default)]
+    pub forward_enabled: bool,
+    #[serde(default)]
+    pub lan_interfaces: Vec<LanSelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route_mode: Option<String>,
     #[serde(default)]
@@ -231,6 +268,9 @@ impl Default for KsuSettingsDto {
             mixed_port: default_mixed_port(),
             tproxy_port: default_tproxy_port(),
             allow_lan: false,
+            forward_interfaces: Default::default(),
+            forward_enabled: Default::default(),
+            lan_interfaces: Default::default(),
             route_mode: None,
             per_app: KsuPerAppDto::default(),
             tun_address_plan: Some(KsuTunPlanDto::default()),
@@ -248,6 +288,10 @@ pub struct KsuSettingsPatch {
     pub mixed_port: Option<i32>,
     pub tproxy_port: Option<i32>,
     pub allow_lan: Option<bool>,
+    pub explicit_enabled: Option<bool>,
+    pub forward_interfaces: Option<Vec<LanSelection>>,
+    pub forward_enabled: Option<bool>,
+    pub lan_interfaces: Option<Vec<LanSelection>>,
     pub route_mode: Option<String>,
     pub clear_route_mode: Option<bool>,
     pub per_app: Option<KsuPerAppDto>,

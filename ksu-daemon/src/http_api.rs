@@ -185,10 +185,21 @@ fn runtime_error_response(fallback_error: &str, err: anyhow::Error) -> Response 
         )
             .into_response();
     }
+    if let Some(stage) = err.downcast_ref::<crate::runtime::StartIssue>() {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(KsuErrorBody::with_code(
+                fallback_error,
+                stage.to_string(),
+                stage.code(),
+            )),
+        )
+            .into_response();
+    }
     error_response(
         StatusCode::INTERNAL_SERVER_ERROR,
         fallback_error,
-        format!("{err:#}"),
+        "Daemon request failed".to_owned(),
     )
 }
 

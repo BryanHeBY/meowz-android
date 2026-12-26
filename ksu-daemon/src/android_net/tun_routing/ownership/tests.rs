@@ -19,6 +19,10 @@ struct Fake {
 }
 
 impl TunOps for Fake {
+    fn migration_scope() -> io::Result<TunScope> {
+        TunScope::current()
+    }
+
     fn dump(&mut self, msg: RouteNetlinkMessage) -> io::Result<Vec<RouteNetlinkMessage>> {
         match msg {
             RouteNetlinkMessage::GetRoute(_) => Ok(self
@@ -88,7 +92,7 @@ impl TunOps for Fake {
             return Err(io::Error::other("iptables read failed"));
         }
         let i = usize::from(v6);
-        let mut out = String::from("-P OUTPUT ACCEPT\n-N OTHER\n");
+        let mut out = String::from("-P OUTPUT ACCEPT\n-P PREROUTING ACCEPT\n-N OTHER\n");
         if let Some(name) = &self.chains[i] {
             out.push_str(&format!("-N {name}\n"));
             if self.hooks[i] {
@@ -348,7 +352,7 @@ fn output_chain_cleanup_requires_confirmed_absence() {
 }
 
 #[test]
-fn stale_namespace_never_touches_live_rules_and_reboot_retires_only_the_record() {
+fn stale_namespace_and_reboot_do_not_touch_coincident_resources() {
     let dir = tempfile::tempdir().unwrap();
     let mut guard = guard(dir.path(), false);
     let mut ops = Fake::default();
@@ -368,9 +372,15 @@ fn stale_namespace_never_touches_live_rules_and_reboot_retires_only_the_record()
     assert!(guard.path.exists());
     state.tun.as_mut().unwrap().scope.as_mut().unwrap().boot = uuid::Uuid::new_v4().to_string();
     save_owned_state(&guard.path, &state).unwrap();
-    recover(&guard, &mut ops).unwrap();
+    let original = std::fs::read(&guard.path).unwrap();
+    assert!(recover(&guard, &mut ops).is_err());
     assert_eq!(ops.writes, writes);
+    assert_eq!(std::fs::read(&guard.path).unwrap(), original);
+    let mut clean = Fake::default();
+    recover(&guard, &mut clean).unwrap();
+    assert_eq!(clean.writes, 0);
     assert!(!guard.path.exists());
+    assert_eq!(archived_bytes(&guard.path), [original]);
 }
 
 #[test]
@@ -381,4 +391,88 @@ fn generation_without_steps_never_decodes_as_a_clean_lease() {
     state["tun"].as_object_mut().unwrap().remove("steps");
     std::fs::write(&guard.path, state.to_string()).unwrap();
     assert!(load_owned_state(&guard.path).is_err());
+}
+
+fn archived_bytes(path: &Path) -> Vec<Vec<u8>> {
+    std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .filter_map(|entry| {
+            let file = entry.unwrap();
+            file.file_name()
+                .to_string_lossy()
+                .starts_with("owned_network.archived-")
+                .then(|| std::fs::read(file.path()).unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn legacy_tproxy_pid_never_authorizes_a_firewall_sweep() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = owned_state_path(dir.path());
+    // Actual pre-journal shape. This PID is intentionally live and ipv6 is
+    // disabled. Neither fact can replace both families' absence checks.
+    let raw = format!(
+        r#"{{"tproxy":{{"ownerPid":{},"routeTable":251,"routeRulePriority":9600,"interceptMark":2097152,"ipv6":false}}}}"#,
+        std::process::id()
+    );
+    write_text_atomic(&path, &raw).unwrap();
+    let state = load_owned_state(&path).unwrap();
+    let assert_blocked = |mut ops: Fake, nft| {
+        assert!(legacy::archive_tproxy_with(&path, &state, &mut ops, |_| nft).is_err());
+        assert_eq!(ops.writes, 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        assert_eq!(pending_cleanup(dir.path()), ["tproxy"]);
+        assert!(archived_bytes(&path).is_empty());
+    };
+    for v6 in [false, true] {
+        for rule in [
+            build_rule(v6, 9600, 0x400000, 252),
+            build_rule(v6, 11000, 0x200000, 252),
+            build_rule(v6, 11000, 0x400000, 251),
+        ] {
+            assert_blocked(
+                Fake {
+                    rules: vec![rule],
+                    ..Default::default()
+                },
+                Ok(()),
+            );
+        }
+        assert_blocked(
+            Fake {
+                routes: vec![build_default_route(v6, 251, 8)],
+                ..Default::default()
+            },
+            Ok(()),
+        );
+        for prefix in ["MZ_TPO", "MZ_TPP", "MZ_TPM", "MZ_TPD", "MZ_TPL", "MZ_TPE"] {
+            let mut ops = Fake::default();
+            ops.chains[usize::from(v6)] = Some(format!("{prefix}_42_1"));
+            assert_blocked(ops, Ok(()));
+        }
+    }
+    assert_blocked(
+        Fake {
+            fail_query: true,
+            ..Default::default()
+        },
+        Ok(()),
+    );
+    assert_blocked(Fake::default(), Err(io::ErrorKind::AlreadyExists.into()));
+    assert_blocked(Fake::default(), Err(io::ErrorKind::PermissionDenied.into()));
+    let mut ops = Fake::default();
+    ops.rules.push(build_rule(false, 9498, 0x400000, 250));
+    ops.routes.push(build_default_route(true, 250, 5));
+    legacy::archive_tproxy_with(&path, &state, &mut ops, |mark| {
+        assert_eq!(mark, 0x200000);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(ops.writes, 0);
+    assert!(!path.exists());
+    assert!(pending_cleanup(dir.path()).is_empty());
+    // Simulate an upgrade immediately followed by the next boot.
+    cleanup_owned_network_state(dir.path(), &DaemonConfig::default()).unwrap();
+    assert_eq!(archived_bytes(&path), [raw.into_bytes()]);
 }

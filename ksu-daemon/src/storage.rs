@@ -487,6 +487,28 @@ impl Store {
         Ok(stored)
     }
 
+    /// Restore a rejected transaction only if no newer writer has won.
+    /// Advance the revision even on rollback so stale screens must re-read.
+    pub(crate) fn revert_settings(
+        &self,
+        revision: u64,
+        previous: KsuSettingsDto,
+    ) -> Result<(), StoreError> {
+        let _guard = self.lock.lock();
+        let mut current = self.load_settings_unlocked()?;
+        if current.revision != revision {
+            return Err(StoreError::RevisionConflict {
+                expected: revision,
+                current: current.revision,
+                message: "Settings changed during rollback".into(),
+            });
+        }
+        current.revision += 1;
+        current.settings = previous;
+        write_json_atomic(&self.settings_path(), &current)?;
+        Ok(())
+    }
+
     pub fn patch_settings(
         &self,
         patch: KsuSettingsPatch,
@@ -537,8 +559,47 @@ impl Store {
                 "mixedPort and tproxyPort must be distinct".into(),
             ));
         }
-        if let Some(allow_lan) = patch.allow_lan {
-            next.allow_lan = allow_lan;
+        // Never interpret a bare legacy toggle as permission to expose all
+        // interfaces. The new wire key is ignored by an old daemon, so a
+        // concurrent downgrade cannot open a wildcard listener either.
+        let lan_patch = patch.explicit_enabled.is_some() || patch.lan_interfaces.is_some();
+        let forward_patch = patch.forward_enabled.is_some() || patch.forward_interfaces.is_some();
+        if (lan_patch || forward_patch) && patch.expected_revision.is_none() {
+            return Err(StoreError::InvalidInput(
+                "LAN changes require expectedRevision".into(),
+            ));
+        }
+        if patch.allow_lan == Some(true) || (patch.allow_lan.is_some() && lan_patch) {
+            return Err(StoreError::InvalidInput(
+                "Select explicit proxy interfaces".into(),
+            ));
+        }
+        if let Some(on) = patch.explicit_enabled.or(patch.allow_lan) {
+            next.allow_lan = on;
+        }
+        if let Some(on) = patch.forward_enabled {
+            next.forward_enabled = on;
+        }
+        if let Some(list) = patch.lan_interfaces {
+            next.lan_interfaces = list;
+        }
+        if let Some(list) = patch.forward_interfaces {
+            next.forward_interfaces = list;
+        }
+        for list in [&mut next.lan_interfaces, &mut next.forward_interfaces] {
+            crate::lan::validate(list).map_err(|e| StoreError::InvalidInput(e.into()))?;
+        }
+        if (lan_patch && next.allow_lan && next.lan_interfaces.is_empty())
+            || (forward_patch && next.forward_enabled && next.forward_interfaces.is_empty())
+        {
+            return Err(StoreError::InvalidInput(
+                "Select at least one interface".into(),
+            ));
+        }
+        if forward_patch && next.forward_enabled && next.mode != KsuProxyMode::Tproxy {
+            return Err(StoreError::InvalidInput(
+                "Forwarded traffic requires TPROXY".into(),
+            ));
         }
         if patch.clear_route_mode == Some(true) {
             next.route_mode = None;

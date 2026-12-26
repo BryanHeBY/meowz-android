@@ -8,16 +8,27 @@
 
 use super::*;
 
+mod legacy;
+pub(in crate::android_net) use legacy::archive_legacy_tproxy;
+
 const CREATE: u16 = NLM_F_CREATE | NLM_F_EXCL | NLM_F_ACK;
 
 trait TunOps {
+    fn migration_scope() -> io::Result<TunScope>;
     fn dump(&mut self, msg: RouteNetlinkMessage) -> io::Result<Vec<RouteNetlinkMessage>>;
     fn request(&mut self, msg: RouteNetlinkMessage, flags: u16) -> io::Result<()>;
     fn mangle(&mut self, v6: bool, args: &[&str]) -> io::Result<String>;
+    fn migration_mangle(&mut self, v6: bool) -> io::Result<String> {
+        self.mangle(v6, &["-t", "mangle", "-S"])
+    }
     fn restore(&mut self, v6: bool, script: &str) -> io::Result<()>;
 }
 
 impl TunOps for Netlink {
+    fn migration_scope() -> io::Result<TunScope> {
+        legacy::host_scope()
+    }
+
     fn dump(&mut self, msg: RouteNetlinkMessage) -> io::Result<Vec<RouteNetlinkMessage>> {
         self.dump(msg)
     }
@@ -28,6 +39,10 @@ impl TunOps for Netlink {
 
     fn mangle(&mut self, v6: bool, args: &[&str]) -> io::Result<String> {
         run_cmd_android_fallback_output(if v6 { "ip6tables" } else { "iptables" }, args)
+    }
+
+    fn migration_mangle(&mut self, v6: bool) -> io::Result<String> {
+        legacy::mangle_listing(v6)
     }
 
     fn restore(&mut self, v6: bool, script: &str) -> io::Result<()> {
@@ -345,15 +360,6 @@ impl OwnedTunSpec {
     fn retire_family(&mut self, path: &Path, ops: &mut impl TunOps, v6: bool) -> io::Result<()> {
         let i = usize::from(v6);
         let chain = self.chain(v6);
-        if self.generation.is_none() {
-            // Legacy records can be retired after a reboot when all old
-            // resources have vanished. Never sweep fixed names or rules.
-            let listing = ops.mangle(v6, &["-t", "mangle", "-S"])?;
-            if !owned_rules(&chain, &listing)?.is_empty() || !self.rules(ops, v6)?.is_empty() {
-                return Err(conflict("legacy ownership unconfirmed"));
-            }
-            return Ok(());
-        }
         match self.steps[i] {
             TunStep::RuleAndChain => {
                 remove_output_chain(ops, v6, &chain)?;
@@ -384,18 +390,17 @@ impl OwnedTunSpec {
     }
 
     fn retire(&mut self, path: &Path, ops: &mut impl TunOps) -> io::Result<()> {
-        let mut state = self.state(path)?;
-        if let Some(scope) = &self.scope {
-            let current = TunScope::current()?;
-            if current.boot != scope.boot {
-                // No kernel rules survive a reboot. Do not query or delete
-                // anything that may have occupied the same selectors since.
-                state.tun = None;
-                return save_owned_state(path, &state);
+        let state = self.state(path)?;
+        let current = TunScope::current()?;
+        match &self.scope {
+            Some(scope) if current.boot == scope.boot => {
+                if current.namespace != scope.namespace {
+                    return Err(conflict("different network namespace"));
+                }
             }
-            if current.namespace != scope.namespace {
-                return Err(conflict("different network namespace"));
-            }
+            // A missing generation or a receipt from another boot is
+            // never authority to delete an identically named resource.
+            _ => return legacy::archive_tun(path, &state, ops),
         }
         // Try the other family even when one family lost its cleanup ACK.
         let v4 = self.retire_family(path, ops, false);

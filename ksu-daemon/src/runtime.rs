@@ -58,10 +58,16 @@ use crate::protocol::{
 use crate::protocol::{KsuExpectedProfile, KsuProfileDto, KsuRefreshResponse};
 use crate::storage::{now_millis, DaemonConfig, Store, StoreError};
 
+mod networks;
+mod startup;
+use startup::public_start_error;
+pub(crate) use startup::StartIssue;
+
 const PROVIDER_STARTUP_WINDOW: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 struct RuntimeSnapshot {
+    startup: startup::Progress,
     state: KsuServiceState,
     run_id: Option<String>,
     profile_id: Option<i64>,
@@ -83,6 +89,7 @@ struct RuntimeSnapshot {
 impl RuntimeSnapshot {
     fn from_settings(settings: &KsuSettingsDto) -> Self {
         Self {
+            startup: Default::default(),
             state: KsuServiceState::Stopped,
             run_id: None,
             profile_id: None,
@@ -139,6 +146,10 @@ impl RuntimeSnapshot {
 
     fn to_dto(&self) -> KsuRuntimeDto {
         KsuRuntimeDto {
+            lan_interfaces: Vec::new(),
+            startup_phase: self.startup.phase.into(),
+            retry_attempt: self.startup.attempt,
+            retry_in_seconds: self.startup.delay,
             state: self.state,
             run_id: self.run_id.clone(),
             profile_id: self.profile_id,
@@ -341,6 +352,7 @@ fn selected_tun_plan(settings: &KsuSettingsDto) -> Result<TunAddressPlan> {
 }
 
 struct RunningHandle {
+    lan: crate::lan::Runtime,
     profile: KsuProfileDto,
     clash_router: axum::Router,
     run_id: String,
@@ -376,11 +388,14 @@ struct RunningHandle {
 }
 
 pub struct EngineManager {
+    inventory: RwLock<Vec<crate::lan::discovery::Interface>>,
+    lan_rows: RwLock<Vec<crate::protocol::LanStatus>>,
     pub store: Arc<Store>,
     pub daemon_cfg: Arc<DaemonConfig>,
     pub packages: Arc<PackageUidCache>,
     pub active_clash_router: Arc<RwLock<Option<axum::Router>>>,
     lifecycle_lock: tokio::sync::Mutex<()>,
+    resume: Mutex<Option<CancellationToken>>,
     tproxy_lease: crate::tproxy_lease::TproxyLease,
     runtime_state: Arc<RwLock<RuntimeSnapshot>>,
     running: Arc<tokio::sync::Mutex<Option<RunningHandle>>>,
@@ -408,6 +423,9 @@ impl EngineManager {
             packages,
             active_clash_router: Arc::new(RwLock::new(None)),
             lifecycle_lock: tokio::sync::Mutex::new(()),
+            inventory: Default::default(),
+            lan_rows: Default::default(),
+            resume: Mutex::new(None),
             tproxy_lease: Default::default(),
             runtime_state: Arc::new(RwLock::new(RuntimeSnapshot::from_settings(&settings))),
             running: Arc::new(tokio::sync::Mutex::new(None)),
@@ -433,6 +451,12 @@ impl EngineManager {
             .flatten()
             .map(|p| p.id);
         let mut runtime = snap.to_dto();
+        runtime.lan_interfaces =
+            if runtime.state == KsuServiceState::Connected && !self.lan_rows.read().is_empty() {
+                self.lan_rows.read().clone()
+            } else {
+                crate::lan::inactive(&self.inventory.read(), &stored.settings)
+            };
         if runtime.state == KsuServiceState::Stopped {
             runtime.run_id = None;
             runtime.profile_id = None;
@@ -448,7 +472,9 @@ impl EngineManager {
                     "Stopped with cleanup pending for {:?}. {cause}",
                     runtime.pending_cleanup
                 ));
-                runtime.last_error_code = Some("cleanup_pending".into());
+                if runtime.startup_phase != "recovery_blocked" {
+                    runtime.last_error_code = Some("cleanup_pending".into());
+                }
             }
         }
         KsuStatusResponse {
@@ -476,17 +502,24 @@ impl EngineManager {
     }
 
     pub async fn start(self: &Arc<Self>, profile_id: Option<i64>) -> Result<KsuStatusResponse> {
-        let _guard = self.lifecycle_lock.lock().await;
-        self.start_locked(profile_id).await
+        self.start_requested(profile_id).await
+    }
+
+    pub fn cancel_startup(&self) {
+        self.cancel_resume();
     }
 
     pub async fn stop(self: &Arc<Self>) -> KsuStatusResponse {
+        self.cancel_resume();
         let _guard = self.lifecycle_lock.lock().await;
+        self.cancel_resume();
         self.stop_locked().await
     }
 
     pub async fn restart(self: &Arc<Self>, profile_id: Option<i64>) -> Result<KsuStatusResponse> {
         let _guard = self.lifecycle_lock.lock().await;
+        self.cancel_resume();
+        self.clear_wait();
         let profile = self.resolve_profile(profile_id)?;
         self.replace_running_locked(profile, false).await?;
         Ok(self.status())
@@ -721,7 +754,6 @@ impl EngineManager {
             let restart_needed = prev.mode != next.mode
                 || prev.mixed_port != next.mixed_port
                 || prev.tproxy_port != next.tproxy_port
-                || prev.allow_lan != next.allow_lan
                 || prev.system_proxy_auto_set != next.system_proxy_auto_set
                 || prev.tun_address_plan != next.tun_address_plan
                 || (next.mode == KsuProxyMode::Tun
@@ -773,13 +805,41 @@ impl EngineManager {
                             snap.last_error_code = Some("apply_failed".into());
                             apply_error = Some(msg);
                         } else {
-                            handle.tunnel.set_direct_bypass_predicate(predicate);
+                            handle
+                                .tunnel
+                                .set_direct_bypass_predicate(handle.lan.origins.wrap(predicate));
                             if snap.last_error_code.as_deref() == Some("apply_failed") {
                                 snap.last_error = None;
                                 snap.last_error_code = None;
                             }
                         }
                     }
+                }
+            }
+        }
+        let lan_changed = prev.allow_lan != next.allow_lan
+            || prev.forward_enabled != next.forward_enabled
+            || prev.lan_interfaces != next.lan_interfaces
+            || prev.forward_interfaces != next.forward_interfaces;
+        if lan_changed && running_profile.is_some() && apply_error.is_none() {
+            let mut guard = self.running.lock().await;
+            if let Some(h) = guard.as_mut() {
+                h.lan.settings = next.clone();
+                let observed = Self::sample_interfaces().await;
+                if !self.refresh_lan(h, observed.clone()).await {
+                    // A failed live change restores the previous verified
+                    // selection, never a previous generation of kernel rules.
+                    self.store.revert_settings(updated.revision, prev.clone())?;
+                    h.lan.settings = prev.clone();
+                    let restored = self.refresh_lan(h, observed).await;
+                    drop(guard);
+                    if !restored && crate::lan::ingress::pending(self.store.data_dir()) {
+                        self.stop_locked().await;
+                    }
+                    let mut status = self.status();
+                    status.apply_error =
+                        Some("LAN update rejected; check interface and listener state".into());
+                    return Ok(status);
                 }
             }
         }
@@ -804,8 +864,22 @@ impl EngineManager {
                 return Ok(self.status());
             }
         }
-        self.replace_running_locked(self.resolve_profile(profile_id)?, false)
-            .await?;
+        if self.runtime_state.read().startup.phase == "recovery_blocked" {
+            self.tproxy_lease
+                .retry()
+                .map_err(|_| StartIssue::Recovery)?;
+            crate::android_net::cleanup_owned_network_state(
+                self.store.data_dir(),
+                &self.daemon_cfg,
+            )
+            .map_err(|_| StartIssue::Recovery)?;
+        }
+        self.replace_running_locked(
+            self.resolve_profile(profile_id)
+                .map_err(|_| StartIssue::Profile)?,
+            false,
+        )
+        .await?;
         Ok(self.status())
     }
 
@@ -847,13 +921,16 @@ impl EngineManager {
         mut profile: KsuProfileDto,
         publish: Option<bool>,
     ) -> Result<KsuProfileDto> {
-        self.tproxy_lease.retry().context("Retry TPROXY teardown")?;
+        self.tproxy_lease
+            .retry()
+            .map_err(|_| StartIssue::Recovery)?;
         crate::android_net::cleanup_owned_network_state(self.store.data_dir(), &self.daemon_cfg)
-            .context("Cannot start with cleanup pending")?;
+            .map_err(|_| StartIssue::Recovery)?;
         let settings = self.store.load_settings()?.settings;
         let run_id = Uuid::new_v4().to_string();
         {
             let mut snap = self.runtime_state.write();
+            snap.startup = Default::default();
             snap.state = KsuServiceState::Connecting;
             snap.run_id = Some(run_id.clone());
             snap.profile_id = Some(profile.id);
@@ -902,6 +979,10 @@ impl EngineManager {
                     .is_some_and(SystemProxyGuard::is_active);
                 let tun_addresses = handle.tun_addresses.clone();
                 let started_at = now_millis();
+                if settings.allow_lan || settings.forward_enabled {
+                    let links = Self::sample_interfaces().await;
+                    self.refresh_lan(&mut handle, links).await;
+                }
                 *self.running.lock().await = Some(handle);
                 {
                     let mut snap = self.runtime_state.write();
@@ -928,25 +1009,9 @@ impl EngineManager {
             }
             Err(err) => {
                 let err = public_start_error(err, !profile.url.trim().is_empty());
-                let message = format!("{err:#}");
-                let error_code = if err.is::<PortConflictError>() {
-                    "port_in_use"
-                } else {
-                    "start_failed"
-                };
-                error!("failed to start engine: {message}");
+                error!("Engine startup stage failed: {err}");
                 self.store.record_fault("TUN_TRANSITION_FAILED", 1);
-                {
-                    let mut snap = self.runtime_state.write();
-                    snap.state = KsuServiceState::Stopped;
-                    snap.actual_mode = None;
-                    snap.actual_firewall_v4 = None;
-                    snap.actual_firewall_v6 = None;
-                    snap.tun_addresses = None;
-                    snap.system_proxy_applied = false;
-                    snap.last_error = Some(message);
-                    snap.last_error_code = Some(error_code.into());
-                }
+                self.runtime_state.write().failure(&err);
                 Err(err)
             }
         }
@@ -958,7 +1023,8 @@ impl EngineManager {
         settings: &KsuSettingsDto,
         run_id: String,
     ) -> Result<RunningHandle> {
-        let (uid_filter, bypass_pred) = build_per_app_policy(&settings.per_app, &self.packages)?;
+        let (uid_filter, bypass_pred) = build_per_app_policy(&settings.per_app, &self.packages)
+            .context(StartIssue::PackagesUnavailable)?;
         let installed_apps = InstalledApps {
             policy: settings.per_app.clone(),
             filter: uid_filter.clone(),
@@ -989,23 +1055,26 @@ impl EngineManager {
             &effective_ov,
             &effective_dns_mode,
             settings,
-        )?;
-        let raw_cfg = meowz_config::parse_raw_yaml(&effective_yaml)
-            .context("parse effective runtime YAML")?;
+        )
+        .context(StartIssue::Profile)?;
+        let raw_cfg = meowz_config::parse_raw_yaml(&effective_yaml).context(StartIssue::Profile)?;
+        let keepalive =
+            meowz_config::resolve_outbound_tcp_keepalive(&raw_cfg).context(StartIssue::Profile)?;
 
         let home = self.store.home_dir().to_path_buf();
         let data_dir = self.store.data_dir().to_path_buf();
         let prepared_geoip = if effective_flags.require_geoip {
-            Some(load_prepared_fallback_geoip(&home).context("load required Country.mmdb")?)
+            Some(load_prepared_fallback_geoip(&home).context(StartIssue::GeoIp)?)
         } else {
             None
         };
 
         // Fail fast on port conflicts before mutating globals, firewall rules,
         // routing tables, or Android system proxy settings.
-        preflight_check_ports(settings, effective_flags.ipv6_enabled)?;
+        preflight_check_ports(settings, effective_flags.ipv6_enabled)
+            .context(StartIssue::Listener)?;
         let bypass = BypassSnapshot::read(&self.daemon_cfg, settings.mode, &effective_flags)
-            .context("collect interface and route exemptions")?;
+            .context(StartIssue::NetworkUnavailable)?;
 
         meowz_common::set_home_dir(home.clone());
         let protector = AndroidMarkProtector {
@@ -1037,7 +1106,6 @@ impl EngineManager {
             error!("{err}");
             self.store.record_fault("TRAFFIC_LEDGER_INIT_FAILED", 1);
         }
-        let keepalive = meowz_config::resolve_outbound_tcp_keepalive(&raw_cfg)?;
         meowz_common::dial::set_tcp_concurrent(meowz_config::effective_tcp_concurrent(
             raw_cfg.tcp_concurrent,
         ));
@@ -1058,7 +1126,7 @@ impl EngineManager {
             Ok(cfg) => cfg,
             Err(err) => {
                 cleanup_globals_after_failed_boot();
-                return Err(err).context("build engine configuration");
+                return Err(err).context(StartIssue::Engine);
             }
         };
 
@@ -1095,7 +1163,8 @@ impl EngineManager {
         tunnel.set_tcp_idle_timeout(config.general.tcp_idle_timeout);
         tunnel.set_process_lookup_mode(config.general.find_process_mode);
 
-        tunnel.set_direct_bypass_predicate(bypass_pred);
+        let origins = crate::lan::Origins::default();
+        tunnel.set_direct_bypass_predicate(origins.wrap(bypass_pred));
 
         tunnel.update_routing(
             config.proxies,
@@ -1170,7 +1239,7 @@ impl EngineManager {
         // centralized rollback block below instead of returning early.
         let setup_res: Result<()> = async {
             if !installed_apps.is_current(&self.packages) {
-                return Err(anyhow!("Package UID mapping changed during startup"));
+                return Err(StartIssue::PackagesChanged.into());
             }
             match settings.mode {
                 KsuProxyMode::Tproxy => {
@@ -1244,7 +1313,7 @@ impl EngineManager {
                     tproxy_firewall = Some(
                         self.tproxy_lease
                             .apply(&data_dir, plan, pref)
-                            .context("apply journaled TPROXY firewall")?,
+                            .context(StartIssue::Firewall)?,
                     );
 
                     spawn_scoped_tproxy(
@@ -1283,7 +1352,7 @@ impl EngineManager {
                         None
                     };
                     let tun_plan = selected_tun_plan(settings)?;
-                    let device = KernelTunDevice::open().context("open /dev/tun")?;
+                    let device = KernelTunDevice::open().context(StartIssue::Tun)?;
                     let guard = match KernelTunGuard::setup(
                         &data_dir,
                         device.name(),
@@ -1296,7 +1365,7 @@ impl EngineManager {
                     ) {
                         Ok(g) => g,
                         Err(err) => {
-                            return Err(err).context("configure Kernel TUN routing");
+                            return Err(err).context(StartIssue::Tun);
                         }
                     };
                     tun_guard = Some(guard);
@@ -1353,7 +1422,9 @@ impl EngineManager {
                             });
                         }
                     });
-                    wait_tun_ready(ready_rx, Duration::from_secs(5)).await?;
+                    wait_tun_ready(ready_rx, Duration::from_secs(5))
+                        .await
+                        .context(StartIssue::Tun)?;
                     if let Some(tcp) = mixed_tcp {
                         spawn_scoped_mixed_listener(
                             &mut tasks,
@@ -1378,15 +1449,21 @@ impl EngineManager {
                     if settings.system_proxy_auto_set {
                         system_proxy_guard = Some(
                             SystemProxyGuard::enable(&data_dir, settings.mixed_port)
-                                .context("enable Android global http_proxy")?,
+                                .context(StartIssue::SystemProxy)?,
                         );
                     }
                 }
             }
             // Refuse to publish the first snapshot if installation raced
             // an interface or managed-prefix change.
-            if BypassSnapshot::read(&self.daemon_cfg, settings.mode, &effective_flags)? != bypass {
-                return Err(anyhow!("Route exemptions changed during startup"));
+            if !installed_apps.is_current(&self.packages) {
+                return Err(StartIssue::PackagesChanged.into());
+            }
+            if BypassSnapshot::read(&self.daemon_cfg, settings.mode, &effective_flags)
+                .context(StartIssue::NetworkUnavailable)?
+                != bypass
+            {
+                return Err(StartIssue::NetworkChanged.into());
             }
             Ok(())
         }
@@ -1416,7 +1493,11 @@ impl EngineManager {
             tunnel.close_all_udp_sessions();
             drop(resolver_lease);
             cleanup_globals_after_failed_boot();
-            return Err(err);
+            return Err(if err.is::<StartIssue>() || err.is::<PortConflictError>() {
+                err
+            } else {
+                err.context(StartIssue::Listener)
+            });
         }
 
         // The router is published after the durable profile selection commits.
@@ -1535,6 +1616,13 @@ impl EngineManager {
         let require_geoip = effective_flags.require_geoip;
         let dns_proxy_checks = effective_flags.dns_proxy_checks;
         Ok(RunningHandle {
+            lan: crate::lan::Runtime::new(
+                settings,
+                origins,
+                tunnel.clone(),
+                config.auth.clone(),
+                config.listeners.lan_acl.clone(),
+            ),
             profile: installed,
             clash_router: api_server.trusted_local_router(),
             run_id,
@@ -1680,14 +1768,22 @@ impl EngineManager {
     async fn stop_locked(self: &Arc<Self>) -> KsuStatusResponse {
         let Some(mut handle) = self.running.lock().await.take() else {
             if let Err(e) = self.tproxy_lease.retry() {
-                warn!("TPROXY cleanup pending: {e}");
+                warn!(kind = ?e.kind(), "TPROXY cleanup pending");
+                self.runtime_state
+                    .write()
+                    .failure(&StartIssue::Recovery.into());
                 return self.status();
             }
             if let Err(e) = crate::android_net::cleanup_owned_network_state(
                 self.store.data_dir(),
                 &self.daemon_cfg,
             ) {
-                warn!("Network cleanup pending: {e}");
+                warn!(kind = ?e.kind(), "Network cleanup pending");
+                self.runtime_state
+                    .write()
+                    .failure(&StartIssue::Recovery.into());
+            } else {
+                self.clear_wait();
             }
             return self.status();
         };
@@ -1697,6 +1793,10 @@ impl EngineManager {
         handle.api_shutdown.cancel();
 
         // 2. Remove OS traffic-diversion guards first; retain retry state on teardown error.
+        self.lan_rows.write().clear();
+        if let Err(e) = handle.lan.stop(self.store.data_dir()).await {
+            warn!(stage="lan_retire",kind=?e.kind(),"Forwarding withdrawal pending");
+        }
         if let Some(fw) = handle.tproxy_firewall.take() {
             self.tproxy_lease.release(fw);
         }
@@ -2298,16 +2398,6 @@ fn spawn_scoped_tproxy(
             }
         }
     });
-}
-
-fn public_start_error(err: anyhow::Error, subscription: bool) -> anyhow::Error {
-    // The caller, settings.applyError and logs must not expose subscription
-    // content through context attached to an otherwise safe bind failure.
-    match err.downcast::<PortConflictError>() {
-        Ok(conflict) => conflict.into(),
-        Err(_) if subscription => anyhow!("Subscription profile failed during startup"),
-        Err(err) => err,
-    }
 }
 
 fn optional_v6_tcp<T>(bind: std::io::Result<T>, addr: SocketAddr) -> Result<Option<T>> {

@@ -5,10 +5,10 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use tokio_util::sync::CancellationToken;
-use tracing::{info, warn};
+use tracing::info;
 use tracing_subscriber::EnvFilter;
 
-use ksu_daemon::android_net::{cleanup_owned_network_state, PackageUidCache};
+use ksu_daemon::android_net::PackageUidCache;
 use ksu_daemon::cli::{run_cli, CliArgs};
 use ksu_daemon::http_api::build_router;
 use ksu_daemon::peer_auth::{PeerAuthConfig, PeerAuthUnixListener, PeerIdentity};
@@ -80,9 +80,6 @@ async fn run_serve(
     cfg.validate().context("validate daemon overrides")?;
     let cfg = Arc::new(cfg);
 
-    // Recover only resources explicitly recorded as owned by a prior run.
-    cleanup_owned_network_state(&data_dir, &cfg).context("recover owned network state")?;
-
     let packages = Arc::new(PackageUidCache::android_default());
     let engine = EngineManager::new(Arc::clone(&store), Arc::clone(&cfg), Arc::clone(&packages));
 
@@ -105,23 +102,8 @@ async fn run_serve(
     let shutdown = CancellationToken::new();
     let updater = engine.spawn_auto_updater(shutdown.clone());
 
-    let boot = if store
-        .load_settings()
-        .is_ok_and(|s| s.settings.start_on_boot)
-    {
-        let start_engine = Arc::clone(&engine);
-        let stopping = shutdown.clone();
-        Some(tokio::spawn(async move {
-            if stopping.is_cancelled() {
-                return;
-            }
-            if let Err(err) = start_engine.start(None).await {
-                warn!("start-on-boot engine launch failed: {err:#}");
-            }
-        }))
-    } else {
-        None
-    };
+    engine.initialize();
+    engine.watch_lan(shutdown.clone());
 
     info!("meowz-daemon listening on {}", socket_path.display());
 
@@ -141,12 +123,8 @@ async fn run_serve(
     .await;
 
     shutdown.cancel();
-    // A task in the middle of applying a candidate must finish under the lease.
-    let startup = if let Some(boot) = boot {
-        boot.await
-    } else {
-        Ok(())
-    };
+    // Fence queued retries before waiting on any background maintenance.
+    engine.cancel_startup();
     let updates = updater.await;
     let status = engine.stop().await;
     // Retry through EngineManager so a retained live guard gets the first
@@ -163,7 +141,6 @@ async fn run_serve(
     };
     let unlink = socket_owner.remove_if_current();
     cleanup?;
-    startup?;
     updates?;
     serving?;
     unlink.context("release daemon control socket")?;

@@ -42,7 +42,7 @@ use crate::storage::{
 };
 
 const PACKAGES_LIST_PATH: &str = "/data/system/packages.list";
-const TUN_DEV_NAME: &str = "mz0";
+pub(crate) const TUN_DEV_NAME: &str = "mz0";
 const TUN_MTU: u16 = 1500;
 const SOCKET_MARK_LEN: libc::socklen_t = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
 
@@ -195,6 +195,12 @@ impl PackageUidCache {
             uid_to_pkg,
         };
         Ok(())
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn ready_for_boot(&self) -> bool {
+        let mut snapshot = self.inner.lock();
+        self.refresh_if_needed(&mut snapshot, true).is_ok() && !snapshot.pkg_to_uid.is_empty()
     }
 
     pub fn uid_for_package(&self, package: &str) -> Option<u32> {
@@ -717,12 +723,9 @@ impl std::fmt::Display for PortConflictError {
 impl std::error::Error for PortConflictError {}
 
 pub fn mixed_bind_addr(settings: &KsuSettingsDto) -> SocketAddr {
-    let bind_ip = if settings.allow_lan {
-        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-    } else {
-        IpAddr::V4(Ipv4Addr::LOCALHOST)
-    };
-    SocketAddr::new(bind_ip, settings.mixed_port)
+    // The local listener never becomes a wildcard. Each external HTTP
+    // listener has its own concrete address, device and source ACL.
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), settings.mixed_port)
 }
 
 fn check_tcp_bind_available(addr: SocketAddr, role: &'static str) -> Result<()> {
@@ -827,7 +830,7 @@ const OVERLAY_IFACE_PREFIXES: &[&str] = &[
     "rmnet_ims",
 ];
 
-fn is_safe_iface_name(name: &str) -> bool {
+pub(crate) fn is_safe_iface_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 15
         && name
@@ -1027,6 +1030,13 @@ pub(crate) struct BypassSnapshot {
 }
 
 impl BypassSnapshot {
+    pub(crate) fn lan_exemptions(&self) -> Vec<String> {
+        self.v4
+            .iter()
+            .map(|n| n.trunc().to_string())
+            .chain(self.v6.iter().map(|n| n.trunc().to_string()))
+            .collect()
+    }
     pub(crate) fn apply(
         &mut self,
         next: Self,
@@ -1370,12 +1380,12 @@ impl meowz_listener::tun::embedded::PacketDevice for KernelTunDevice {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn detect_default_uplink_iface(bypass_mark: u32) -> Option<String> {
+pub(crate) fn detect_default_uplink_iface(bypass_mark: u32) -> Option<String> {
     tun_routing::detect_default_uplink_iface(bypass_mark)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn detect_default_uplink_iface(_bypass_mark: u32) -> Option<String> {
+pub(crate) fn detect_default_uplink_iface(_bypass_mark: u32) -> Option<String> {
     None
 }
 
@@ -1545,6 +1555,9 @@ pub fn local_date_for_unix(
     time::Date::from_julian_day(tz.day(unix_secs).saturating_add(UNIX_EPOCH_JULIAN_DAY))
         .unwrap_or(time::Date::MIN)
 }
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) use tun_routing::dump_local_interfaces;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod tun_routing {
@@ -1810,6 +1823,18 @@ mod tun_routing {
         msg
     }
 
+    /// Expose only the two inventory dumps, never a generic netlink handle.
+    pub(crate) fn dump_local_interfaces() -> io::Result<Vec<RouteNetlinkMessage>> {
+        let mut nl = Netlink::open()?;
+        let mut snapshot = nl.dump(RouteNetlinkMessage::GetLink(LinkMessage::default()))?;
+        for family in [AddressFamily::Inet, AddressFamily::Inet6] {
+            let mut request = AddressMessage::default();
+            request.header.family = family;
+            snapshot.extend(nl.dump(RouteNetlinkMessage::GetAddress(request))?);
+        }
+        Ok(snapshot)
+    }
+
     pub(super) fn dump_bypass_cidrs(
         bypass_indices: &HashSet<u32>,
         exclude_table: u32,
@@ -1901,6 +1926,7 @@ mod tun_routing {
     }
 
     mod ownership;
+    pub(super) use ownership::archive_legacy_tproxy;
     pub(super) use ownership::cleanup_stale_tun_rules;
     pub use ownership::KernelTunGuard;
 
@@ -2574,6 +2600,7 @@ fn run_cmd_android_fallback(cmd: &str, args: &[&str]) -> io::Result<()> {
 /// TUN and system proxy have host receipts. TPROXY resource ownership
 /// lives in the core journal and must be checked even if the JSON is absent.
 pub fn cleanup_owned_network_state(data_dir: &Path, cfg: &DaemonConfig) -> io::Result<()> {
+    crate::lan::ingress::cleanup(data_dir)?;
     cleanup_owned_network_state_with_backend(data_dir, cfg, &AndroidSettingsBackend)
 }
 
@@ -2582,6 +2609,9 @@ pub fn pending_cleanup(data_dir: &Path) -> Vec<String> {
         return vec!["ownership_record".into()];
     };
     let mut pending = Vec::new();
+    if crate::lan::ingress::pending(data_dir) {
+        pending.push("forwarding".into());
+    }
     if state.tproxy.is_some() || crate::tproxy_lease::pending(data_dir) {
         pending.push("tproxy".into());
     }
@@ -2601,15 +2631,24 @@ pub fn cleanup_owned_network_state_with_backend(
 ) -> io::Result<()> {
     let path = owned_state_path(data_dir);
     let state = load_owned_state(&path)?;
-    let mut failures = Vec::new();
     if state.tproxy.is_some() {
-        // Pre-journal versions stored intent before installing rules. Neither
-        // PID nor identical selectors prove ownership after a crash.
-        failures.push(("Legacy TPROXY", io::Error::new(
-            io::ErrorKind::InvalidData,
-            "state lacks receipts. Stop the previous version or reconcile its rules before upgrading.",
-        )));
+        // Pre-journal versions stored intent only. Migration is read-only
+        // with respect to kernel state. Never start another cleanup pass
+        // against an ambiguous record or change its bytes on conflict.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        tun_routing::archive_legacy_tproxy(&path, &state).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                anyhow::Error::new(e).context("Legacy TPROXY recovery blocked"),
+            )
+        })?;
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Legacy TPROXY inspection unavailable",
+        ));
     }
+    let mut failures = Vec::new();
     if let Err(err) = crate::tproxy_lease::recover(data_dir) {
         failures.push(("TPROXY journal", err));
     }
@@ -3131,11 +3170,13 @@ mod tests {
     }
 
     #[test]
-    fn legacy_tproxy_pid_never_authorizes_a_firewall_sweep() {
+    fn mixed_legacy_record_never_authorizes_a_firewall_sweep() {
         let dir = tempfile::tempdir().unwrap();
         let path = owned_state_path(dir.path());
         let cfg = DaemonConfig::default();
+        let tun = mark_tun_owned(dir.path(), &cfg, false).unwrap();
         let state = OwnedNetworkState {
+            tun: Some(tun),
             tproxy: Some(OwnedRuleSpec {
                 ipv6: true,
                 owner_pid: Some(std::process::id()),
@@ -3149,7 +3190,7 @@ mod tests {
         let err = cleanup_owned_network_state(dir.path(), &cfg).unwrap_err();
         assert!(err.to_string().contains("Legacy TPROXY"));
         assert_eq!(load_owned_state(&path).unwrap(), state);
-        assert_eq!(pending_cleanup(dir.path()), ["tproxy"]);
+        assert_eq!(pending_cleanup(dir.path()), ["tproxy", "tun"]);
     }
 
     #[test]

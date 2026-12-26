@@ -255,7 +255,9 @@ mod tests {
             recover(root).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
-        assert_eq!(pending_cleanup(root), ["tproxy"]);
+        // Both ownership ledgers live in this state directory. If it is
+        // untrusted, neither TPROXY nor forwarding can be proven clean.
+        assert_eq!(pending_cleanup(root), ["forwarding", "tproxy"]);
         assert_eq!(clean().unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::metadata(parent).unwrap().mode() & 0o777, 0o770);
         fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).unwrap();
