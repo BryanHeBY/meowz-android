@@ -24,6 +24,38 @@ const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_DIAGNOSTICS_EVENTS: usize = 200;
 const DAILY_RETENTION_DAYS: i64 = 90;
 
+pub(crate) const NETD_FWMARK_MASK: u32 = 0x000f_ffff;
+
+/// Recovery uses the identity persisted at install time, which can predate
+/// the current daemon.toml. Neither input can claim netd or RustTier state.
+pub(crate) fn validate_route_identity(
+    table: u32,
+    priority: u32,
+    intercept_mark: u32,
+) -> io::Result<()> {
+    // Linux reserves unspec, default, main and local. RustTier owns table
+    // 250 and its rule block independently of whether RT is currently up.
+    if matches!(table, 0 | 250 | 253..=255) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "route_table is reserved by Linux or RustTier",
+        ));
+    }
+    if matches!(priority, 0 | 9498..=9500) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "route_rule_priority is reserved by Linux or RustTier",
+        ));
+    }
+    if intercept_mark == 0 || intercept_mark & NETD_FWMARK_MASK != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "intercept_mark must be non-zero and leave netd's low 20 bits clear",
+        ));
+    }
+    Ok(())
+}
+
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone)]
@@ -74,10 +106,9 @@ impl Default for DaemonConfig {
 impl DaemonConfig {
     pub fn load(path: &Path) -> Result<Self> {
         let mut cfg = Self::default();
-        let Some(raw) = read_optional_text(path)? else {
-            return Ok(cfg);
-        };
-        cfg.parse_toml(&raw)?;
+        if let Some(raw) = read_optional_text(path)? {
+            cfg.parse_toml(&raw)?;
+        }
         cfg.validate()?;
         Ok(cfg)
     }
@@ -121,14 +152,32 @@ impl DaemonConfig {
         if self.socket_path.trim().is_empty() || !self.socket_path.starts_with('/') {
             anyhow::bail!("daemon.toml: socket_path must be an absolute path");
         }
-        if self.route_table == 0 || self.route_rule_priority == 0 {
-            anyhow::bail!("daemon.toml: route_table and route_rule_priority must be non-zero");
-        }
-        if self.bypass_mark == 0 || self.intercept_mark == 0 {
-            anyhow::bail!("daemon.toml: bypass_mark and intercept_mark must be non-zero");
+        validate_route_identity(
+            self.route_table,
+            self.route_rule_priority,
+            self.intercept_mark,
+        )
+        .map_err(|err| anyhow!("daemon.toml: {err}"))?;
+        if self.bypass_mark == 0 || self.bypass_mark & NETD_FWMARK_MASK != 0 {
+            anyhow::bail!(
+                "daemon.toml: bypass_mark must be non-zero and leave netd's low 20 bits clear"
+            );
         }
         if (self.bypass_mark & self.intercept_mark) != 0 {
             anyhow::bail!("daemon.toml: bypass_mark and intercept_mark must be disjoint");
+        }
+        // Match the core's TproxyFirewallPlan grammar here too: TUN renders
+        // these tokens directly into iptables-restore, without a TPROXY plan.
+        for (index, pattern) in self.bypass_ifaces.iter().enumerate() {
+            let stem = pattern.strip_suffix(['*', '+']).unwrap_or(pattern);
+            if pattern.len() > 15
+                || stem.is_empty()
+                || !stem
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+            {
+                anyhow::bail!("daemon.toml: invalid bypass_ifaces[{index}] pattern");
+            }
         }
         match self.firewall_backend.as_str() {
             "auto" | "nft_first" | "iptables_first" | "iptables" | "nftables" => {}
@@ -1427,6 +1476,77 @@ mod tests {
         assert_eq!(cfg.firewall_backend, "iptables");
         assert_eq!(cfg.bypass_mark, 0x0040_0000);
         assert_eq!(cfg.intercept_mark, 0x0080_0000);
+    }
+
+    #[test]
+    fn daemon_toml_validates_decoded_interface_patterns_for_both_backends() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon.toml");
+        let load = |pattern: &str| {
+            let patterns = serde_json::json!(["rt*", pattern]);
+            fs::write(&path, format!("bypass_ifaces = {patterns}")).unwrap();
+            DaemonConfig::load(&path)
+        };
+        for pattern in ["zt+", "br-lan.1", "rmnet_ims*", "abcdefghijklmno"] {
+            assert_eq!(load(pattern).unwrap().bypass_ifaces[1], pattern);
+        }
+        for pattern in [
+            "",
+            "*",
+            "+",
+            "zt*+",
+            "zt**",
+            "z+t",
+            "zt 0",
+            "zt\n0",
+            "zt\t0",
+            "zt\0",
+            "zt:0",
+            "zt/0",
+            "zt\"0",
+            "zt;0",
+            "abcdefghijklmnop",
+            "abcdefghijklmno*",
+        ] {
+            let err = load(pattern).unwrap_err();
+            assert!(
+                err.to_string().contains("bypass_ifaces[1]"),
+                "{pattern:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn daemon_toml_cannot_claim_netd_rusttier_or_system_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon.toml");
+        for line in [
+            "route_table = 0",
+            "route_table = 250",
+            "route_table = 253",
+            "route_table = 254",
+            "route_table = 255",
+            "route_rule_priority = 0",
+            "route_rule_priority = 9498",
+            "route_rule_priority = 9499",
+            "route_rule_priority = 9500",
+            "bypass_mark = 0",
+            "bypass_mark = 0x0018_0000",
+            "intercept_mark = 0",
+            "intercept_mark = 0x0020_0001",
+            "bypass_mark = 0x0020_0000",
+        ] {
+            fs::write(&path, line).unwrap();
+            let err = DaemonConfig::load(&path).unwrap_err();
+            assert!(
+                err.to_string().contains(line.split_once(' ').unwrap().0),
+                "{line}: {err}"
+            );
+        }
+        for priority in [9497, 9501, 9600] {
+            fs::write(&path, format!("route_rule_priority = {priority}")).unwrap();
+            DaemonConfig::load(&path).unwrap();
+        }
     }
 
     #[test]
