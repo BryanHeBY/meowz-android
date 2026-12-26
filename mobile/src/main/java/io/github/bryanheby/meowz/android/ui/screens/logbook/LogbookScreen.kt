@@ -112,6 +112,19 @@ fun LogbookScreen(
         ) {
             // A day header above the first entry of each day, keyed by that
             // entry: a clock set back can bring a day round twice.
+            if (state.error != null) {
+                item(key = "logbook_error", contentType = "error") {
+                    Text(
+                        text = stringResource(R.string.logbook_read_failed, state.error),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.meowzAndroid.danger,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .testTag("logbook_error"),
+                    )
+                }
+            }
             var day: LocalDate? = null
             for (entry in state.entries) {
                 val millis = epochMillis(entry.time)

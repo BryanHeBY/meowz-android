@@ -190,24 +190,34 @@ fun LazyListScope.trafficDetails(
             Hint(stringResource(R.string.traffic_details_error, state.error))
         }
         report == null -> Unit
+        rows.isEmpty() && state.error != null -> item(key = "ledger_error") {
+            Hint(stringResource(R.string.traffic_details_error, state.error))
+        }
         rows.isEmpty() -> item(key = "ledger_empty") { Hint(stringResource(R.string.traffic_details_empty)) }
-        else -> itemsIndexed(rows, key = { _, row -> "ledger_row:${row.name}" }) { index, row ->
-            LedgerRow(
-                group = state.by,
-                row = row,
-                name = trafficRowName(state.by, row.name, state.appLabels),
-                appIcon = appIcon,
-                first = index == 0,
-                last = index == rows.lastIndex,
-                // A row narrows the page to it, which needs a grouping left
-                // to show it by. An empty name cannot narrow: the ledger
-                // reads an empty filter as no filter.
-                onClick = if (state.groups.size > 1 && row.name.isNotEmpty()) {
-                    { onOpen(state.by, row) }
-                } else {
-                    null
-                },
-            )
+        else -> {
+            if (state.error != null) {
+                item(key = "ledger_error") {
+                    Hint(stringResource(R.string.traffic_details_error, state.error))
+                }
+            }
+            itemsIndexed(rows, key = { _, row -> "ledger_row:${row.name}" }) { index, row ->
+                LedgerRow(
+                    group = state.by,
+                    row = row,
+                    name = trafficRowName(state.by, row.name, state.appLabels),
+                    appIcon = appIcon,
+                    first = index == 0,
+                    last = index == rows.lastIndex,
+                    // A row narrows the page to it, which needs a grouping left
+                    // to show it by. An empty name cannot narrow: the ledger
+                    // reads an empty filter as no filter.
+                    onClick = if (state.groups.size > 1 && row.name.isNotEmpty()) {
+                        { onOpen(state.by, row) }
+                    } else {
+                        null
+                    },
+                )
+            }
         }
     }
     item(key = "ledger_footer") {

@@ -122,8 +122,13 @@ fun TopTrafficCard(
         when {
             report == null && state.error != null ->
                 Hint(stringResource(R.string.traffic_details_error, state.error))
+            rows.isEmpty() && state.error != null ->
+                Hint(stringResource(R.string.traffic_details_error, state.error))
             rows.isEmpty() -> Hint(stringResource(R.string.traffic_details_empty))
             else -> {
+                if (state.error != null) {
+                    Hint(stringResource(R.string.traffic_details_error, state.error))
+                }
                 val largest = rows.first().total
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     rows.take(TOP_TRAFFIC_ROWS).forEach { row ->
