@@ -79,7 +79,9 @@ python3 -B tools/with_bounded_https.py bash tools/gradle-ci.sh --continue \
   :core:testReleaseUnitTest :mobile:testStandardReleaseUnitTest --rerun
 ```
 
-The API 35 CI emulator runs the core instrumentation suite, configuration navigation, proxy UI and the KSU missing-socket case. Tests requiring an authorized VPN, a running daemon, or actual RT peers and listeners require separate fixtures. SDK-internal tests run upstream. A passing CI run does not establish installation or forwarding on a user's device.
+The API 35 CI emulator runs core, Standard and KSU instrumentation. Standard discovery excludes only the VPN cases listed in `tools/ci-android-instrumentation.sh`. The same job runs those separately on the disposable guest with Wi-Fi and mobile data off, test VPN consent and fresh app data for each class. These cover custom TUN addresses, the profile's loopback listener, adaptive group latency and the Full edition's existing overlay screen. The hosted SDK trial uses a different screen. Skips, missing results and incomplete instrumentation sessions fail CI.
+
+The E2E emulator verifies both Shadowsocks and HTTP CONNECT on one TUN using separate fixtures and server receipts. The KSU UI test checks a missing daemon socket. A running KSU daemon, real RT peers, port forwarding between devices and on-device upgrades require separate validation. SDK-internal tests run upstream.
 
 ```sh
 python3 -B -m unittest discover -s tools -p 'test_*.py'

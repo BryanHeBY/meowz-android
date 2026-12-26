@@ -4,6 +4,16 @@ from pathlib import Path
 import sys
 
 
+def isolated(routes):
+    # Android iproute2 prints the table as either a name or a number. The
+    # device, not the table label, determines whether a default can transmit.
+    rows = [line.split() for line in routes.splitlines() if line.strip()]
+    return any(row[0] == "local" and "lo" in row for row in rows) and all(
+        row[1:3] == ["dev", "dummy0"] and "via" not in row
+        for row in rows if row[0] in {"default", "0.0.0.0/0", "::/0"}
+    )
+
+
 def check(expected_class, output):
     records = {}
     fields = {}
@@ -41,5 +51,7 @@ def check(expected_class, output):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--offline"]:
+        sys.exit(0 if isolated(sys.stdin.read()) else 1)
     for method in check(sys.argv[1], Path(sys.argv[2]).read_text()):
         print(f"Verified device test: {sys.argv[1]}#{method}")

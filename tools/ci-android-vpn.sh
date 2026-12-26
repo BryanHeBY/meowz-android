@@ -24,10 +24,7 @@ wait_for_isolation() {
         # Android installs a permanent discard route in the dummy0 table.
         # Only that exact entry has no uplink. A route via a gateway, an old
         # TUN or any other interface must disappear before starting the case.
-        if [[ -n "$routes" ]] && awk '
-            $1 == "default" && !($2 == "dev" && $3 == "dummy0" &&
-                $4 == "table" && $5 == "dummy0") { exit 1 }
-        ' <<<"$routes"; then
+        if python3 -B tools/check_android_instrumentation.py --offline <<<"$routes"; then
             return 0
         fi
         sleep 1
