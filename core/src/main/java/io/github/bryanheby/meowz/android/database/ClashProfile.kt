@@ -1,6 +1,13 @@
 package io.github.bryanheby.meowz.android.database
 
+import android.database.sqlite.SQLiteBlobTooBigException
 import androidx.room.*
+import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import io.github.bryanheby.meowz.android.contract.ProfileActivation
 import io.github.bryanheby.meowz.android.contract.ProfileRecord
 import io.github.bryanheby.meowz.android.subscription.AutoUpdateSchedule
@@ -57,10 +64,10 @@ data class ClashProfile(
 @Dao
 interface ProfileDao {
     @Query("SELECT * FROM clash_profile ORDER BY id ASC")
-    fun getAll(): List<ClashProfile>
+    fun allRows(): List<ClashProfile>
 
     @Query("SELECT * FROM clash_profile WHERE selected = 1 LIMIT 1")
-    fun getSelected(): ClashProfile?
+    fun selectedRow(): ClashProfile?
 
     // Changing the source without changing the bytes does not invalidate an installation.
     @Query("UPDATE clash_profile SET applied_yaml = :yaml, applied_revision = revision, " +
@@ -97,13 +104,72 @@ interface ProfileDao {
      * restoration of a refused download to the UI process.
      */
     @Query("SELECT * FROM clash_profile ORDER BY id ASC")
-    fun observeAll(): Flow<List<ClashProfile>>
+    fun observeAllRows(): Flow<List<ClashProfile>>
 
     @Query("SELECT * FROM clash_profile WHERE selected = 1 LIMIT 1")
-    fun observeSelected(): Flow<ClashProfile?>
+    fun observeSelectedRow(): Flow<ClashProfile?>
 
     @Query("SELECT * FROM clash_profile WHERE id = :id")
-    fun getById(id: Long): ClashProfile?
+    fun rowById(id: Long): ClashProfile?
+
+    // Keep the normal single query wherever Android can fit the row. Only a measured
+    // CursorWindow overflow switches to transactionally consistent bounded reads.
+    fun getAll(): List<ClashProfile> = try {
+        allRows()
+    } catch (_: SQLiteBlobTooBigException) {
+        readLargeRows(null, false)
+    }
+
+    fun getSelected(): ClashProfile? = try {
+        selectedRow()
+    } catch (_: SQLiteBlobTooBigException) {
+        readLargeRows(null, true).firstOrNull()
+    }
+
+    fun getById(id: Long): ClashProfile? = try {
+        rowById(id)
+    } catch (_: SQLiteBlobTooBigException) {
+        readLargeRows(id, false).singleOrNull()
+    }
+
+    @Query("SELECT COUNT(*) FROM clash_profile")
+    fun profileChanges(): Flow<Int>
+
+    fun observeAll(): Flow<List<ClashProfile>> = observeAllRows().catch { error ->
+        if (error !is SQLiteBlobTooBigException) throw error
+        emitAll(profileChanges().map { readLargeRows(null, false) }.flowOn(Dispatchers.IO))
+    }
+
+    fun observeSelected(): Flow<ClashProfile?> = observeSelectedRow().catch { error ->
+        if (error !is SQLiteBlobTooBigException) throw error
+        emitAll(profileChanges().map { readLargeRows(null, true).firstOrNull() }.flowOn(Dispatchers.IO))
+    }
+
+    @Query("SELECT id, name, url, '' AS yaml_content, selected, last_updated, tx, rx, selected_proxy, " +
+        "'' AS yaml_backup, sub_upload, sub_download, sub_total, sub_expire, auto_update, update_interval_hours, " +
+        "'' AS applied_yaml, revision, activation, applied_revision, rejected_revision FROM clash_profile " +
+        "WHERE (:id IS NULL OR id = :id) AND (NOT :onlySelected OR selected = 1) ORDER BY id ASC")
+    fun profileHeaders(id: Long?, onlySelected: Boolean): List<ClashProfile>
+
+    @Query("SELECT COALESCE(substr(CAST(CASE :column WHEN 0 THEN yaml_content WHEN 1 THEN yaml_backup " +
+        "ELSE applied_yaml END AS BLOB), :start, :size), zeroblob(0)) FROM clash_profile WHERE id = :id")
+    fun yamlPart(id: Long, column: Int, start: Int, size: Int): ByteArray
+
+    @Transaction
+    fun readLargeRows(id: Long?, onlySelected: Boolean): List<ClashProfile> =
+        profileHeaders(id, onlySelected).map { header ->
+            fun body(column: Int): String {
+                val bytes = ByteArrayOutputStream()
+                val size = 256 * 1024
+                do {
+                    val part = yamlPart(header.id, column, bytes.size() + 1, size)
+                    bytes.write(part)
+                } while (part.size == size)
+                // A chunk boundary can split a multibyte code point in the UTF-8 Room database.
+                return bytes.toString(Charsets.UTF_8.name())
+            }
+            header.copy(yamlContent = body(0), yamlBackup = body(1), appliedYaml = body(2))
+        }
 
     @Insert
     fun insert(profile: ClashProfile): Long
