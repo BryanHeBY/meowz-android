@@ -40,9 +40,10 @@ use uuid::Uuid;
 
 use crate::android_net::{
     backend_name, build_per_app_policy, build_tproxy_firewall_plan, clear_tproxy_owned,
-    clear_tun_owned, firewall_pref_from_str, mark_tproxy_owned, mark_tun_owned, mixed_bind_addr,
-    preflight_check_ports, probe_capabilities, AndroidMarkProtector, AndroidOwnerLookup,
-    KernelTunDevice, KernelTunGuard, PackageUidCache, PortConflictError, SystemProxyGuard,
+    clear_tun_owned, detect_active_network, detect_local_time_zone, firewall_pref_from_str,
+    mark_tproxy_owned, mark_tun_owned, mixed_bind_addr, preflight_check_ports, probe_capabilities,
+    ActiveNetworkKind, AndroidMarkProtector, AndroidOwnerLookup, KernelTunDevice, KernelTunGuard,
+    PackageUidCache, PortConflictError, SystemProxyGuard,
 };
 use crate::config_patch::{
     check_fallback_geoip, load_prepared_fallback_geoip, prepare_runtime_yaml, DnsIssue,
@@ -135,6 +136,57 @@ pub(crate) struct TrafficAccountant {
     profile_rx: u64,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct SessionNetworkMeter {
+    wifi_ethernet: ByteTotalsDto,
+    cellular: ByteTotalsDto,
+    other: ByteTotalsDto,
+    last_tx: u64,
+    last_rx: u64,
+    current: ActiveNetworkKind,
+}
+
+impl SessionNetworkMeter {
+    pub(crate) fn new(initial: ActiveNetworkKind) -> Self {
+        Self {
+            current: initial,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn charge(&mut self, total_tx: u64, total_rx: u64) {
+        let dtx = total_tx.saturating_sub(self.last_tx);
+        let drx = total_rx.saturating_sub(self.last_rx);
+        self.last_tx = total_tx;
+        self.last_rx = total_rx;
+        let bucket = match self.current {
+            ActiveNetworkKind::Wifi | ActiveNetworkKind::Ethernet => &mut self.wifi_ethernet,
+            ActiveNetworkKind::Cellular => &mut self.cellular,
+            ActiveNetworkKind::Other => &mut self.other,
+        };
+        bucket.upload = bucket.upload.saturating_add(dtx);
+        bucket.download = bucket.download.saturating_add(drx);
+    }
+
+    pub(crate) fn set_network(&mut self, next: ActiveNetworkKind) -> bool {
+        if self.current == next {
+            return false;
+        }
+        self.current = next;
+        true
+    }
+
+    pub(crate) fn snapshot(&self, started_at: i64) -> KsuSessionStatsDto {
+        KsuSessionStatsDto {
+            started_at,
+            wifi_ethernet: self.wifi_ethernet.clone(),
+            cellular: self.cellular.clone(),
+            other: self.other.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn flush_traffic_accounting(
     store: &Store,
     profile_id: i64,
@@ -142,11 +194,30 @@ pub(crate) fn flush_traffic_accounting(
     total_tx: u64,
     total_rx: u64,
 ) {
+    flush_traffic_accounting_with_tz(
+        store,
+        profile_id,
+        accountant,
+        total_tx,
+        total_rx,
+        detect_local_time_zone(),
+    );
+}
+
+pub(crate) fn flush_traffic_accounting_with_tz(
+    store: &Store,
+    profile_id: i64,
+    accountant: &Mutex<TrafficAccountant>,
+    total_tx: u64,
+    total_rx: u64,
+    tz: meowz_common::traffic_ledger::TimeZone,
+) {
     let mut cursor = accountant.lock();
     let daily_dtx = total_tx.saturating_sub(cursor.daily_tx);
     let daily_drx = total_rx.saturating_sub(cursor.daily_rx);
     if daily_dtx > 0 || daily_drx > 0 {
-        match store.add_daily_traffic(daily_dtx, daily_drx) {
+        match store.add_daily_traffic_at(daily_dtx, daily_drx, crate::storage::now_unix_secs(), tz)
+        {
             Ok(()) => {
                 cursor.daily_tx = total_tx;
                 cursor.daily_rx = total_rx;
@@ -207,6 +278,7 @@ struct RunningHandle {
     stop_token: CancellationToken,
     tasks: JoinSet<()>,
     traffic_accountant: Arc<Mutex<TrafficAccountant>>,
+    session_meter: Arc<Mutex<SessionNetworkMeter>>,
 }
 
 pub struct EngineManager {
@@ -619,13 +691,26 @@ impl EngineManager {
         protector.assert_disjoint_from_netd();
         let protect_fn = protector.as_protect_fn();
 
+        let initial_tz = detect_local_time_zone();
+        let initial_net = detect_active_network(self.daemon_cfg.bypass_mark);
+        meowz_common::traffic_ledger::set_time_zone(initial_tz);
+        meowz_common::traffic_ledger::set_interface(initial_net.ledger_label());
+
         meowz_common::logbook::apply(meowz_config::raw::RawLogbook::enabled(
             raw_cfg.logbook.as_ref(),
         ));
+        if let Some(err) = meowz_common::logbook::init_error() {
+            error!("{err}");
+            self.store.record_fault("LOGBOOK_INIT_FAILED", 1);
+        }
         meowz_common::traffic_ledger::apply(
             meowz_config::raw::RawTrafficLedger::enabled(raw_cfg.traffic_ledger.as_ref()),
             meowz_config::raw::RawTrafficLedger::options(raw_cfg.traffic_ledger.as_ref()),
         );
+        if let Some(err) = meowz_common::traffic_ledger::init_error() {
+            error!("{err}");
+            self.store.record_fault("TRAFFIC_LEDGER_INIT_FAILED", 1);
+        }
         let keepalive = meowz_config::resolve_outbound_tcp_keepalive(&raw_cfg)?;
         meowz_common::dial::set_tcp_concurrent(meowz_config::effective_tcp_concurrent(
             raw_cfg.tcp_concurrent,
@@ -1020,6 +1105,7 @@ impl EngineManager {
         meowz_config::proxy_provider::spawn_deferred_initial_fetches(&proxy_providers);
 
         let traffic_accountant = Arc::new(Mutex::new(TrafficAccountant::default()));
+        let session_meter = Arc::new(Mutex::new(SessionNetworkMeter::new(initial_net)));
 
         // Periodic traffic sampler updating runtime snapshot & daily totals.
         // Reads lock-free monotonic `Statistics::snapshot()` so totals stay
@@ -1029,13 +1115,17 @@ impl EngineManager {
             let sampler_tunnel = tunnel.clone();
             let sampler_stop = stop_token.clone();
             let accountant = Arc::clone(&traffic_accountant);
+            let meter = Arc::clone(&session_meter);
             let pid = profile.id;
+            let bypass_mark = self.daemon_cfg.bypass_mark;
             tasks.spawn(async move {
                 let mut tick = tokio::time::interval(Duration::from_secs(2));
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 let mut prev_tx = 0u64;
                 let mut prev_rx = 0u64;
                 let mut last_at = Instant::now();
+                let mut current_tz = initial_tz;
+                let mut tz_ticks = 0u32;
                 loop {
                     tokio::select! {
                         biased;
@@ -1050,6 +1140,25 @@ impl EngineManager {
                             let drx = rx.saturating_sub(prev_rx);
                             prev_tx = tx;
                             prev_rx = rx;
+                            let next_net = detect_active_network(bypass_mark);
+                            let (net_changed, session_snapshot) = {
+                                let mut m = meter.lock();
+                                m.charge(tx, rx);
+                                let changed = m.set_network(next_net);
+                                let started_at = mgr.runtime_state.read().started_at;
+                                (changed, m.snapshot(started_at))
+                            };
+                            if net_changed {
+                                meowz_common::traffic_ledger::set_interface(next_net.ledger_label());
+                            }
+                            tz_ticks = tz_ticks.wrapping_add(1);
+                            if tz_ticks.is_multiple_of(15) {
+                                let next_tz = detect_local_time_zone();
+                                if next_tz != current_tz {
+                                    current_tz = next_tz;
+                                    meowz_common::traffic_ledger::set_time_zone(next_tz);
+                                }
+                            }
                             {
                                 let mut rt = mgr.runtime_state.write();
                                 rt.traffic = KsuTrafficSummaryDto {
@@ -1058,11 +1167,9 @@ impl EngineManager {
                                     tx_total: tx,
                                     rx_total: rx,
                                 };
-                                if let Some(ss) = rt.session_stats.as_mut() {
-                                    ss.other = ByteTotalsDto { upload: tx, download: rx };
-                                }
+                                rt.session_stats = Some(session_snapshot);
                             }
-                            flush_traffic_accounting(&mgr.store, pid, &accountant, tx, rx);
+                            flush_traffic_accounting_with_tz(&mgr.store, pid, &accountant, tx, rx, current_tz);
                         }
                     }
                 }
@@ -1103,6 +1210,7 @@ impl EngineManager {
             stop_token,
             tasks,
             traffic_accountant,
+            session_meter,
         })
     }
 
@@ -1140,12 +1248,25 @@ impl EngineManager {
         let (tx_raw, rx_raw) = handle.tunnel.statistics().snapshot();
         let tx_total = u64::try_from(tx_raw).unwrap_or(0);
         let rx_total = u64::try_from(rx_raw).unwrap_or(0);
-        flush_traffic_accounting(
+        let final_session_stats = {
+            let mut m = handle.session_meter.lock();
+            m.charge(tx_total, rx_total);
+            let started_at = self.runtime_state.read().started_at;
+            m.snapshot(started_at)
+        };
+        {
+            let mut rt = self.runtime_state.write();
+            rt.traffic.tx_total = tx_total;
+            rt.traffic.rx_total = rx_total;
+            rt.session_stats = Some(final_session_stats);
+        }
+        flush_traffic_accounting_with_tz(
             &self.store,
             handle.profile_id,
             &handle.traffic_accountant,
             tx_total,
             rx_total,
+            detect_local_time_zone(),
         );
         handle.tunnel.statistics().close_all_connections();
         handle.tunnel.close_all_udp_sessions();
@@ -1907,5 +2028,26 @@ mod tests {
             .await;
         assert_eq!(mgr.runtime_state.read().state, KsuServiceState::Connected);
         assert!(mgr.runtime_state.read().last_error.is_none());
+    }
+
+    #[test]
+    fn session_network_meter_splits_wifi_cellular_and_other() {
+        let mut meter = SessionNetworkMeter::new(ActiveNetworkKind::Wifi);
+        meter.charge(100, 200);
+        assert!(meter.set_network(ActiveNetworkKind::Cellular));
+        meter.charge(150, 500);
+        assert!(meter.set_network(ActiveNetworkKind::Ethernet));
+        meter.charge(200, 600);
+        assert!(meter.set_network(ActiveNetworkKind::Other));
+        meter.charge(225, 650);
+
+        let snap = meter.snapshot(42);
+        assert_eq!(snap.started_at, 42);
+        assert_eq!(
+            (snap.wifi_ethernet.upload, snap.wifi_ethernet.download),
+            (150, 300)
+        );
+        assert_eq!((snap.cellular.upload, snap.cellular.download), (50, 300));
+        assert_eq!((snap.other.upload, snap.other.download), (25, 50));
     }
 }

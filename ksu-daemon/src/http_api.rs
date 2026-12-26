@@ -655,7 +655,13 @@ async fn read_logbook(
     let dir = ctx.engine.store.home_dir().join(logbook::DIR_NAME);
     let result = tokio::task::spawn_blocking(move || match logbook::query(&query) {
         Some(res) => res,
-        None => logbook::read(&dir, &query),
+        None => {
+            if let Some(err) = logbook::init_error() {
+                Err(std::io::Error::other(err))
+            } else {
+                logbook::read(&dir, &query)
+            }
+        }
     })
     .await;
     match result {
@@ -736,7 +742,13 @@ async fn read_traffic_ledger(
     let dir = ctx.engine.store.home_dir().join(traffic_ledger::DIR_NAME);
     let result = tokio::task::spawn_blocking(move || match traffic_ledger::query(&query) {
         Some(res) => res,
-        None => traffic_ledger::read(&dir, &query),
+        None => {
+            if let Some(err) = traffic_ledger::init_error() {
+                Err(std::io::Error::other(err))
+            } else {
+                traffic_ledger::read(&dir, &query)
+            }
+        }
     })
     .await;
     match result {

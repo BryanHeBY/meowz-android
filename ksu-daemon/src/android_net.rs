@@ -1222,6 +1222,183 @@ impl meowz_listener::tun::embedded::PacketDevice for KernelTunDevice {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
+fn detect_default_uplink_iface(bypass_mark: u32) -> Option<String> {
+    tun_routing::detect_default_uplink_iface(bypass_mark)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn detect_default_uplink_iface(_bypass_mark: u32) -> Option<String> {
+    None
+}
+
+// -----------------------------------------------------------------------------
+// Active network classification & local timezone detection
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActiveNetworkKind {
+    Wifi,
+    Ethernet,
+    Cellular,
+    #[default]
+    Other,
+}
+
+impl ActiveNetworkKind {
+    pub fn ledger_label(self) -> &'static str {
+        match self {
+            Self::Wifi => "Wi-Fi",
+            Self::Ethernet => "Ethernet",
+            Self::Cellular => "Cellular",
+            Self::Other => "Other",
+        }
+    }
+}
+
+pub fn classify_interface_name(name: &str, sys_net_dir: &Path) -> ActiveNetworkKind {
+    let iface_dir = sys_net_dir.join(name);
+    if iface_dir.join("wireless").exists() || iface_dir.join("phy80211").exists() {
+        return ActiveNetworkKind::Wifi;
+    }
+    if let Ok(uevent) = std::fs::read_to_string(iface_dir.join("uevent")) {
+        for line in uevent.lines() {
+            match line.trim() {
+                "DEVTYPE=wlan" => return ActiveNetworkKind::Wifi,
+                "DEVTYPE=wwan" => return ActiveNetworkKind::Cellular,
+                _ => {}
+            }
+        }
+    }
+    if ["wlan", "wifi", "wlp", "swlan", "p2p"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+    {
+        return ActiveNetworkKind::Wifi;
+    }
+    if ["rmnet", "ccmni", "wwan", "pdp", "clat"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+    {
+        return ActiveNetworkKind::Cellular;
+    }
+    if ["eth", "enp", "eno", "ens", "usb", "rndis", "ncm"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+    {
+        return ActiveNetworkKind::Ethernet;
+    }
+    ActiveNetworkKind::Other
+}
+
+fn scan_sysfs_active_network(sys_net_dir: &Path) -> ActiveNetworkKind {
+    let Ok(entries) = std::fs::read_dir(sys_net_dir) else {
+        return ActiveNetworkKind::Other;
+    };
+    let mut best = ActiveNetworkKind::Other;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == "lo" || name == TUN_DEV_NAME {
+            continue;
+        }
+        let operstate = std::fs::read_to_string(entry.path().join("operstate"))
+            .ok()
+            .map(|s| s.trim().to_ascii_lowercase());
+        if operstate.as_deref() != Some("up") {
+            continue;
+        }
+        let kind = classify_interface_name(&name, sys_net_dir);
+        best = match (best, kind) {
+            (ActiveNetworkKind::Wifi, _) | (_, ActiveNetworkKind::Wifi) => ActiveNetworkKind::Wifi,
+            (ActiveNetworkKind::Ethernet, _) | (_, ActiveNetworkKind::Ethernet) => {
+                ActiveNetworkKind::Ethernet
+            }
+            (ActiveNetworkKind::Cellular, _) | (_, ActiveNetworkKind::Cellular) => {
+                ActiveNetworkKind::Cellular
+            }
+            _ => ActiveNetworkKind::Other,
+        };
+    }
+    best
+}
+
+pub fn detect_active_network(bypass_mark: u32) -> ActiveNetworkKind {
+    let sys_net = Path::new("/sys/class/net");
+    if let Some(iface) = detect_default_uplink_iface(bypass_mark) {
+        let kind = classify_interface_name(&iface, sys_net);
+        if kind != ActiveNetworkKind::Other {
+            return kind;
+        }
+    }
+    scan_sysfs_active_network(sys_net)
+}
+
+#[cfg(unix)]
+pub fn detect_local_time_zone() -> meowz_common::traffic_ledger::TimeZone {
+    static TZ_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = TZ_LOCK.lock();
+
+    fn gmtoff_at(unix: i64) -> i32 {
+        let t = unix as libc::time_t;
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        // SAFETY: `t` and `tm` are valid pointers; serialized under `TZ_LOCK`.
+        let ptr = unsafe { libc::localtime_r(&t, &mut tm) };
+        if ptr.is_null() {
+            0
+        } else {
+            i32::try_from(tm.tm_gmtoff).unwrap_or(0)
+        }
+    }
+
+    extern "C" {
+        fn tzset();
+    }
+    // SAFETY: serialized under `TZ_LOCK` so `tzset()` + `localtime_r()` observe a coherent zone.
+    unsafe {
+        tzset();
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let offset = gmtoff_at(now);
+    let mut lo = now;
+    for probe_secs in [86_400_i64, 2 * 86_400_i64] {
+        let hi_probe = now.saturating_add(probe_secs);
+        let probe_offset = gmtoff_at(hi_probe);
+        if probe_offset != offset {
+            let mut hi = hi_probe;
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if gmtoff_at(mid) == offset {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            return meowz_common::traffic_ledger::TimeZone {
+                offset,
+                next: Some((hi, probe_offset)),
+            };
+        }
+        lo = hi_probe;
+    }
+    meowz_common::traffic_ledger::TimeZone { offset, next: None }
+}
+
+#[cfg(not(unix))]
+pub fn detect_local_time_zone() -> meowz_common::traffic_ledger::TimeZone {
+    meowz_common::traffic_ledger::TimeZone::default()
+}
+
+pub fn local_date_for_unix(
+    unix_secs: i64,
+    tz: meowz_common::traffic_ledger::TimeZone,
+) -> time::Date {
+    const UNIX_EPOCH_JULIAN_DAY: i32 = 2_440_588;
+    time::Date::from_julian_day(tz.day(unix_secs).saturating_add(UNIX_EPOCH_JULIAN_DAY))
+        .unwrap_or(time::Date::MIN)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod tun_routing {
     use super::*;
     use netlink_packet_core::{
@@ -1342,6 +1519,126 @@ mod tun_routing {
                 }
             }
         }
+
+        fn get_route_oif(&mut self, dst: IpAddr, mark: u32) -> io::Result<Option<u32>> {
+            self.seq = self.seq.wrapping_add(1);
+            let mut msg = RouteMessage::default();
+            match dst {
+                IpAddr::V4(ip4) => {
+                    msg.header.address_family = AddressFamily::Inet;
+                    msg.header.destination_prefix_length = 32;
+                    msg.attributes
+                        .push(RouteAttribute::Destination(RouteAddress::Inet(ip4)));
+                }
+                IpAddr::V6(ip6) => {
+                    msg.header.address_family = AddressFamily::Inet6;
+                    msg.header.destination_prefix_length = 128;
+                    msg.attributes
+                        .push(RouteAttribute::Destination(RouteAddress::Inet6(ip6)));
+                }
+            }
+            if mark != 0 {
+                msg.attributes.push(RouteAttribute::Mark(mark));
+            }
+            let mut header = NetlinkHeader::default();
+            header.flags = NLM_F_REQUEST;
+            header.sequence_number = self.seq;
+            let mut pkt = NetlinkMessage::new(
+                header,
+                NetlinkPayload::from(RouteNetlinkMessage::GetRoute(msg)),
+            );
+            pkt.finalize();
+            let mut buf = vec![0u8; pkt.header.length as usize];
+            pkt.serialize(&mut buf);
+            self.socket.send(&buf, 0)?;
+
+            let mut recv_buf = vec![0u8; 16 * 1024];
+            let mut oif = None;
+            loop {
+                let len = self.socket.recv(&mut &mut recv_buf[..], 0)?;
+                let mut offset = 0;
+                while offset < len {
+                    let msg =
+                        NetlinkMessage::<RouteNetlinkMessage>::deserialize(&recv_buf[offset..len])
+                            .map_err(|e| io::Error::other(format!("netlink decode: {e}")))?;
+                    let msg_len = msg.header.length as usize;
+                    if msg_len < 16 || offset + msg_len > len {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "truncated netlink reply",
+                        ));
+                    }
+                    offset += (msg_len + 3) & !3;
+                    if msg.header.sequence_number != self.seq {
+                        continue;
+                    }
+                    match msg.payload {
+                        NetlinkPayload::Done(_) => return Ok(oif),
+                        NetlinkPayload::Error(e) => {
+                            return match e.code {
+                                None => Ok(oif),
+                                Some(_) => {
+                                    let err = e.to_io();
+                                    if matches!(
+                                        err.raw_os_error(),
+                                        Some(
+                                            libc::ENETUNREACH
+                                                | libc::ESRCH
+                                                | libc::EAFNOSUPPORT
+                                                | libc::EOPNOTSUPP
+                                        )
+                                    ) {
+                                        Ok(None)
+                                    } else {
+                                        Err(err)
+                                    }
+                                }
+                            };
+                        }
+                        NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewRoute(route)) => {
+                            if oif.is_none() {
+                                oif = route.attributes.iter().find_map(|attr| match attr {
+                                    RouteAttribute::Oif(idx) => Some(*idx),
+                                    _ => None,
+                                });
+                            }
+                            return Ok(oif);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    fn ifname(idx: u32) -> Option<String> {
+        let mut buf = [0 as libc::c_char; libc::IFNAMSIZ];
+        // SAFETY: `buf` has length `IF_NAMESIZE` (`IFNAMSIZ`).
+        let ptr = unsafe { libc::if_indextoname(idx, buf.as_mut_ptr()) };
+        if ptr.is_null() {
+            return None;
+        }
+        // SAFETY: `if_indextoname` NUL-terminates within `buf`.
+        let name = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
+        name.to_str().ok().map(str::to_owned)
+    }
+
+    pub(super) fn detect_default_uplink_iface(bypass_mark: u32) -> Option<String> {
+        let mut nl = Netlink::open().ok()?;
+        let probes = [
+            IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
+            IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111)),
+        ];
+        for dst in probes {
+            if let Ok(Some(idx)) = nl.get_route_oif(dst, bypass_mark) {
+                if let Some(name) = ifname(idx) {
+                    if name != "lo" && name != TUN_DEV_NAME {
+                        return Some(name);
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn ifindex(name: &str) -> io::Result<u32> {
@@ -2763,5 +3060,87 @@ mod tests {
             &bypass_indices,
             exclude_table
         ));
+    }
+
+    #[test]
+    fn classify_interface_name_handles_wifi_cellular_ethernet_and_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let wifi_custom = dir.path().join("custom_wifi");
+        std::fs::create_dir_all(wifi_custom.join("wireless")).unwrap();
+        let wlan_uevent = dir.path().join("u0");
+        std::fs::create_dir_all(&wlan_uevent).unwrap();
+        std::fs::write(wlan_uevent.join("uevent"), "DEVTYPE=wlan\n").unwrap();
+        let wwan_uevent = dir.path().join("c0");
+        std::fs::create_dir_all(&wwan_uevent).unwrap();
+        std::fs::write(wwan_uevent.join("uevent"), "DEVTYPE=wwan\n").unwrap();
+
+        assert_eq!(
+            classify_interface_name("custom_wifi", dir.path()),
+            ActiveNetworkKind::Wifi
+        );
+        assert_eq!(
+            classify_interface_name("u0", dir.path()),
+            ActiveNetworkKind::Wifi
+        );
+        assert_eq!(
+            classify_interface_name("wlan0", dir.path()),
+            ActiveNetworkKind::Wifi
+        );
+        assert_eq!(
+            classify_interface_name("c0", dir.path()),
+            ActiveNetworkKind::Cellular
+        );
+        assert_eq!(
+            classify_interface_name("rmnet_data0", dir.path()),
+            ActiveNetworkKind::Cellular
+        );
+        assert_eq!(
+            classify_interface_name("ccmni1", dir.path()),
+            ActiveNetworkKind::Cellular
+        );
+        assert_eq!(
+            classify_interface_name("eth0", dir.path()),
+            ActiveNetworkKind::Ethernet
+        );
+        assert_eq!(
+            classify_interface_name("usb0", dir.path()),
+            ActiveNetworkKind::Ethernet
+        );
+        assert_eq!(
+            classify_interface_name("rndis0", dir.path()),
+            ActiveNetworkKind::Ethernet
+        );
+        assert_eq!(
+            classify_interface_name("tun0", dir.path()),
+            ActiveNetworkKind::Other
+        );
+        assert_eq!(ActiveNetworkKind::Wifi.ledger_label(), "Wi-Fi");
+        assert_eq!(ActiveNetworkKind::Ethernet.ledger_label(), "Ethernet");
+        assert_eq!(ActiveNetworkKind::Cellular.ledger_label(), "Cellular");
+        assert_eq!(ActiveNetworkKind::Other.ledger_label(), "Other");
+    }
+
+    #[test]
+    fn local_date_and_time_zone_detection_behave_consistently() {
+        let plus_8 = meowz_common::traffic_ledger::TimeZone {
+            offset: 8 * 3600,
+            next: None,
+        };
+        // 2026-12-31T15:59:59Z -> 2026-12-31 23:59:59+08:00
+        let before = 1_798_732_799;
+        // 2026-12-31T16:00:01Z -> 2027-01-01 00:00:01+08:00
+        let after = 1_798_732_801;
+        assert_eq!(
+            local_date_for_unix(before, plus_8).to_string(),
+            "2026-12-31"
+        );
+        assert_eq!(local_date_for_unix(after, plus_8).to_string(), "2027-01-01");
+
+        let tz = detect_local_time_zone();
+        assert!(
+            (-12 * 3600..=14 * 3600).contains(&tz.offset),
+            "unexpected local offset: {:?}",
+            tz
+        );
     }
 }

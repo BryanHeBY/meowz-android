@@ -975,12 +975,27 @@ impl Store {
     // -------------------------------------------------------------------------
 
     pub fn add_daily_traffic(&self, tx_delta: u64, rx_delta: u64) -> Result<()> {
+        self.add_daily_traffic_at(
+            tx_delta,
+            rx_delta,
+            now_unix_secs(),
+            crate::android_net::detect_local_time_zone(),
+        )
+    }
+
+    pub fn add_daily_traffic_at(
+        &self,
+        tx_delta: u64,
+        rx_delta: u64,
+        unix_secs: i64,
+        tz: meowz_common::traffic_ledger::TimeZone,
+    ) -> Result<()> {
         if tx_delta == 0 && rx_delta == 0 {
             return Ok(());
         }
         let _guard = self.lock.lock();
         let mut store = self.load_daily_traffic_unlocked();
-        let now = OffsetDateTime::now_utc().date();
+        let now = crate::android_net::local_date_for_unix(unix_secs, tz);
         let key = format!(
             "{:04}-{:02}-{:02}",
             now.year(),
@@ -1004,9 +1019,20 @@ impl Store {
     }
 
     pub fn read_daily_traffic(&self) -> KsuDailyTrafficResponse {
+        self.read_daily_traffic_at(
+            now_unix_secs(),
+            crate::android_net::detect_local_time_zone(),
+        )
+    }
+
+    pub fn read_daily_traffic_at(
+        &self,
+        unix_secs: i64,
+        tz: meowz_common::traffic_ledger::TimeZone,
+    ) -> KsuDailyTrafficResponse {
         let _guard = self.lock.lock();
         let store = self.load_daily_traffic_unlocked();
-        let now = OffsetDateTime::now_utc().date();
+        let now = crate::android_net::local_date_for_unix(unix_secs, tz);
         let today_key = format!(
             "{:04}-{:02}-{:02}",
             now.year(),
@@ -1078,6 +1104,10 @@ impl Store {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
     }
+}
+
+pub fn now_unix_secs() -> i64 {
+    OffsetDateTime::now_utc().unix_timestamp()
 }
 
 pub fn now_millis() -> i64 {
@@ -1250,5 +1280,43 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(read_text_nofollow(&link).is_err());
         assert!(write_text_atomic(&link, "overwrite").is_err());
+    }
+
+    #[test]
+    fn daily_traffic_rolls_over_at_local_midnight_and_month_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let plus_8 = meowz_common::traffic_ledger::TimeZone {
+            offset: 8 * 3600,
+            next: None,
+        };
+        // 2026-12-30T15:59:59Z -> 2026-12-30 23:59:59+08:00
+        let dec30_late = 1_798_646_399;
+        // 2026-12-30T16:00:01Z -> 2026-12-31 00:00:01+08:00
+        let dec31_early = 1_798_646_401;
+        // 2026-12-31T16:00:01Z -> 2027-01-01 00:00:01+08:00
+        let jan01_early = 1_798_732_801;
+
+        store
+            .add_daily_traffic_at(10, 20, dec30_late, plus_8)
+            .unwrap();
+        store
+            .add_daily_traffic_at(30, 40, dec31_early, plus_8)
+            .unwrap();
+
+        let dec31 = store.read_daily_traffic_at(dec31_early, plus_8);
+        assert_eq!(dec31.today.tx, 30);
+        assert_eq!(dec31.today.rx, 40);
+        assert_eq!(dec31.this_month.tx, 40);
+        assert_eq!(dec31.this_month.rx, 60);
+
+        store
+            .add_daily_traffic_at(5, 6, jan01_early, plus_8)
+            .unwrap();
+        let jan01 = store.read_daily_traffic_at(jan01_early, plus_8);
+        assert_eq!(jan01.today.tx, 5);
+        assert_eq!(jan01.today.rx, 6);
+        assert_eq!(jan01.this_month.tx, 5);
+        assert_eq!(jan01.this_month.rx, 6);
     }
 }
