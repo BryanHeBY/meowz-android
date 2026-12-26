@@ -2,6 +2,7 @@ package io.github.bryanheby.meowz.android
 
 import android.content.ClipboardManager
 import android.content.Context
+import kotlinx.coroutines.runBlocking
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.compose.ui.test.hasTestTag
@@ -15,7 +16,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.platform.app.InstrumentationRegistry
-import io.github.bryanheby.meowz.android.bg.BaseService
+import io.github.bryanheby.meowz.android.vpn.ServiceState
 import io.github.bryanheby.meowz.android.bg.VpnService
 import io.github.bryanheby.meowz.android.core.MeowzAndroidCore
 import io.github.bryanheby.meowz.android.database.ClashProfile
@@ -71,7 +72,7 @@ class LocalTunAddressPlanTest {
             // the legacy address contract instead of half-applying them.
             TunAddressStore.default.save(if (supportsCustom) defaults else custom)
             val originalInterface = startVpn(defaults)
-            val originalRun = checkNotNull(AppGraph.vpn.lifecycle.value.runId)
+            val originalRun = checkNotNull(AppGraph.runtime.lifecycle.value.runId)
             compose.onNodeWithTag("tab_settings").performClick()
             openEditor()
             assertShown(defaults.ipv4Cidr, substring = true)
@@ -99,7 +100,7 @@ class LocalTunAddressPlanTest {
             save.performClick()
             assertStringShown(R.string.settings_tun_ipv4_invalid)
             assertEquals(defaults, TunAddressStore.default.load())
-            assertEquals(originalRun, AppGraph.vpn.lifecycle.value.runId)
+            assertEquals(originalRun, AppGraph.runtime.lifecycle.value.runId)
             assertEquals(originalInterface, assertKernelPlan(defaults))
 
             ipv4.performTextReplacement(custom.ipv4Subnet)
@@ -109,7 +110,7 @@ class LocalTunAddressPlanTest {
                 TunAddressStore.default.load() == custom &&
                     compose.onAllNodesWithTag("settings_tun_save").fetchSemanticsNodes().isEmpty()
             }
-            assertEquals(originalRun, AppGraph.vpn.lifecycle.value.runId)
+            assertEquals(originalRun, AppGraph.runtime.lifecycle.value.runId)
             assertEquals(originalInterface, assertKernelPlan(defaults))
 
             // Reopening the dialog still shows actual addresses for copying.
@@ -123,12 +124,12 @@ class LocalTunAddressPlanTest {
 
             stopVpn(context)
             startVpn(custom)
-            assertNotEquals(originalRun, AppGraph.vpn.lifecycle.value.runId)
+            assertNotEquals(originalRun, AppGraph.runtime.lifecycle.value.runId)
             assertShown(custom.ipv4Cidr, substring = true)
             assertShown(custom.ipv6Cidr, substring = true)
         } finally {
             try {
-                if (AppGraph.vpn.state.value != BaseService.State.Stopped) stopVpn(context)
+                if (AppGraph.runtime.state.value != ServiceState.Stopped) stopVpn(context)
             } finally {
                 TunAddressStore.default.save(originalPlan)
                 if (originalProfile != null) dao.select(originalProfile.id) else dao.deselectAll()
@@ -158,17 +159,17 @@ class LocalTunAddressPlanTest {
         val activity = compose.activity
         compose.runOnIdle { assertTrue(VpnService.start(activity)) }
         compose.waitUntil(30_000) {
-            val snapshot = AppGraph.vpn.lifecycle.value
-            snapshot.state == BaseService.State.Connected && snapshot.tunAddresses?.ipv4Cidr == expected.ipv4Cidr
+            val snapshot = AppGraph.runtime.lifecycle.value
+            snapshot.session != null && snapshot.tunAddresses?.ipv4Cidr == expected.ipv4Cidr
         }
-        assertEquals(expected.ipv6Cidr, AppGraph.vpn.lifecycle.value.tunAddresses?.ipv6Cidr)
+        assertEquals(expected.ipv6Cidr, AppGraph.runtime.lifecycle.value.tunAddresses?.ipv6Cidr)
         return assertKernelPlan(expected)
     }
 
     private fun stopVpn(context: Context) {
-        AppGraph.vpn.requestStop(context)
-        compose.waitUntil(20_000) { AppGraph.vpn.state.value == BaseService.State.Stopped }
-        assertNull(AppGraph.vpn.lifecycle.value.tunAddresses)
+        runBlocking { assertNull(AppGraph.runtime.disconnect(context)) }
+        compose.waitUntil(20_000) { AppGraph.runtime.state.value == ServiceState.Stopped && AppGraph.runtime.lifecycle.value.session == null }
+        assertNull(AppGraph.runtime.lifecycle.value.tunAddresses)
     }
 
     private fun assertKernelPlan(plan: TunAddressPlan): String {

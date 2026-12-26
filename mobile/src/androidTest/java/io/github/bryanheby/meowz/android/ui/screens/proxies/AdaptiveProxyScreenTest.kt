@@ -23,7 +23,7 @@ import io.github.bryanheby.meowz.android.api.AdaptiveGroupStatus
 import io.github.bryanheby.meowz.android.api.AdaptiveMember
 import io.github.bryanheby.meowz.android.api.AdaptiveSpeedResult
 import io.github.bryanheby.meowz.android.api.ControllerStatus
-import io.github.bryanheby.meowz.android.bg.BaseService
+import io.github.bryanheby.meowz.android.vpn.ServiceState
 import io.github.bryanheby.meowz.android.ui.theme.MeowzAndroidTheme
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -55,9 +55,9 @@ class AdaptiveProxyScreenTest {
         var detail by mutableStateOf<String?>(null)
         var results by mutableStateOf<Map<AdaptiveProbeStep, AdaptiveProbeState>>(emptyMap())
         var state by mutableStateOf(ProxyGroupsUiState(
-            state = BaseService.State.Connected,
+            state = ServiceState.Connected,
             groups = listOf(group),
-            expandedGroup = group.name,
+            expandedGroup = null,
             status = ControllerStatus.Ready,
         ))
         compose.setContent {
@@ -82,7 +82,8 @@ class AdaptiveProxyScreenTest {
                             },
                         )
                     } else ProxyGroupsScreen(
-                        state, PaddingValues(14.dp), {}, { _, _ -> error("adaptive selection attempted") },
+                        state, PaddingValues(14.dp), { state = state.copy(expandedGroup = it) },
+                        { _, _ -> error("adaptive selection attempted") },
                         onTestGroup = { latency = it },
                         onRetry = {},
                         onOpenNode = { node, _, adaptive ->
@@ -115,7 +116,7 @@ class AdaptiveProxyScreenTest {
         assertTrue(latencyBounds.width >= 48f && speedBounds.width >= 48f)
         assertTrue(latencyBounds.right <= speedBounds.left)
         assertTrue(actionRow.contains(latencyBounds.center) && actionRow.contains(speedBounds.center))
-        compose.onNodeWithText("2470 ms").assertIsDisplayed()
+        compose.onNodeWithText("2470 ms").assertDoesNotExist()
         compose.onAllNodesWithTag("adaptive_member_latency").fetchSemanticsNodes().let { assertTrue(it.isEmpty()) }
         compose.onAllNodesWithTag("adaptive_member_probe").fetchSemanticsNodes().let { assertTrue(it.isEmpty()) }
         screenshot("adaptive-android-stationary.png")
@@ -141,6 +142,8 @@ class AdaptiveProxyScreenTest {
         screenshot("adaptive-android-completed-scrolled.png")
         compose.onNodeWithTag("adaptive_probe_close").performClick()
         compose.onNodeWithTag("adaptive_probe_site").assertDoesNotExist()
+        compose.onNodeWithText(group.name).performClick()
+        compose.onNodeWithText("2470 ms").assertIsDisplayed()
         compose.onNodeWithText("TCP 67%").assertExists()
         compose.onNodeWithText("UDP 85%").assertExists()
         val app = InstrumentationRegistry.getInstrumentation().targetContext

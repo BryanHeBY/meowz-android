@@ -13,10 +13,11 @@ import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.bryanheby.meowz.android.AppGraph
 import io.github.bryanheby.meowz.android.MainActivity
+import io.github.bryanheby.meowz.android.StandardMeowzBackend
 import io.github.bryanheby.meowz.android.R
 import io.github.bryanheby.meowz.android.aidl.ControllerEndpoint
 import io.github.bryanheby.meowz.android.aidl.VpnServiceSnapshot
-import io.github.bryanheby.meowz.android.bg.BaseService
+import io.github.bryanheby.meowz.android.vpn.ServiceState
 import java.io.File
 import java.net.InetAddress
 import java.util.concurrent.CountDownLatch
@@ -43,6 +44,10 @@ class SelectorDelayAcceptanceTest {
         val baseline = args.getString("expectOldMerge") == "true"
         val activity = compose.activity
         val fixture = SelectorController()
+        // Feed the production Binder callback adapter. The controller must come from the same
+        // state flow used by MainActivity and the real proxy screen.
+        val vpn = (AppGraph.backend as StandardMeowzBackend).vpn
+        val previous = runBlocking { AppGraph.profiles.getSelected() }
         val profile = runBlocking {
             AppGraph.profiles.addLocal("隔离延迟样本", "mode: rule\nrules: ['MATCH,DIRECT']")
                 .also { AppGraph.profiles.select(it.id) }
@@ -51,9 +56,9 @@ class SelectorDelayAcceptanceTest {
             server.dispatcher = fixture
             server.start(InetAddress.getByName("127.0.0.1"), 0)
             compose.runOnIdle {
-                AppGraph.vpn.lifecycleChanged(
+                vpn.lifecycleChanged(
                     301, VpnServiceSnapshot(
-                        state = BaseService.State.Connected.ordinal,
+                        state = ServiceState.Connected.ordinal,
                         runId = "selector-fixture",
                         profileId = profile.id,
                         profileName = profile.name,
@@ -62,6 +67,11 @@ class SelectorDelayAcceptanceTest {
                 )
             }
             try {
+                compose.waitUntil(5_000) {
+                    AppGraph.runtime.lifecycle.value.session?.let {
+                        it.binding == 301L && it.runId == "selector-fixture" && it.profileId == profile.id
+                    } == true
+                }
                 val action = activity.getString(R.string.proxy_url_test_all)
                 val testing = activity.getString(R.string.proxy_testing)
                 val timeout = activity.getString(R.string.proxy_delay_timeout)
@@ -93,7 +103,13 @@ class SelectorDelayAcceptanceTest {
                 assertTrue(fixture.timeoutReported.get())
             } finally {
                 fixture.releaseTimeout.countDown()
-                compose.runOnIdle { AppGraph.vpn.lifecycleChanged(302, null, null) }
+                compose.runOnIdle { vpn.lifecycleChanged(302, null, null) }
+                compose.waitUntil(5_000) { AppGraph.runtime.lifecycle.value.session == null }
+                runBlocking {
+                    AppGraph.profiles.delete(profile.id)
+                    previous?.let { AppGraph.profiles.select(it.id) }
+                }
+                AppGraph.runtime.refresh()
             }
         }
     }

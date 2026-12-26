@@ -1,10 +1,11 @@
 package io.github.bryanheby.meowz.android
 
 import android.content.Context
+import kotlinx.coroutines.runBlocking
 import android.os.Build
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
-import io.github.bryanheby.meowz.android.bg.BaseService
+import io.github.bryanheby.meowz.android.vpn.ServiceState
 import io.github.bryanheby.meowz.android.bg.VpnService
 import io.github.bryanheby.meowz.android.database.ClashProfile
 import io.github.bryanheby.meowz.android.database.PrivateDatabase
@@ -54,7 +55,7 @@ class ProfileMixedListenerTest {
             fixtures += profile
             dao.select(profile.id)
             compose.runOnIdle { assertTrue(VpnService.start(compose.activity)) }
-            compose.waitUntil(30_000) { AppGraph.vpn.state.value == BaseService.State.Connected }
+            compose.waitUntil(30_000) { AppGraph.runtime.lifecycle.value.session?.profileId == profile.id }
         }
 
         try {
@@ -90,7 +91,7 @@ class ProfileMixedListenerTest {
             assertRefuses(loopback, port)
         } finally {
             try {
-                if (AppGraph.vpn.state.value != BaseService.State.Stopped) stopVpn(context)
+                if (AppGraph.runtime.state.value != ServiceState.Stopped) stopVpn(context)
             } finally {
                 TunAddressStore.default.save(previousPlan)
                 if (previousProfile != null) dao.select(previousProfile.id) else dao.deselectAll()
@@ -100,8 +101,8 @@ class ProfileMixedListenerTest {
     }
 
     private fun stopVpn(context: Context) {
-        AppGraph.vpn.requestStop(context)
-        compose.waitUntil(20_000) { AppGraph.vpn.state.value == BaseService.State.Stopped }
+        runBlocking { assertNull(AppGraph.runtime.disconnect(context)) }
+        compose.waitUntil(20_000) { AppGraph.runtime.state.value == ServiceState.Stopped && AppGraph.runtime.lifecycle.value.session == null }
     }
 
     private fun assertRefuses(address: InetAddress, port: Int) {

@@ -17,7 +17,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.bryanheby.meowz.android.AppGraph
 import io.github.bryanheby.meowz.android.MainActivity
-import io.github.bryanheby.meowz.android.bg.BaseService
+import io.github.bryanheby.meowz.android.vpn.ServiceState
 import io.github.bryanheby.meowz.android.repo.OverlaySettingsRepository
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -49,7 +49,7 @@ class RustTierPreviewTest {
         // Fresh API 36 userdata can take more than 20 seconds to start :vpn.
         compose.waitUntil(45_000) {
             runBlocking { store.load().enabled && store.load().network == id } &&
-                AppGraph.vpn.state.value == BaseService.State.Connected
+                AppGraph.runtime.state.value == ServiceState.Connected
         }
         compose.waitUntil(20_000) { runBlocking { store.runtime()?.network == id } }
         val runtime = runBlocking { requireNotNull(store.runtime()) }

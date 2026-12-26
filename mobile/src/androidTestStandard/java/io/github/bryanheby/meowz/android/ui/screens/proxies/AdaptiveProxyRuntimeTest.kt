@@ -18,7 +18,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.github.bryanheby.meowz.android.AppGraph
 import io.github.bryanheby.meowz.android.MainActivity
 import io.github.bryanheby.meowz.android.api.MeowzAndroidApi
-import io.github.bryanheby.meowz.android.bg.BaseService
+import io.github.bryanheby.meowz.android.vpn.ServiceState
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketException
@@ -34,8 +34,13 @@ class AdaptiveProxyRuntimeTest {
 
     @Test
     fun realTabMeasuresLoopbackAndOpensMemberDetailsWithoutSelectingIt() {
-        val stopped = { AppGraph.vpn.state.value in listOf(BaseService.State.Stopped, BaseService.State.Idle) }
-        if (!stopped()) compose.activityRule.scenario.onActivity { AppGraph.vpn.requestStop(it) }
+        val stopped = {
+            val snapshot = AppGraph.runtime.lifecycle.value
+            snapshot.session == null && snapshot.state in listOf(ServiceState.Stopped, ServiceState.Idle)
+        }
+        val context = compose.activity.applicationContext
+        val previous = runBlocking { AppGraph.profiles.getSelected() }
+        if (!stopped()) runBlocking { check(AppGraph.runtime.disconnect(context) == null) }
         compose.waitUntil(12_000, stopped)
         ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { listener ->
             val handled = AtomicInteger()
@@ -80,18 +85,18 @@ class AdaptiveProxyRuntimeTest {
                 compose.waitUntil(8_000) { compose.onAllNodesWithTag("vpn_switch").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithTag("vpn_switch").performClick()
                 compose.waitUntil(45_000) {
-                    AppGraph.vpn.state.value == BaseService.State.Connected &&
-                        AppGraph.vpn.lifecycle.value.session != null
+                    AppGraph.runtime.lifecycle.value.session?.profileId == profile.id
                 }
                 compose.onNodeWithTag("tab_proxy_groups").performClick()
                 appear(group)
-                compose.onNodeWithText(group).performClick()
+                compose.onNodeWithTag("adaptive_group_probe").assertIsDisplayed().performClick()
+                compose.onNodeWithTag("adaptive_probe_close").performClick()
                 val startCount = handled.get()
                 compose.onNodeWithTag("adaptive_group_latency").assertIsDisplayed().performClick()
                 compose.waitUntil(15_000) { handled.get() >= startCount + 2 }
                 compose.waitUntil(7_000) {
                     runBlocking {
-                        val session = AppGraph.vpn.lifecycle.value.session ?: return@runBlocking false
+                        val session = AppGraph.runtime.lifecycle.value.session ?: return@runBlocking false
                         val api = MeowzAndroidApi.SessionFactory().forSession(session)
                         val proxies = api.proxies()
                         listOf("lab-a", "lab-b").all { name ->
@@ -100,6 +105,7 @@ class AdaptiveProxyRuntimeTest {
                     }
                 }
                 capture("adaptive-real-group.png")
+                compose.onNodeWithText(group).performClick()
                 compose.onNodeWithTag("proxy_node_lab-a").performClick()
                 compose.waitUntil(10_000) {
                     compose.onAllNodes(hasTestTag("adaptive_member_deep_test") and isEnabled())
@@ -119,7 +125,7 @@ class AdaptiveProxyRuntimeTest {
                 compose.onNodeWithTag("proxy_node_lab-b").performClick()
                 compose.waitUntil(8_000) {
                     runBlocking {
-                        val session = AppGraph.vpn.lifecycle.value.session ?: return@runBlocking false
+                        val session = AppGraph.runtime.lifecycle.value.session ?: return@runBlocking false
                         MeowzAndroidApi.SessionFactory().forSession(session).proxies().groups["Manual selector"]?.now == "lab-b"
                     }
                 }
@@ -127,9 +133,12 @@ class AdaptiveProxyRuntimeTest {
                 compose.onNodeWithTag("proxy_groups_root").performScrollToNode(hasText("Extra loopback group D"))
                 capture("adaptive-real-scrolled.png")
             } finally {
-                compose.activityRule.scenario.onActivity { AppGraph.vpn.requestStop(it) }
+                runBlocking { check(AppGraph.runtime.disconnect(context) == null) }
                 val vpnStopped = runCatching { compose.waitUntil(30_000, stopped) }.isSuccess
-                if (vpnStopped) runBlocking { AppGraph.profiles.delete(profile.id) }
+                if (vpnStopped) runBlocking {
+                    AppGraph.profiles.delete(profile.id)
+                    previous?.let { AppGraph.profiles.select(it.id) }
+                }
                 listener.close()
                 server.join(4_000)
             }

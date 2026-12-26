@@ -93,6 +93,8 @@ android {
     }
     if (withZeroTier) {
         sourceSets.named("testStandard") { java.srcDir("src/testWithZeroTier/java") }
+        // The legacy preview exercises ZeroTier storage and UI, absent from the private RT trial.
+        sourceSets.named("androidTestStandard") { java.srcDir("src/androidTestWithZeroTier/java") }
     }
 
     defaultConfig {

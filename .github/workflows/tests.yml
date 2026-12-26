@@ -54,10 +54,11 @@ jobs:
         with:
           cache-read-only: ${{ github.event.repository.default_branch != github.ref_name }}
 
-      - name: Unit tests
+      - name: Unit tests and mobile instrumentation compilation
         run: |
           bash tools/gradle-ci.sh \
             :core-contract:testDebugUnitTest :ksu-client:testDebugUnitTest :core:testDebugUnitTest \
+            :mobile:compileStandardDebugAndroidTestKotlin :mobile:compileKsuDebugAndroidTestKotlin \
             :mobile:testStandardDebugUnitTest :mobile:testKsuDebugUnitTest \
             :rusttier-perapp:testDebugUnitTest :rusttier-ui:testDebugUnitTest :rusttier-sdk-ui:testDebugUnitTest \
             -PTARGET_ABI=x86_64 -PCARGO_PROFILE=debug
