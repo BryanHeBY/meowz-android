@@ -60,6 +60,10 @@ class AtomicPerAppStoreTest {
             val store = AtomicPerAppStore(file)
 
             val corruptPayloads = listOf(
+                """{"mode":"exclude"}""",
+                """{"mode":"exclude","packages":null}""",
+                """{"mode":"allow"}""",
+                """{"mode":"allow","packages":null}""",
                 "",
                 "   ",
                 """{"mode":"allow","packages":["com.example""",

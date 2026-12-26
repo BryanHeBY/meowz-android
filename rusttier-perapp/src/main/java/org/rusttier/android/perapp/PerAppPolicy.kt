@@ -114,7 +114,8 @@ data class PerAppPolicy(
                 ?: throw PerAppPolicyException("Unknown per-app routing mode: $rawMode")
 
             val parsed = LinkedHashSet<String>()
-            if (json.has("packages") && !json.isNull("packages")) {
+            // Missing All is compatible with old writers. Restricted modes always wrote an array.
+            if (mode != PerAppMode.All || json.has("packages")) {
                 val rawPackages = json.opt("packages") as? JSONArray
                     ?: throw PerAppPolicyException("Per-app packages must be a JSON array")
                 if (rawPackages.length() > MAX_PACKAGES) {

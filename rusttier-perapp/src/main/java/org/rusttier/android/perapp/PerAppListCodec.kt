@@ -5,6 +5,7 @@ package org.rusttier.android.perapp
 data class ParsedPerAppList(
     val selectionMode: PerAppSelectionMode?,
     val packages: Set<String>,
+    val invalidCount: Int = 0,
 )
 
 object PerAppListCodec {
@@ -37,10 +38,14 @@ object PerAppListCodec {
             "bypass", "exclude", "true" -> PerAppSelectionMode.Bypass to lines.drop(1)
             else -> null to lines
         }
-        val packages = rawPackages.asSequence()
-            .filter(PerAppPolicy::isValidPackageName)
-            .toSortedSet()
-        if (mode == null && packages.isEmpty()) return null
-        return ParsedPerAppList(mode, packages)
+        val packages = sortedSetOf<String>()
+        var invalid = 0
+        for (raw in rawPackages) {
+            if (PerAppPolicy.isValidPackageName(raw)) packages.add(raw) else invalid++
+            if (packages.size > PerAppPolicy.MAX_PACKAGES) return null
+        }
+        // A header alone is an explicit empty export. Non-empty but unusable input is not.
+        if (rawPackages.isNotEmpty() && packages.isEmpty()) return null
+        return ParsedPerAppList(mode, packages, invalid)
     }
 }

@@ -18,6 +18,7 @@ data class PerAppPickerState(
     val query: String = "",
     val showSystemApps: Boolean = false,
     val apps: List<InstalledApp> = emptyList(),
+    val preserveEmptyAllow: Boolean = false,
 ) {
     /** Filtered app list shared by row rendering and bulk selection menu actions. */
     val visibleApps: List<InstalledApp>
@@ -45,7 +46,11 @@ data class PerAppPickerState(
         }
 
     fun toPolicy(): PerAppPolicy =
-        PerAppPolicy.fromUiSelection(selectionMode, selected, includeRoot, allUsers)
+        if (preserveEmptyAllow && selectionMode == PerAppSelectionMode.Proxy && selected.isEmpty()) {
+            PerAppPolicy(PerAppMode.Allow, emptySet(), includeRoot, allUsers)
+        } else {
+            PerAppPolicy.fromUiSelection(selectionMode, selected, includeRoot, allUsers)
+        }
 }
 
 /** Pure helpers for mutating selected package sets. */

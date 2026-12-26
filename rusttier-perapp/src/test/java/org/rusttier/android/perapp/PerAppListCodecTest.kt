@@ -6,6 +6,28 @@ import org.junit.Test
 
 class PerAppListCodecTest {
     @Test
+    fun importCannotMistakeInvalidOrOversizeDataForAnExplicitClear() {
+        assertNull(PerAppListCodec.parse("allow\nbad/package"))
+        assertNull(PerAppListCodec.parse("exclude\nbad package"))
+        assertEquals(emptySet<String>(), PerAppListCodec.parse("bypass")!!.packages)
+        val mixed = PerAppListCodec.parse("allow\norg.test.a\nbad/package\norg.test.a")!!
+        assertEquals(1, mixed.invalidCount)
+        val full = (1..PerAppPolicy.MAX_PACKAGES).joinToString("\n") { "org.test.a$it" }
+        assertEquals(4096, PerAppListCodec.parse(full)!!.packages.size)
+        assertNull(PerAppListCodec.parse("$full\norg.test.overflow"))
+    }
+
+    @Test
+    fun savingWithoutEditingKeepsAnEmptyAllowPolicy() {
+        val restricted = PerAppPickerState(preserveEmptyAllow = true)
+        assertEquals(PerAppMode.Allow, restricted.toPolicy().mode)
+        assertEquals(PerAppMode.All, PerAppPickerState().toPolicy().mode)
+        assertEquals(PerAppMode.Exclude, restricted.copy(
+            selectionMode = PerAppSelectionMode.Bypass, selected = setOf("org.example.a"),
+        ).toPolicy().mode)
+    }
+
+    @Test
     fun encodesAndParsesKnownFormats() {
         val encoded = PerAppListCodec.encode(
             PerAppSelectionMode.Bypass,

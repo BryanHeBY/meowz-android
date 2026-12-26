@@ -169,6 +169,8 @@ fun RustTierPerAppRoute(
                 loading = false,
                 selectionMode = loadedSummary.policy.toUiSelectionMode(),
                 selected = initialSelected,
+                preserveEmptyAllow = loadedSummary.policy.mode == org.rusttier.android.perapp.PerAppMode.Allow &&
+                    loadedSummary.policy.packages.isEmpty(),
                 includeRoot = loadedSummary.policy.includeRoot,
                 allUsers = loadedSummary.policy.allUsers,
                 apps = apps,
@@ -198,9 +200,16 @@ fun RustTierPerAppRoute(
         if (!saving && !state.loading && loadError == null) {
             saving = true
             scope.launch {
-                val targetPolicy = state.toPolicy()
-                val result = host.savePolicy(targetPolicy)
-                saving = false
+                val result = try {
+                    host.savePolicy(state.toPolicy())
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Result.failure(error)
+                } finally {
+                    saving = false
+                }
+                result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
                 result.onSuccess { updated ->
                     summary = updated
                     onBack()
@@ -218,7 +227,11 @@ fun RustTierPerAppRoute(
     PerAppPickerScreen(
         state = state,
         installedPackages = installedPackages,
-        onStateChange = { state = it },
+        onStateChange = { next ->
+            state = if (next.selected != state.selected || next.selectionMode != state.selectionMode) {
+                next.copy(preserveEmptyAllow = false)
+            } else next
+        },
         onSave = saveAction,
         onBack = onBack,
         loadIcon = { pkg ->
@@ -419,7 +432,11 @@ fun PerAppPickerScreen(
                                         } else {
                                             parsed.packages
                                         }
-                                        val skipped = parsed.packages.size - applied.size
+                                        if (parsed.packages.isNotEmpty() && applied.isEmpty()) {
+                                            scope.launch { snackbarHostState.showSnackbar(importInvalidText) }
+                                            return@DropdownMenuItem
+                                        }
+                                        val skipped = parsed.invalidCount + parsed.packages.size - applied.size
                                         onStateChange(
                                             state.copy(
                                                 selectionMode = parsed.selectionMode ?: state.selectionMode,
