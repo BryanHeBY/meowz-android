@@ -15,7 +15,6 @@ SSSERVER="${SSSERVER:-ssserver}"
 PKG="${PKG:-io.github.bryanheby.meowz}"
 MAIN_ACTIVITY="${MAIN_ACTIVITY:-$PKG/io.github.bryanheby.meowz.android.MainActivity}"
 
-SS_ADDR="0.0.0.0:8388"
 SS_PASSWORD="testpassword123"
 SS_METHOD="aes-256-gcm"
 # Address the device uses to reach this host: 10.0.2.2 on the emulator's
@@ -24,10 +23,26 @@ SS_HOST_FROM_EMU="${SS_HOST_FROM_EMU:-10.0.2.2}"
 SS_PORT=8388
 SUB_PORT="${SUB_PORT:-8080}"
 PROBE_HOST=vpn-smoke.test
-PROBE_IP="${PROBE_IP:-$(python3 -c 'import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("192.0.2.1", 80)); print(s.getsockname()[0])')}"
+CONNECT_IP=192.0.2.74
+CONNECT_PORT=18080
+SS_BIND=127.0.0.1
+# Preserve the existing explicit LAN-host invocation of the SS harness.
+# The HTTP fixture is accessible only through an emulator's loopback alias.
+if [[ "$SS_HOST_FROM_EMU" != 10.0.2.2 ]]; then
+    SS_BIND=$SS_HOST_FROM_EMU
+    E2E_OUTBOUND=${E2E_OUTBOUND:-ss}
+fi
+case "${E2E_OUTBOUND:-both}" in
+    both) run_ss=true; run_http=true ;;
+    ss)   run_ss=true; run_http=false ;;
+    http) run_ss=false; run_http=true ;;
+    *) echo "Expected E2E_OUTBOUND=both, ss or http" >&2; exit 1 ;;
+esac
 SUB_DIR=$(mktemp -d "${TMPDIR:-/tmp}/meowz-e2e.XXXXXX")
 
 SSSERVER_PID=""
+ORIGIN_PID=""
+PROXY_PID=""
 HTTPD_PID=""
 EMU_PID=""
 LOGCAT_PID=""
@@ -36,7 +51,7 @@ LOGCAT_FILE="$SCRIPT_DIR/e2e-logcat.log"
 cleanup() {
     echo ""
     echo "=== Cleanup ==="
-    for pid_var in LOGCAT_PID SSSERVER_PID HTTPD_PID EMU_PID; do
+    for pid_var in LOGCAT_PID PROXY_PID SSSERVER_PID HTTPD_PID ORIGIN_PID EMU_PID; do
         pid="${!pid_var}"
         if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
             echo "Killing $pid_var (PID $pid)"
@@ -101,23 +116,65 @@ screenshot() {
 
 # Step 1: Prerequisites
 info "Step 1: Verify prerequisites"
-command -v "$SSSERVER" &>/dev/null || [[ -f "$SSSERVER" ]] || fail "ssserver not found"
 [[ -f "$APK" ]] || fail "APK not found at $APK"
 [[ "${SKIP_EMULATOR_BOOT:-}" == "true" ]] || [[ -x "$EMULATOR" ]] || command -v "$EMULATOR" &>/dev/null || fail "Emulator not found"
 [[ -x "$ADB" ]] || command -v "$ADB" &>/dev/null || fail "adb not found"
 info "All prerequisites OK."
 
-# Step 2: ssserver (plain SS, no plugin — meow-rs can't spawn v2ray-plugin on Android)
-info "Step 2: Starting ssserver on $SS_ADDR ..."
-"$SSSERVER" -v -s "$SS_ADDR" -k "$SS_PASSWORD" -m "$SS_METHOD" -U &
-SSSERVER_PID=$!
-sleep 1
-kill -0 "$SSSERVER_PID" 2>/dev/null || fail "ssserver failed to start"
-info "ssserver running (PID $SSSERVER_PID)"
+# Step 2: prepare only the requested fixtures. The host subscription,
+# probe files, and diagnostic logs have separate paths for each CI job.
+mkdir "$SUB_DIR/www"
+SS_LOG="$SUB_DIR/ss.log"
+HTTPD_LOG="$SUB_DIR/origin.log"
+PROXY_LOG="$SUB_DIR/connect.log"
+if $run_ss; then
+    command -v "$SSSERVER" &>/dev/null || [[ -f "$SSSERVER" ]] || fail "ssserver not found"
+    # Query the host route without sending a packet.
+    PROBE_IP="${PROBE_IP:-$(python3 -c 'import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("192.0.2.1", 80)); print(s.getsockname()[0])')}"
+    [[ "$PROBE_IP" != "$CONNECT_IP" ]] || fail "SS and HTTP probe destinations must differ"
+    info "Step 2: Starting ssserver on $SS_BIND:$SS_PORT ..."
+    "$SSSERVER" -v -s "$SS_BIND:$SS_PORT" -k "$SS_PASSWORD" -m "$SS_METHOD" -U >"$SS_LOG" 2>&1 &
+    SSSERVER_PID=$!
 
-# Step 3: Subscription HTTP server
-info "Step 3: Starting subscription HTTP server on port $SUB_PORT ..."
-cat > "$SUB_DIR/config.yaml" <<SUBEOF
+    # SS dials the real host address. On the emulator, serve only its
+    # synthetic payload there and keep the subscription on loopback.
+    SS_ORIGIN="$SUB_DIR/www"
+    SS_ORIGIN_LOG="$HTTPD_LOG"
+    if [[ "$PROBE_IP" != "$SS_BIND" ]]; then
+        SS_ORIGIN="$SUB_DIR/ss"
+        SS_ORIGIN_LOG="$SUB_DIR/ss-origin.log"
+        mkdir "$SS_ORIGIN"
+        python3 -u -m http.server "$SUB_PORT" --bind "$PROBE_IP" --directory "$SS_ORIGIN" >"$SS_ORIGIN_LOG" 2>&1 &
+        ORIGIN_PID=$!
+    fi
+    printf '%s\n' 'meowz-android VPN HTTP probe' > "$SS_ORIGIN/vpn-probe.txt"
+    sleep 1
+    kill -0 "$SSSERVER_PID" 2>/dev/null || { cat "$SS_LOG"; fail "ssserver failed to start"; }
+    if [[ -n "$ORIGIN_PID" ]]; then
+        kill -0 "$ORIGIN_PID" 2>/dev/null || { cat "$SS_ORIGIN_LOG"; fail "SS origin failed to start"; }
+    fi
+else
+    PROBE_IP=$CONNECT_IP
+fi
+
+if $run_http; then
+    [[ "$SS_HOST_FROM_EMU" == 10.0.2.2 ]] || fail "HTTP requires the local emulator"
+    python3 -c 'import secrets; print(secrets.token_hex(32))' > "$SUB_DIR/www/vpn-connect.txt"
+    python3 -u "$SCRIPT_DIR/http_proxy.py" "${PROXY_PORT:-0}" "$SUB_PORT" "$CONNECT_IP:$CONNECT_PORT" >"$PROXY_LOG" 2>&1 &
+    PROXY_PID=$!
+    for _ in {1..50}; do
+        grep -q '^READY ' "$PROXY_LOG" && break
+        kill -0 "$PROXY_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    PROXY_PORT=$(awk '/^READY /{print $2}' "$PROXY_LOG")
+    [[ "$PROXY_PORT" =~ ^[0-9]+$ ]] || { cat "$PROXY_LOG"; fail "HTTP fixture failed to start"; }
+fi
+
+# Step 3: both literal addresses share one TUN but different outbound
+# adapters. Keep unrelated emulator traffic away from both test servers.
+{
+    cat <<SUBEOF
 mixed-port: 7890
 mode: rule
 log-level: info
@@ -129,29 +186,44 @@ dns:
   use-hosts: true
   fake-ip-filter: [$PROBE_HOST]
   nameserver:
-    - 114.114.114.114
+    - 127.0.0.1
 proxies:
+SUBEOF
+    if $run_ss; then
+        cat <<SUBEOF
   - name: test-ss
     type: ss
     server: $SS_HOST_FROM_EMU
     port: $SS_PORT
     cipher: $SS_METHOD
     password: $SS_PASSWORD
+SUBEOF
+    fi
+    if $run_http; then
+        cat <<SUBEOF
+  - name: test-http
+    type: http
+    server: 10.0.2.2
+    port: $PROXY_PORT
+SUBEOF
+    fi
+    cat <<SUBEOF
 proxy-groups:
   - name: Proxy
     type: select
     proxies:
-      - test-ss
-rules:
-  - MATCH,test-ss
 SUBEOF
-
-printf '%s\n' 'meowz-android VPN HTTP probe' > "$SUB_DIR/vpn-probe.txt"
-HTTPD_LOG="$SUB_DIR/httpd.log"
-python3 -u -m http.server "$SUB_PORT" --directory "$SUB_DIR" >"$HTTPD_LOG" 2>&1 &
+    if $run_ss; then echo "      - test-ss"; fi
+    if $run_http; then echo "      - test-http"; fi
+    echo "rules:"
+    if $run_ss; then echo "  - IP-CIDR,$PROBE_IP/32,test-ss,no-resolve"; fi
+    if $run_http; then echo "  - IP-CIDR,$CONNECT_IP/32,test-http,no-resolve"; fi
+    echo "  - MATCH,REJECT"
+} > "$SUB_DIR/www/config.yaml"
+python3 -u -m http.server "$SUB_PORT" --bind "$SS_BIND" --directory "$SUB_DIR/www" >"$HTTPD_LOG" 2>&1 &
 HTTPD_PID=$!
 sleep 1
-kill -0 "$HTTPD_PID" 2>/dev/null || fail "HTTP server failed to start"
+kill -0 "$HTTPD_PID" 2>/dev/null || { cat "$HTTPD_LOG"; fail "HTTP server failed to start"; }
 info "Subscription HTTP server running (PID $HTTPD_PID)"
 
 # Step 4: Boot emulator
@@ -167,6 +239,10 @@ else
     sleep 5
     "$ADB" shell input keyevent KEYCODE_HOME
     sleep 2
+fi
+
+if $run_http; then
+    [[ "$("$ADB" shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]] || fail "Expected a disposable Android emulator"
 fi
 
 "$ADB" shell settings put global window_animation_scale 0
@@ -238,7 +314,7 @@ screenshot "01_init"
 sleep 2
 
 info "  Creating database with subscription profile on host..."
-SUB_YAML=$(cat "$SUB_DIR/config.yaml")
+SUB_YAML=$(cat "$SUB_DIR/www/config.yaml")
 
 # Create a fresh Room database on the host with the correct schema.
 # Schema must match core/schemas/io.github.bryanheby.meowz.android.database.PrivateDatabase/4.json —
@@ -442,7 +518,6 @@ sleep 3   # let the first flows settle once the interface exists
 screenshot "05_vpn_status"
 
 PASS=0
-TOTAL=3
 TEST_NAMES=()
 TEST_RESULTS=()
 TEST_DETAILS=()
@@ -457,47 +532,58 @@ else
     TEST_RESULTS+=("FAIL"); TEST_DETAILS+=("tun0 not found")
 fi
 
-# Check the literal-address HTTP fixture before querying its synthetic name.
-# A prior DNS answer can attach that name to the same destination in the
-# tunnel cache, but the host-side SS fixture has no resolver for *.test.
-ensure_emulator
-info "  Test 2: HTTP through the VPN..."
-HTTP_START=$(date +%s)
-HTTP_RAW_FILE="$SUB_DIR/http-response.txt"
-HTTP_NC_RC=0
-# Keep stdin open for the whole connect budget. The previous two-second EOF
-# could truncate a slow response. A single request must reach the fixture.
-"$ADB" shell "{ printf 'GET /vpn-probe.txt HTTP/1.0\r\nHost: $PROBE_IP:$SUB_PORT\r\nConnection: close\r\n\r\n'; sleep 8; } | nc -w 8 $PROBE_IP $SUB_PORT" \
-    >"$HTTP_RAW_FILE" 2>"$SUB_DIR/http-error.txt" || HTTP_NC_RC=$?
-HTTP_END=$(date +%s)
-HTTP_STATUS=$(head -n 1 "$HTTP_RAW_FILE" | tr -d '\r')
-HTTP_BYTES=$(wc -c < "$HTTP_RAW_FILE" | tr -d ' ')
-HTTP_ELAPSED=$((HTTP_END - HTTP_START))
-SINCE_TUN="unknown"
-if [[ -n "$TUN_UP_AT" ]]; then
-    SINCE_TUN="$((HTTP_START - TUN_UP_AT))s"
+# Probe both literal addresses before the DNS lookup. Otherwise the name
+# cache can attach *.test to an address supplied to the proxy.
+probe_vpn() {
+    local adapter=$1 host=$2 port=$3 file=$4 expected=$5 origin_log=$6
+    local output="$SUB_DIR/$adapter-response" errors="$SUB_DIR/$adapter-error"
+    local start elapsed status bytes rc=0 proof=false
+    ensure_emulator
+    info "Testing $adapter outbound through the VPN..."
+    start=$(date +%s)
+    # Keep stdin open for the connect budget. A single request must elicit
+    # the full response and an independent receipt from the chosen adapter.
+    "$ADB" shell "{ printf 'GET /$file HTTP/1.0\r\nHost: $host:$port\r\nConnection: close\r\n\r\n'; sleep 8; } | nc -w 8 $host $port" \
+        >"$output" 2>"$errors" || rc=$?
+    elapsed=$(( $(date +%s) - start ))
+    status=$(head -n 1 "$output" | tr -d '\r')
+    bytes=$(wc -c <"$expected" | tr -d ' ')
+    if [[ "$adapter" == SS ]]; then
+        # ssserver's own verbose log ties this literal destination to the
+        # encrypted transport. A direct HTTP success alone is insufficient.
+        if grep -F 'established tcp tunnel ' "$SS_LOG" | grep -F " <-> $host:$port " >/dev/null &&
+            grep -Fq '"GET /vpn-probe.txt HTTP/1.0" 200 ' "$origin_log"; then
+            proof=true
+        fi
+    elif grep -Fxq "CONNECT $host:$port GET /$file bytes=$bytes" "$PROXY_LOG" &&
+        grep -Fq '"GET /vpn-connect.txt HTTP/1.1" 200 ' "$origin_log"; then
+        proof=true
+    fi
+
+    TEST_NAMES+=("VPN $adapter egress")
+    if [[ "$rc" == 0 && "$status" =~ ^HTTP/1\.[01]\ 200\  && "$proof" == true ]] &&
+        sed '1,/^\r\{0,1\}$/d' "$output" | cmp -s - "$expected"; then
+        TEST_RESULTS+=("PASS"); TEST_DETAILS+=("$bytes B verified"); PASS=$((PASS + 1))
+    else
+        TEST_RESULTS+=("FAIL"); TEST_DETAILS+=("rc=$rc proof=$proof")
+        info "  $adapter diagnostics: elapsed=${elapsed}s tun_up=${TUN_UP_AT:-unknown} status=${status:-none}"
+        head -n 5 "$errors" || true
+        head -n 20 "$output" || true
+        tail -n 12 "$origin_log" || true
+        if [[ "$adapter" == SS ]]; then tail -n 12 "$SS_LOG"; else tail -n 12 "$PROXY_LOG"; fi
+        grep -iE 'vpn-smoke|vpn-probe|test-ss|test-http|MATCH|dial' "$LOGCAT_FILE" | tail -n 20 || true
+    fi
+}
+
+if $run_ss; then
+    probe_vpn SS "$PROBE_IP" "$SUB_PORT" vpn-probe.txt "$SS_ORIGIN/vpn-probe.txt" "$SS_ORIGIN_LOG"
 fi
-TEST_NAMES+=("VPN HTTP response")
-if [[ "$HTTP_NC_RC" == 0 && "$HTTP_STATUS" =~ ^HTTP/1\.[01]\ 200\  ]] &&
-    sed '1,/^\r\{0,1\}$/d' "$HTTP_RAW_FILE" | cmp -s - "$SUB_DIR/vpn-probe.txt" &&
-    grep -Fq '"GET /vpn-probe.txt HTTP/1.0" 200 ' "$HTTPD_LOG"; then
-    TEST_RESULTS+=("PASS"); TEST_DETAILS+=("local fixture returned"); PASS=$((PASS + 1))
-else
-    TEST_RESULTS+=("FAIL"); TEST_DETAILS+=("rc=$HTTP_NC_RC status=${HTTP_STATUS:-none} len=$HTTP_BYTES")
-    info "  HTTP probe diagnostics: nc_rc=$HTTP_NC_RC elapsed=${HTTP_ELAPSED}s since_tun_up=$SINCE_TUN status='${HTTP_STATUS:-none}' bytes=$HTTP_BYTES"
-    head -n 5 "$SUB_DIR/http-error.txt" | sed 's/^/    /' || true
-    info "  HTTP raw response (first 20 lines):"
-    head -n 20 "$HTTP_RAW_FILE" | sed 's/^/    /' || true
-    info "  Fixture HTTP server log (matching /vpn-probe.txt):"
-    grep -n "vpn-probe" "$HTTPD_LOG" | sed 's/^/    /' || info "    (no /vpn-probe.txt request received by fixture server)"
-    info "  Fixture HTTP server tail:"
-    tail -n 20 "$HTTPD_LOG" | sed 's/^/    /' || true
-    info "  Recent proxy/tunnel logcat lines:"
-    grep -iE "vpn-smoke|vpn-probe|test-ss|MATCH|dial" "$LOGCAT_FILE" | tail -n 20 | sed 's/^/    /' || true
+if $run_http; then
+    probe_vpn HTTP "$CONNECT_IP" "$CONNECT_PORT" vpn-connect.txt "$SUB_DIR/www/vpn-connect.txt" "$HTTPD_LOG"
 fi
 
 ensure_emulator
-info "  Test 3: DNS resolution..."
+info "Testing DNS resolution..."
 DNS_OUT=$("$ADB" shell "ping -c 1 -W 5 $PROBE_HOST 2>&1" || true)
 TEST_NAMES+=("DNS resolution")
 if grep -Fq "PING $PROBE_HOST ($PROBE_IP)" <<< "$DNS_OUT"; then
@@ -514,6 +600,7 @@ if [[ -n "$LOGCAT_PID" ]] && kill -0 "$LOGCAT_PID" 2>/dev/null; then
 fi
 
 # Print results table
+TOTAL=${#TEST_NAMES[@]}
 echo ""
 echo "+-----+--------------------+--------+------------------------+"
 echo "| #   | Test               | Result | Details                |"

@@ -158,6 +158,7 @@ jobs:
 
       - name: Run E2E tests
         env:
+          E2E_OUTBOUND: both
           SKIP_EMULATOR_BOOT: "true"
           APK: mobile/build/outputs/apk/standard/debug/mobile-standard-debug.apk
         run: ADB=$ANDROID_HOME/platform-tools/adb EMULATOR=$ANDROID_HOME/emulator/emulator SSSERVER=$HOME/.local/bin/ssserver ./test-e2e.sh
