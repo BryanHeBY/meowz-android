@@ -8,4 +8,5 @@
     <string name="profile_restored_validation">Revision %2$d failed validation. Previous config restored as %1$d.</string>
     <string name="profile_restored_start">Revision %2$d failed to start. Previous config restored as %1$d.</string>
     <string name="profile_last_applied">Last applied revision %1$d</string>
+    <string name="traffic_clear_failed">Could not clear traffic details. Try again.</string>
 </resources>

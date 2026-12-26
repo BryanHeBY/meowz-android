@@ -8,4 +8,5 @@
     <string name="profile_restored_validation">第 %2$d 版校验未通过，已恢复旧配置并存为第 %1$d 版</string>
     <string name="profile_restored_start">第 %2$d 版启动失败，已恢复旧配置并存为第 %1$d 版</string>
     <string name="profile_last_applied">上次应用的是第 %1$d 版</string>
+    <string name="traffic_clear_failed">清空流量详情失败，请重试。</string>
 </resources>

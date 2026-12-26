@@ -5,6 +5,7 @@ import io.github.bryanheby.meowz.android.traffic.TrafficReport
 import io.github.bryanheby.meowz.android.traffic.TrafficRow
 import java.io.IOException
 import java.time.LocalDate
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,7 +39,7 @@ class TrafficDetailsViewModelTest {
     private val labels = MutableStateFlow<Map<String, String>>(emptyMap())
     private val labelRequests = mutableListOf<String>()
 
-    private val today = LocalDate.of(2026, 1, 15)
+    private var today = LocalDate.of(2026, 1, 15)
 
     @Before
     fun setUp() {
@@ -65,13 +66,18 @@ class TrafficDetailsViewModelTest {
         filter: TrafficFilter = TrafficFilter(),
         period: TrafficPeriod = TrafficPeriod.Today,
         by: TrafficGroup = TrafficGroup.Host,
+        appRead: CompletableDeferred<Unit>? = null,
+        clearResult: Boolean = true,
     ): TrafficDetailsViewModel {
         val vm = TrafficDetailsViewModel(
             filter = filter,
             period = period,
             by = by,
-            read = { from, to, group, f -> read(from, to, group, f) },
-            clearLedger = { clears += 1; true },
+            read = { from, to, group, f ->
+                if (group == TrafficGroup.App) appRead?.await()
+                read(from, to, group, f)
+            },
+            clearLedger = { clears += 1; clearResult },
             appLabels = labels,
             requestAppLabels = { labelRequests += it },
             today = { today },
@@ -181,6 +187,47 @@ class TrafficDetailsViewModelTest {
         runCurrent()
         assertEquals("Host-2", vm.uiState.value.report?.rows?.single()?.name)
         assertEquals("gone", vm.uiState.value.error)
+    }
+
+    @Test
+    fun `a blocked or superseded app read cannot reuse host rows`() = runTest {
+        val blocked = CompletableDeferred<Unit>()
+        val vm = viewModel(appRead = blocked)
+        val old = vm.uiState.value.report!!.rows.single()
+        vm.onGroupChange(TrafficGroup.App)
+        assertEquals(false, vm.canOpen(TrafficGroup.Host, old))
+        runCurrent()
+        assertEquals(TrafficGroup.App, vm.uiState.value.by)
+        assertNull(vm.uiState.value.report)
+        vm.onGroupChange(TrafficGroup.Policy)
+        runCurrent()
+        blocked.complete(Unit)
+        runCurrent()
+        assertEquals("Policy-2", vm.uiState.value.report!!.rows.single().name)
+    }
+
+    @Test
+    fun `yesterday is not a cache for a failed poll today`() = runTest {
+        val vm = viewModel()
+        val old = vm.uiState.value.report!!.rows.single()
+        today = today.plusDays(1)
+        assertEquals(false, vm.canOpen(TrafficGroup.Host, old))
+        failure = IOException("locked")
+        advanceTimeBy(TrafficDetailsViewModel.POLL_INTERVAL_MS)
+        runCurrent()
+        assertNull(vm.uiState.value.report)
+        assertEquals("locked", vm.uiState.value.error)
+    }
+
+    @Test
+    fun `clear returning false keeps the report and exposes a retryable failure`() = runTest {
+        val vm = viewModel(clearResult = false)
+        val old = vm.uiState.value.report
+        vm.clear()
+        runCurrent()
+        assertEquals(true, vm.uiState.value.clearFailed)
+        assertEquals(old, vm.uiState.value.report)
+        assertEquals(1, reads.size)
     }
 
     @Test

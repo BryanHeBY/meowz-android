@@ -5,7 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.bryanheby.meowz.android.traffic.TrafficGroup
 import io.github.bryanheby.meowz.android.traffic.TrafficReport
-import java.io.IOException
+import io.github.bryanheby.meowz.android.traffic.TrafficRow
+import kotlinx.coroutines.CancellationException
 import java.time.LocalDate
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -72,10 +73,13 @@ data class TrafficDetailsUiState(
     val groups: List<TrafficGroup> = TrafficGroup.entries,
     /** Null until the first read. */
     val report: TrafficReport? = null,
-    /** Why the ledger could not be read; shown only while there is no report. */
+    /** Last read error, including a failed refresh of a cached report. */
     val error: String? = null,
     /** The names of the apps on the page, by package, as they resolve. */
     val appLabels: Map<String, String> = emptyMap(),
+    val clearFailed: Boolean = false,
+    internal val requestId: Long = 0,
+    internal val days: Pair<Long, Long>? = null,
 )
 
 /**
@@ -103,69 +107,93 @@ class TrafficDetailsViewModel(
         const val POLL_INTERVAL_MS = 15_000L
     }
 
-    private val selectedPeriod = MutableStateFlow(period)
-    private val selectedGroup = MutableStateFlow(by.takeIf { it in filter.groups } ?: filter.groups.first())
-    private val reloads = MutableStateFlow(0)
+    private data class Request(val period: TrafficPeriod, val by: TrafficGroup, val filter: TrafficFilter, val id: Long)
+    private data class Read(
+        val request: Request,
+        val days: Pair<Long, Long>,
+        val report: TrafficReport? = null,
+        val error: String? = null,
+    )
 
-    private data class Read(val report: TrafficReport?, val error: String?)
+    private val selection = MutableStateFlow(Request(period, by.takeIf { it in filter.groups } ?: filter.groups.first(), filter, 0))
+    private val clearFailed = MutableStateFlow(false)
+    private var clearing = false
 
-    private val reads = combine(selectedPeriod, selectedGroup, reloads) { period, by, _ -> period to by }
-        .transformLatest { (period, by) ->
-            // A failed poll keeps the last report of this period and grouping.
-            var last: TrafficReport? = null
-            while (true) {
-                val (from, to) = period.range(today())
-                val result = try {
-                    read(from, to, by, filter).also { report ->
-                        last = report
-                        if (by == TrafficGroup.App) requestAppLabels(report.rows.map { it.name })
-                    }.let { Read(it, null) }
-                } catch (e: IOException) {
-                    Read(last, e.message ?: e.toString())
-                }
-                emit(result)
-                delay(pollIntervalMs)
+    private val reads = selection.transformLatest { request ->
+        var last: Read? = null
+        while (true) {
+            val days = request.period.range(today())
+            val cached = last?.takeIf { it.days == days }
+            if (cached == null) emit(Read(request, days))
+            val result = try {
+                val report = read(days.first, days.second, request.by, request.filter)
+                Read(request, days, report)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Read(request, days, cached?.report, e.message ?: e.javaClass.simpleName)
             }
+            if (request != selection.value) return@transformLatest
+            if (days != request.period.range(today())) continue
+            if (request.by == TrafficGroup.App && result.error == null) {
+                requestAppLabels(result.report!!.rows.map { it.name })
+            }
+            last = result
+            emit(result)
+            delay(pollIntervalMs)
         }
+    }
 
     init {
-        // The page is named after the app it was opened from.
         filter.app?.let { requestAppLabels(listOf(it)) }
     }
 
     val uiState: StateFlow<TrafficDetailsUiState> = combine(
-        selectedPeriod,
-        selectedGroup,
-        reads,
-        appLabels,
-    ) { period, by, read, labels ->
+        selection, reads, appLabels, clearFailed,
+    ) { request, read, labels, failed ->
+        val current = read.takeIf { it.request == request && it.days == request.period.range(today()) }
         TrafficDetailsUiState(
-            period = period,
-            by = by,
-            groups = filter.groups,
-            report = read.report,
-            error = read.error,
-            appLabels = labels,
+            period = request.period, by = request.by, groups = filter.groups,
+            report = current?.report, error = current?.error, appLabels = labels, clearFailed = failed,
+            requestId = request.id, days = current?.days,
         )
     }.stateIn(
         viewModelScope,
-        SharingStarted.WhileSubscribed(5_000),
-        TrafficDetailsUiState(period = selectedPeriod.value, by = selectedGroup.value, groups = filter.groups),
+        SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0),
+        TrafficDetailsUiState(period = period, by = selection.value.by, groups = filter.groups),
     )
 
+    /** A click queued while the old frame is still on screen must not open a new filter. */
+    fun canOpen(group: TrafficGroup, row: TrafficRow): Boolean {
+        val current = selection.value
+        val shown = uiState.value
+        return current.id == shown.requestId && current.by == group &&
+            shown.days == current.period.range(today()) && shown.report?.rows?.contains(row) == true
+    }
+
     fun onPeriodChange(period: TrafficPeriod) {
-        selectedPeriod.value = period
+        selection.update { if (it.period == period) it else it.copy(period = period, id = it.id + 1) }
     }
 
     fun onGroupChange(group: TrafficGroup) {
-        if (group in filter.groups) selectedGroup.value = group
+        if (group in filter.groups) selection.update { if (it.by == group) it else it.copy(by = group, id = it.id + 1) }
     }
 
-    /** Deletes the whole ledger, every period and filter, then reads again. */
     fun clear() {
+        if (clearing) return
+        clearing = true
         viewModelScope.launch {
-            clearLedger()
-            reloads.update { it + 1 }
+            try {
+                val cleared = clearLedger()
+                clearFailed.value = !cleared
+                if (cleared) selection.update { it.copy(id = it.id + 1) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                clearFailed.value = true
+            } finally {
+                clearing = false
+            }
         }
     }
 }

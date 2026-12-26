@@ -182,6 +182,9 @@ fun LazyListScope.trafficDetails(
             )
         }
     }
+    if (state.clearFailed) {
+        item(key = "ledger_clear_failed") { Hint(stringResource(R.string.traffic_clear_failed)) }
+    }
     item(key = "ledger_summary") {
         Summary(report)
     }

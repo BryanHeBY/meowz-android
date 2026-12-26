@@ -925,7 +925,9 @@ private fun TrafficRoute(route: Dest.Traffic, onOpen: (Dest.TrafficDetails) -> U
             contentPadding = padding,
             onPeriodChange = details::onPeriodChange,
             onGroupChange = details::onGroupChange,
-            onOpen = { group, row -> trafficDrillDown(details.filter, detailsState.period, group, row.name)?.let(onOpen) },
+            onOpen = { group, row ->
+                if (details.canOpen(group, row)) trafficDrillDown(details.filter, detailsState.period, group, row.name)?.let(onOpen)
+            },
         )
     }
 }
@@ -952,7 +954,9 @@ private fun TrafficDetailsRoute(
             contentPadding = padding,
             onPeriodChange = viewModel::onPeriodChange,
             onGroupChange = viewModel::onGroupChange,
-            onOpen = { group, row -> trafficDrillDown(filter, state.period, group, row.name)?.let(onOpen) },
+            onOpen = { group, row ->
+                if (viewModel.canOpen(group, row)) trafficDrillDown(filter, state.period, group, row.name)?.let(onOpen)
+            },
             filter = filter,
             opened = opened,
         )
