@@ -7,7 +7,12 @@ import io.github.bryanheby.meowz.android.aidl.VpnTunAddresses
 import io.github.bryanheby.meowz.android.contract.KsuCapabilitiesSnapshot
 import io.github.bryanheby.meowz.android.contract.KsuConnectionStatus
 import io.github.bryanheby.meowz.android.contract.KsuDaemonSnapshot
+import io.github.bryanheby.meowz.android.contract.KsuLanInterface
+import io.github.bryanheby.meowz.android.contract.KsuLanPolicy
+import io.github.bryanheby.meowz.android.contract.KsuLanSelection
+import io.github.bryanheby.meowz.android.contract.KsuLanSnapshot
 import io.github.bryanheby.meowz.android.contract.KsuProxyMode
+import io.github.bryanheby.meowz.android.contract.KsuStartupPhase
 import io.github.bryanheby.meowz.android.contract.ProfileRecord
 import io.github.bryanheby.meowz.android.diagnostics.FaultEvent
 import io.github.bryanheby.meowz.android.diagnostics.FaultKind
@@ -72,6 +77,12 @@ data class KsuRuntimeDto(
     val lastError: String? = null,
     val lastErrorCode: String? = null,
     val pendingCleanup: List<String> = emptyList(),
+    val startupPhase: String = "",
+    val retryAttempt: Int = 0,
+    val retryInSeconds: Int = 0,
+    // A missing field denotes a legacy daemon. An empty array means the daemon
+    // supports scoped LAN access but has no current interfaces to report.
+    val lanInterfaces: List<KsuLanInterface>? = null,
 ) {
     fun toServiceState(): ServiceState = when (state.lowercase()) {
         "idle" -> ServiceState.Idle
@@ -80,6 +91,30 @@ data class KsuRuntimeDto(
         "stopping" -> ServiceState.Stopping
         "stopped" -> ServiceState.Stopped
         else -> ServiceState.Stopped
+    }
+
+    // A stale retry counter must never make a connected or stopped engine cancellable.
+    fun startup(): KsuStartupPhase = when (toServiceState()) {
+        ServiceState.Connecting -> when (startupPhase) {
+            "waiting_network" -> KsuStartupPhase.WAITING_NETWORK
+            "retrying" -> KsuStartupPhase.RETRYING
+            else -> KsuStartupPhase.NONE
+        }
+        ServiceState.Stopped -> when (startupPhase) {
+            "failed" -> KsuStartupPhase.FAILED
+            "recovery_blocked" -> KsuStartupPhase.RECOVERY_BLOCKED
+            else -> KsuStartupPhase.NONE
+        }
+        else -> KsuStartupPhase.NONE
+    }
+
+    // New daemons send a stable code. Never render their diagnostic text in
+    // the shared VPN error strip, particularly during a recoverable retry.
+    fun legacyError(): String? = lastError.takeIf { startupPhase.isBlank() }
+
+    fun commandError(): String? = when (startup()) {
+        KsuStartupPhase.FAILED, KsuStartupPhase.RECOVERY_BLOCKED -> "startup_failed"
+        else -> legacyError()
     }
 }
 
@@ -131,6 +166,9 @@ data class KsuSettingsDto(
     val mixedPort: Int = 7890,
     val tproxyPort: Int = 7893,
     val allowLan: Boolean = false,
+    val lanInterfaces: List<KsuLanSelection> = emptyList(),
+    val forwardEnabled: Boolean = false,
+    val forwardInterfaces: List<KsuLanSelection> = emptyList(),
     val routeMode: String? = null,
     val perApp: KsuPerAppDto = KsuPerAppDto(),
     val tunAddressPlan: KsuTunPlanDto? = null,
@@ -172,7 +210,7 @@ data class KsuStatusResponse(
     val selectedProfileId: Long? = null,
     val applyError: String? = null,
 ) {
-    fun toDaemonSnapshot(socketPath: String): KsuDaemonSnapshot = KsuDaemonSnapshot(
+    fun toDaemonSnapshot(socketPath: String, binding: Long = 0): KsuDaemonSnapshot = KsuDaemonSnapshot(
         connectionStatus = KsuConnectionStatus.Connected,
         daemonVersion = daemonVersion,
         engineVersion = engineVersion,
@@ -189,9 +227,21 @@ data class KsuStatusResponse(
         systemProxyAutoSet = settings.systemProxyAutoSet,
         systemProxyApplied = runtime.systemProxyApplied,
         allowLan = settings.allowLan,
+        lan = runtime.lanInterfaces?.let {
+            KsuLanSnapshot(
+                explicit = KsuLanPolicy(settings.allowLan, settings.lanInterfaces),
+                forward = KsuLanPolicy(settings.forwardEnabled, settings.forwardInterfaces),
+                interfaces = it,
+                configuredMixedPort = settings.mixedPort,
+                binding = binding,
+            )
+        },
         capabilities = capabilities.toModel(),
-        lastError = runtime.lastError,
+        lastError = runtime.legacyError(),
         lastErrorCode = runtime.lastErrorCode,
+        startupPhase = runtime.startup(),
+        retryAttempt = if (runtime.startup().waiting) runtime.retryAttempt.coerceAtLeast(0) else 0,
+        retryInSeconds = if (runtime.startup().waiting) runtime.retryInSeconds.coerceAtLeast(0) else 0,
         pendingCleanup = runtime.pendingCleanup,
         selectedProfileId = selectedProfileId,
     )
@@ -215,7 +265,11 @@ data class KsuSettingsPatch(
     val systemProxyAutoSet: Boolean? = null,
     val mixedPort: Int? = null,
     val tproxyPort: Int? = null,
-    val allowLan: Boolean? = null,
+    // Old daemons interpret allowLan=true as a wildcard. Never send that key.
+    val explicitEnabled: Boolean? = null,
+    val lanInterfaces: List<KsuLanSelection>? = null,
+    val forwardEnabled: Boolean? = null,
+    val forwardInterfaces: List<KsuLanSelection>? = null,
     val routeMode: String? = null,
     val clearRouteMode: Boolean? = null,
     val perApp: KsuPerAppDto? = null,

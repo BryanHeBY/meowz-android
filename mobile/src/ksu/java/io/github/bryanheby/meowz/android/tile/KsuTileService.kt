@@ -14,6 +14,7 @@ import io.github.bryanheby.meowz.android.R
 import io.github.bryanheby.meowz.android.contract.KsuConnectionStatus
 import io.github.bryanheby.meowz.android.contract.KsuDaemonSnapshot
 import io.github.bryanheby.meowz.android.contract.KsuProxyMode
+import io.github.bryanheby.meowz.android.ui.titleRes
 import io.github.bryanheby.meowz.android.vpn.ServiceState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -76,6 +77,11 @@ internal data class KsuTileStatus(
     private val reachable get() = daemon.connectionStatus == KsuConnectionStatus.Connected
 
     fun look(): KsuTileLook {
+        if (reachable && pendingStart != false) {
+            daemon.startupPhase.titleRes()?.let {
+                return KsuTileLook(if (daemon.startupPhase.waiting) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE, it)
+            }
+        }
         if (reachable && daemon.pendingCleanup.isNotEmpty()) {
             return KsuTileLook(Tile.STATE_INACTIVE, R.string.ksu_cleanup_pending)
         }

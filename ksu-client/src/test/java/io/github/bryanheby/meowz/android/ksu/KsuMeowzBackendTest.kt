@@ -1,7 +1,11 @@
 package io.github.bryanheby.meowz.android.ksu
 
 import io.github.bryanheby.meowz.android.contract.KsuConnectionStatus
+import io.github.bryanheby.meowz.android.contract.KsuLanMode
+import io.github.bryanheby.meowz.android.contract.KsuLanPolicy
+import io.github.bryanheby.meowz.android.contract.KsuLanSelection
 import io.github.bryanheby.meowz.android.contract.KsuProxyMode
+import io.github.bryanheby.meowz.android.contract.KsuStartupPhase
 import io.github.bryanheby.meowz.android.preference.ThemeMode
 import io.github.bryanheby.meowz.android.repo.PerAppConfig
 import io.github.bryanheby.meowz.android.repo.PerAppMode
@@ -20,6 +24,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.jsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -66,6 +71,115 @@ class KsuMeowzBackendTest {
         scope.cancel()
         server.shutdown()
         okHttp.dispatcher.executorService.shutdownNow()
+    }
+
+    @Test
+    fun `only selected interfaces are written and active addresses come from the daemon`() = runBlocking {
+        val readback = """{"pid":19,"revision":3,"settings":{"mixedPort":7788,"forwardEnabled":true,
+            "forwardInterfaces":[{"name":"ap0"}]},"runtime":{"state":"connected","actualPorts":{"mixedPort":7890},
+            "lanInterfaces":[{"name":"lxcbr0","kind":"lxc","index":42,"addresses":["10.10.4.1/24"],
+              "explicitError":"waiting_address"},{"name":"ap0","kind":"hotspot","forwarding":true}]}}"""
+        server.enqueue(MockResponse().setBody(readback))
+        val base = backend.refreshNetworkStatus().getOrThrow()
+        val network = requireNotNull(base.lan)
+        assertEquals(7788, network.configuredMixedPort)
+        assertEquals(7890, base.mixedPort)
+        assertTrue(network.interfaces.last().forwarding)
+        assertTrue(network.interfaces.first().listening.isEmpty())
+        val rule = KsuLanSelection("lxcbr0", listOf("10.10.4.2/32", "fd00::/64"))
+        val update = KsuLanPolicy(true, listOf(rule))
+        server.enqueue(MockResponse().setBody(
+            """{"pid":19,"revision":4,"settings":{"allowLan":true,"lanInterfaces":[
+               {"name":"lxcbr0","sources":["10.10.4.2/32","fd00::/64"]}],"forwardEnabled":true,
+               "forwardInterfaces":[{"name":"ap0"}]},"runtime":{"state":"connected","lanInterfaces":[
+               {"name":"lxcbr0","kind":"lxc","index":44,"addresses":["10.10.4.1/24"],"listening":["10.10.4.1"]}]}}""",
+        ))
+        val result = backend.setLanPolicy(base, KsuLanMode.EXPLICIT, update).getOrThrow()
+        val status = requireNotNull(result.lan)
+        assertEquals(update, status.explicit)
+        assertEquals(network.forward, status.forward)
+        assertEquals(44, status.interfaces.single().index)
+        assertEquals(listOf("10.10.4.1"), status.interfaces.single().listening)
+        assertEquals("GET", server.takeRequest().method)
+        val write = server.takeRequest()
+        assertEquals("PATCH", write.method)
+        val body = KsuJson.parseToJsonElement(write.body.readUtf8()).jsonObject
+        assertEquals(setOf("expectedRevision", "explicitEnabled", "lanInterfaces"), body.keys)
+        assertEquals("3", body["expectedRevision"].toString())
+        assertEquals("""[{"name":"lxcbr0","sources":["10.10.4.2/32","fd00::/64"]}]""", body["lanInterfaces"].toString())
+    }
+
+    @Test
+    fun `legacy daemon missing LAN capability or missing selection cannot open wildcard access`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"pid":2,"settings":{"allowLan":true}}"""))
+        val legacy = backend.refreshNetworkStatus().getOrThrow()
+        assertNull(legacy.lan)
+        assertTrue(backend.setAllowLan(true).isFailure)
+        server.enqueue(MockResponse().setBody(
+            """{"pid":2,"settings":{"allowLan":true},"runtime":{"desiredMode":"tun","lanInterfaces":[]}}""",
+        ))
+        val migrate = backend.refreshNetworkStatus().getOrThrow()
+        assertTrue(requireNotNull(migrate.lan).explicit.enabled)
+        assertTrue(backend.setAllowLan(true).isFailure)
+        val tproxy = KsuLanPolicy(true, listOf(KsuLanSelection("lxcbr0")))
+        assertTrue(backend.setLanPolicy(migrate, KsuLanMode.FORWARD, tproxy).isFailure)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `LAN receipts tolerate normalized addresses but missing readback is never successful`() = runBlocking {
+        val policy = KsuLanPolicy(true, listOf(
+            KsuLanSelection("wl0", listOf("fd00:0:0:0:0:0:0:0/64", "10.0.0.0/24")),
+            KsuLanSelection("ap0"),
+        ))
+        val normalized = KsuLanPolicy(true, listOf(
+            KsuLanSelection("ap0"),
+            KsuLanSelection("wl0", listOf("10.0.0.0/24", "fd00::/64")),
+        ))
+        assertTrue(normalized.matches(policy))
+        assertTrue(!normalized.matches(policy.copy(enabled = false)))
+        assertTrue(!normalized.matches(policy.copy(interfaces = listOf(KsuLanSelection("wl0")))))
+        server.enqueue(MockResponse().setBody("""{"pid":21,"revision":1,"runtime":{"lanInterfaces":[]}}"""))
+        val base = backend.refreshNetworkStatus().getOrThrow()
+        server.enqueue(MockResponse().setBody("""{"pid":21,"revision":2,"settings":{"allowLan":true}}"""))
+        assertTrue(backend.setLanPolicy(base, KsuLanMode.EXPLICIT, policy).isFailure)
+        assertNull(backend.snapshot.value.lan)
+    }
+
+    @Test
+    fun `forward edit refuses revision conflict refreshes latest selection and never mutates the explicit proxy`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"pid":1,"revision":3,"runtime":{"lanInterfaces":[]}}"""))
+        val base = backend.refreshNetworkStatus().getOrThrow()
+        server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":"revision_conflict"}"""))
+        server.enqueue(MockResponse().setBody(
+            """{"pid":1,"revision":4,"settings":{"forwardInterfaces":[{"name":"new"}]},"runtime":{"lanInterfaces":[]}}""",
+        ))
+        val update = KsuLanPolicy(true, listOf(KsuLanSelection("lxcbr0")))
+        val conflict = backend.setLanPolicy(base, KsuLanMode.FORWARD, update)
+        assertTrue(conflict.exceptionOrNull() is KsuRevisionConflictException)
+        assertEquals("new", backend.snapshot.value.lan?.forward?.interfaces?.single()?.name)
+        assertEquals(3, server.requestCount)
+        assertEquals("GET", server.takeRequest().method)
+        val body = KsuJson.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals(setOf("expectedRevision", "forwardEnabled", "forwardInterfaces"), body.keys)
+        assertEquals("GET", server.takeRequest().method)
+    }
+
+    @Test
+    fun `lost interface keeps desired policy and a restarted daemon cannot reuse its editor`() = runBlocking {
+        val settings = """{"forwardEnabled":true,"forwardInterfaces":[{"name":"lxcbr0"}]}"""
+        server.enqueue(MockResponse().setBody("""{"pid":1,"settings":$settings,"runtime":{"lanInterfaces":[
+            {"name":"lxcbr0","index":5,"forwarding":true}]}}"""))
+        val first = backend.refreshNetworkStatus().getOrThrow()
+        server.enqueue(MockResponse().setBody("""{"pid":1,"settings":$settings,"runtime":{"lanInterfaces":[]}}"""))
+        val second = backend.refreshNetworkStatus().getOrThrow()
+        val network = requireNotNull(second.lan)
+        assertEquals(first.lan?.forward, network.forward)
+        assertTrue(network.interfaces.isEmpty())
+        server.enqueue(MockResponse().setBody("""{"pid":2,"settings":$settings,"runtime":{"lanInterfaces":[]}}"""))
+        backend.refreshNetworkStatus().getOrThrow()
+        assertTrue(backend.setLanPolicy(second, KsuLanMode.FORWARD, network.forward.copy(enabled = false)).isFailure)
+        assertEquals(3, server.requestCount)
     }
 
     @Test
@@ -481,6 +595,121 @@ class KsuMeowzBackendTest {
         withTimeout(timeoutMs) {
             inst.state.first { it == target }
         }
+    }
+
+    @Test
+    fun `boot waiting and retry are polled to connected without sending a start or leaking diagnostics`() = runBlocking {
+        val polls = AtomicInteger()
+        val mutations = AtomicInteger()
+        val advance = CountDownLatch(1)
+        val succeed = CountDownLatch(1)
+        val (srv, inst) = newFastBackend(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/ksu/status" -> {
+                    val response = when (polls.incrementAndGet()) {
+                        1 -> """{"state":"connecting","startupPhase":"waiting_network","lastErrorCode":"network_unavailable"}"""
+                        2 -> {
+                            advance.await(5, TimeUnit.SECONDS)
+                            """{"state":"connecting","startupPhase":"retrying","retryAttempt":2,"retryInSeconds":5,
+                                "lastErrorCode":"network_changed","lastError":"https://example.invalid/?key=secret"}"""
+                        }
+                        else -> {
+                            succeed.await(5, TimeUnit.SECONDS)
+                            """{"state":"connected","runId":"boot-ok","actualMode":"tproxy"}"""
+                        }
+                    }
+                    MockResponse().setBody("""{"runtime":$response}""")
+                }
+                "/ksu/profiles" -> MockResponse().setBody("""{"profiles":[]}""")
+                else -> {
+                    mutations.incrementAndGet()
+                    MockResponse().setResponseCode(404)
+                }
+            }
+        })
+        try {
+            inst.refresh()
+            withTimeout(3_000L) { inst.snapshot.first { it.startupPhase == KsuStartupPhase.WAITING_NETWORK } }
+            awaitState(inst, ServiceState.Connecting)
+            advance.countDown()
+            val retry = withTimeout(3_000L) { inst.snapshot.first { it.startupPhase == KsuStartupPhase.RETRYING } }
+            assertEquals(2, retry.retryAttempt)
+            assertEquals(5, retry.retryInSeconds)
+            assertEquals("network_changed", retry.lastErrorCode)
+            assertNull(retry.lastError)
+            assertNull(inst.serviceIssue.value)
+            succeed.countDown()
+            awaitState(inst, ServiceState.Connected)
+            assertEquals(KsuStartupPhase.NONE, inst.snapshot.value.startupPhase)
+            assertEquals(0, inst.snapshot.value.retryAttempt)
+            assertEquals(0, inst.snapshot.value.retryInSeconds)
+            assertNull(inst.snapshot.value.lastErrorCode)
+            assertNull(inst.serviceIssue.value)
+            assertEquals(0, mutations.get())
+        } finally {
+            advance.countDown()
+            succeed.countDown()
+            srv.shutdown()
+        }
+    }
+
+    @Test
+    fun `retry accepted by daemon can be stopped without waiting for a delayed poll`() = runBlocking {
+        val delayed = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val stops = AtomicInteger()
+        val (srv, inst) = newFastBackend(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/ksu/runtime/start" -> MockResponse().setBody(
+                    """{"runtime":{"state":"connecting","startupPhase":"retrying","retryAttempt":1,
+                        "retryInSeconds":2,"lastErrorCode":"packages_changed","lastError":"untrusted detail"}}""",
+                )
+                "/ksu/status" -> {
+                    delayed.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    MockResponse().setBody("""{"runtime":{"state":"connecting","startupPhase":"retrying"}}""")
+                }
+                "/ksu/runtime/stop" -> {
+                    stops.incrementAndGet()
+                    MockResponse().setBody("""{"runtime":{"state":"stopped"}}""")
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        })
+        try {
+            assertNull(inst.connect(dummyContext()))
+            assertEquals(KsuStartupPhase.RETRYING, inst.snapshot.value.startupPhase)
+            assertTrue(delayed.await(3, TimeUnit.SECONDS))
+            assertNull(withTimeout(2_000L) { inst.disconnect(dummyContext()) })
+            release.countDown()
+            assertEquals(1, stops.get())
+            assertEquals(ServiceState.Stopped, inst.state.value)
+            assertEquals(KsuStartupPhase.NONE, inst.snapshot.value.startupPhase)
+            assertNull(inst.serviceIssue.value)
+        } finally {
+            release.countDown()
+            srv.shutdown()
+        }
+    }
+
+    @Test
+    fun `startup failure keeps socket reachable and uses only safe codes while legacy replies remain readable`() {
+        val legacy = KsuRuntimeDto(state = "stopped", lastError = "port 7890 busy")
+        assertEquals("port 7890 busy", legacy.commandError())
+        for ((phase, expected) in mapOf(
+            "failed" to KsuStartupPhase.FAILED,
+            "recovery_blocked" to KsuStartupPhase.RECOVERY_BLOCKED,
+        )) {
+            val dto = legacy.copy(startupPhase = phase, lastErrorCode = "network_changed", retryAttempt = 5)
+            val status = KsuStatusResponse(runtime = dto).toDaemonSnapshot("/dev/meowz/test.sock")
+            assertEquals(KsuConnectionStatus.Connected, status.connectionStatus)
+            assertEquals(expected, status.startupPhase)
+            assertEquals(0, status.retryAttempt)
+            assertNull(status.lastError)
+            assertEquals("startup_failed", dto.commandError())
+        }
+        assertEquals(KsuStartupPhase.NONE, legacy.copy(startupPhase = "retrying").startup())
+        assertEquals(KsuStartupPhase.NONE, legacy.copy(state = "connected", startupPhase = "failed").startup())
     }
 
     @Test

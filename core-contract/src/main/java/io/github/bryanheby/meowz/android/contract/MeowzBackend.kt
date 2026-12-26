@@ -212,6 +212,13 @@ data class KsuCapabilitiesSnapshot(
     val diagnostics: List<String> = emptyList(),
 )
 
+/** Startup describes the proxy engine. The control socket can be healthy in every phase. */
+enum class KsuStartupPhase {
+    NONE, WAITING_NETWORK, RETRYING, FAILED, RECOVERY_BLOCKED;
+
+    val waiting: Boolean get() = this == WAITING_NETWORK || this == RETRYING
+}
+
 data class KsuDaemonSnapshot(
     val connectionStatus: KsuConnectionStatus = KsuConnectionStatus.Unknown,
     val daemonVersion: String = "",
@@ -234,6 +241,11 @@ data class KsuDaemonSnapshot(
     val lastErrorCode: String? = null,
     val pendingCleanup: List<String> = emptyList(),
     val selectedProfileId: Long? = null,
+    val startupPhase: KsuStartupPhase = KsuStartupPhase.NONE,
+    val retryAttempt: Int = 0,
+    val retryInSeconds: Int = 0,
+    // Absent when disconnected or using an older daemon that only knows wildcard allowLan.
+    val lan: KsuLanSnapshot? = null,
 ) {
     companion object {
         const val DEFAULT_KSU_SOCKET_PATH = "/dev/meowz/meowz.sock"
@@ -251,6 +263,12 @@ interface KsuDaemonControl {
     suspend fun setSystemProxyAutoSet(enabled: Boolean): Result<KsuDaemonSnapshot>
     suspend fun setPorts(mixedPort: Int, tproxyPort: Int): Result<KsuDaemonSnapshot>
     suspend fun setAllowLan(enabled: Boolean): Result<KsuDaemonSnapshot>
+    suspend fun refreshNetworkStatus(): Result<KsuDaemonSnapshot>
+    suspend fun setLanPolicy(
+        base: KsuDaemonSnapshot,
+        mode: KsuLanMode,
+        policy: KsuLanPolicy,
+    ): Result<KsuDaemonSnapshot>
     suspend fun restartDaemonRuntime(): Result<KsuDaemonSnapshot>
 }
 

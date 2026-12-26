@@ -45,6 +45,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -55,10 +56,12 @@ import io.github.bryanheby.meowz.android.R
 import io.github.bryanheby.meowz.android.contract.KsuConnectionStatus
 import io.github.bryanheby.meowz.android.contract.KsuDaemonSnapshot
 import io.github.bryanheby.meowz.android.contract.KsuProxyMode
+import io.github.bryanheby.meowz.android.contract.KsuStartupPhase
 import io.github.bryanheby.meowz.android.ui.components.GlassCard
 import io.github.bryanheby.meowz.android.ui.components.NavRow
 import io.github.bryanheby.meowz.android.ui.components.SectionHeader
 import io.github.bryanheby.meowz.android.ui.theme.meowzAndroid
+import io.github.bryanheby.meowz.android.vpn.ServiceState
 import kotlinx.coroutines.launch
 
 @StringRes
@@ -106,13 +109,50 @@ private fun KsuConnectionStatus.isOffline(): Boolean =
         this is KsuConnectionStatus.DaemonError ||
         this is KsuConnectionStatus.Unavailable
 
+@StringRes
+internal fun KsuStartupPhase.titleRes(): Int? = when (this) {
+    KsuStartupPhase.WAITING_NETWORK -> R.string.ksu_start_waiting
+    KsuStartupPhase.RETRYING -> R.string.ksu_start_retrying
+    KsuStartupPhase.FAILED -> R.string.ksu_start_failed
+    KsuStartupPhase.RECOVERY_BLOCKED -> R.string.ksu_start_blocked
+    KsuStartupPhase.NONE -> null
+}
+
+@StringRes
+internal fun ksuStartReasonRes(code: String?): Int? = when (code) {
+    "network_unavailable" -> R.string.ksu_reason_network_unavailable
+    "network_changed" -> R.string.ksu_reason_network_changed
+    "packages_unavailable" -> R.string.ksu_reason_packages_unavailable
+    "packages_changed" -> R.string.ksu_reason_packages_changed
+    "firewall_failed" -> R.string.ksu_reason_firewall
+    "recovery_blocked", "cleanup_pending" -> R.string.ksu_reason_recovery
+    "profile_invalid" -> R.string.ksu_reason_profile
+    "subscription_invalid" -> R.string.ksu_reason_subscription
+    "startup_timeout" -> R.string.ksu_reason_timeout
+    "listener_failed" -> R.string.ksu_reason_listener
+    "engine_failed" -> R.string.ksu_reason_engine
+    "tun_failed" -> R.string.ksu_reason_tun
+    "proxy_failed" -> R.string.ksu_reason_proxy
+    "geoip_failed" -> R.string.ksu_reason_geoip
+    "port_in_use" -> R.string.ksu_reason_port
+    else -> null
+}
+
 @Composable
 internal fun KsuHomeBanner() {
     val control = AppGraph.backend.ksuControl ?: return
     val snapshot by control.snapshot.collectAsStateWithLifecycle()
+    val state by AppGraph.backend.runtime.state.collectAsStateWithLifecycle()
+    val pending by control.pendingStart.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.meowzAndroid
     val offline = snapshot.connectionStatus.isOffline()
+    val reachable = snapshot.connectionStatus == KsuConnectionStatus.Connected
+    val phase = if (reachable) snapshot.startupPhase else KsuStartupPhase.NONE
+    val failed = phase == KsuStartupPhase.FAILED || phase == KsuStartupPhase.RECOVERY_BLOCKED
+    val running = reachable && state == ServiceState.Connected && phase == KsuStartupPhase.NONE
+    var stopFailed by remember(phase) { mutableStateOf(false) }
     val statusText = formatKsuConnectionStatus(snapshot.connectionStatus)
     val unavailableLabel = stringResource(R.string.ksu_firewall_none)
 
@@ -124,14 +164,15 @@ internal fun KsuHomeBanner() {
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 val tint = when {
-                    snapshot.connectionStatus == KsuConnectionStatus.Connected -> colors.connected
-                    offline -> MaterialTheme.colorScheme.error
+                    running -> colors.connected
+                    offline || failed -> MaterialTheme.colorScheme.error
+                    reachable && state == ServiceState.Stopped -> colors.mutedText
                     else -> colors.warning
                 }
                 Icon(
                     imageVector = when {
-                        snapshot.connectionStatus == KsuConnectionStatus.Connected -> Icons.Filled.CheckCircle
-                        offline -> Icons.Filled.ErrorOutline
+                        running -> Icons.Filled.CheckCircle
+                        offline || failed -> Icons.Filled.ErrorOutline
                         else -> Icons.Filled.Router
                     },
                     contentDescription = null,
@@ -141,14 +182,35 @@ internal fun KsuHomeBanner() {
                 Column(modifier = Modifier.weight(1f)) {
                     val activeMode = snapshot.actualMode ?: snapshot.desiredMode
                     Text(
-                        text = if (snapshot.connectionStatus == KsuConnectionStatus.Connected) {
-                            stringResource(activeMode.labelRes())
-                        } else {
-                            statusText
+                        text = when {
+                            pending == false && reachable -> stringResource(R.string.home_disconnecting)
+                            phase != KsuStartupPhase.NONE -> stringResource(requireNotNull(phase.titleRes()))
+                            running -> stringResource(R.string.ksu_running_mode, stringResource(activeMode.labelRes()))
+                            reachable -> stringResource(activeMode.labelRes())
+                            else -> statusText
                         },
                         style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.testTag("ksu_startup_phase"),
                     )
-                    if (snapshot.connectionStatus == KsuConnectionStatus.Connected) {
+                    if (phase != KsuStartupPhase.NONE && pending != false) {
+                        val reason = ksuStartReasonRes(snapshot.lastErrorCode)
+                            ?: if (failed) R.string.ksu_reason_other else null
+                        if (reason != null) {
+                            Text(
+                                text = stringResource(reason),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (failed) MaterialTheme.colorScheme.error else colors.mutedText,
+                                modifier = Modifier.testTag("ksu_startup_reason"),
+                            )
+                        }
+                        if (phase.waiting && snapshot.retryAttempt > 0 && snapshot.retryInSeconds > 0) {
+                            Text(
+                                stringResource(R.string.ksu_retry_delay, snapshot.retryAttempt, snapshot.retryInSeconds),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.mutedText,
+                            )
+                        }
+                    } else if (running) {
                         val v4 = snapshot.actualFirewallV4 ?: snapshot.capabilities.firewallV4Backend ?: unavailableLabel
                         val v6 = snapshot.actualFirewallV6 ?: snapshot.capabilities.firewallV6Backend ?: unavailableLabel
                         Text(
@@ -171,11 +233,27 @@ internal fun KsuHomeBanner() {
                         }
                     }
                 }
-                if (offline) {
+                if (phase.waiting && snapshot.allowAppManage) {
+                    TextButton(
+                        modifier = Modifier.testTag("ksu_cancel_start"),
+                        enabled = pending != false,
+                        onClick = {
+                            scope.launch {
+                                stopFailed = AppGraph.backend.runtime.disconnect(context) != null
+                            }
+                        },
+                    ) {
+                        Text(stringResource(R.string.ksu_cancel_start))
+                    }
+                } else if (offline) {
                     TextButton(onClick = { scope.launch { control.testConnection() } }) {
                         Text(stringResource(R.string.ksu_retry))
                     }
                 }
+            }
+
+            if (stopFailed && phase.waiting) {
+                Text(stringResource(R.string.ksu_cancel_start_failed), color = MaterialTheme.colorScheme.error)
             }
 
             if (snapshot.connectionStatus == KsuConnectionStatus.Connected &&
@@ -201,7 +279,7 @@ internal fun KsuHomeBanner() {
                 )
             }
 
-            if (snapshot.pendingCleanup.isNotEmpty()) {
+            if (snapshot.pendingCleanup.isNotEmpty() && phase != KsuStartupPhase.RECOVERY_BLOCKED) {
                 Text(
                     text = stringResource(R.string.ksu_cleanup_pending),
                     style = MaterialTheme.typography.bodySmall,
@@ -347,6 +425,7 @@ internal fun KsuSettingsDaemonSection(snackbarHost: SnackbarHostState) {
         )
     }
     Spacer(Modifier.height(8.dp))
+    KsuLanSettings(control)
 
     if (modeDialog) {
         AlertDialog(

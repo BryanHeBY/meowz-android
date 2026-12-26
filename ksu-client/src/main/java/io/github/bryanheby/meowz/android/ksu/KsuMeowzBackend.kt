@@ -12,7 +12,10 @@ import io.github.bryanheby.meowz.android.bg.HostedAppCaptureIssue
 import io.github.bryanheby.meowz.android.contract.KsuConnectionStatus
 import io.github.bryanheby.meowz.android.contract.KsuDaemonControl
 import io.github.bryanheby.meowz.android.contract.KsuDaemonSnapshot
+import io.github.bryanheby.meowz.android.contract.KsuLanMode
+import io.github.bryanheby.meowz.android.contract.KsuLanPolicy
 import io.github.bryanheby.meowz.android.contract.KsuProxyMode
+import io.github.bryanheby.meowz.android.contract.KsuStartupPhase
 import io.github.bryanheby.meowz.android.contract.MeowzBackend
 import io.github.bryanheby.meowz.android.contract.MeowzConfigValidator
 import io.github.bryanheby.meowz.android.contract.MeowzFaultDiagnosticsStore
@@ -332,7 +335,14 @@ class KsuMeowzBackend(
             actualFirewallV4 = null,
             actualFirewallV6 = null,
             systemProxyApplied = false,
+            startupPhase = KsuStartupPhase.NONE,
+            retryAttempt = 0,
+            retryInSeconds = 0,
+            lan = null,
+            lastError = null,
+            lastErrorCode = null,
         )
+        _serviceIssue.value = null
         _lifecycle.value = VpnLifecycle(
             state = ServiceState.Idle,
             binding = conn.first,
@@ -383,7 +393,7 @@ class KsuMeowzBackend(
         val prevState = _lifecycle.value.state
         val prevRunId = _lifecycle.value.runId
         lastStatus = status
-        val snap = status.toDaemonSnapshot(conn.second)
+        val snap = status.toDaemonSnapshot(conn.second, conn.first)
         val nextLifecycle = status.toVpnLifecycle(conn.first, conn.second)
         _snapshot.value = snap
         _lifecycle.value = nextLifecycle
@@ -391,7 +401,7 @@ class KsuMeowzBackend(
         _profileName.value = nextLifecycle.profileName
         _traffic.value = status.traffic.toModel()
         _startOnBootEnabled.value = status.settings.startOnBoot
-        _serviceIssue.value = status.applyError ?: status.runtime.lastError
+        _serviceIssue.value = status.applyError ?: snap.lastError
         if (prevState == ServiceState.Connected &&
             nextLifecycle.state == ServiceState.Connected &&
             prevRunId != null &&
@@ -445,6 +455,7 @@ class KsuMeowzBackend(
         stopTransitionPollingLocked()
         transitionPollConn = conn
         transitionPollJob = scope.launch(Dispatchers.IO) {
+            val owner = coroutineContext[Job]
             delay(if (immediate) initialPollDelayMs else transitionPollIntervalMs)
             while (isCurrentConnection(conn)) {
                 val reconciling = reconcilePollsRemaining.get() > 0
@@ -473,7 +484,7 @@ class KsuMeowzBackend(
                 delay(transitionPollIntervalMs)
             }
             synchronized(stateLock) {
-                if (transitionPollConn == conn) {
+                if (transitionPollJob === owner) {
                     transitionPollJob = null
                     transitionPollConn = null
                 }
@@ -558,10 +569,10 @@ class KsuMeowzBackend(
             onSuccess = {
                 val actualState = _lifecycle.value.state
                 when {
-                    actualState == targetState -> lastStatus?.runtime?.lastError to false
+                    actualState == targetState -> lastStatus?.runtime?.legacyError() to false
                     actualState == ServiceState.Connecting || actualState == ServiceState.Stopping ->
                         null to true
-                    else -> (lastStatus?.runtime?.lastError ?: fallback) to false
+                    else -> (lastStatus?.runtime?.legacyError() ?: fallback) to false
                 }
             },
             onFailure = { pollError ->
@@ -591,7 +602,7 @@ class KsuMeowzBackend(
                     try {
                         val status = if (start) client.startRuntime() else client.stopRuntime()
                         if (applyAuthoritativeStatus(status, conn) == null) return@async "stale_connection"
-                        status.runtime.lastError
+                        status.runtime.commandError()
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: KsuHttpException) {
@@ -756,10 +767,62 @@ class KsuMeowzBackend(
             KsuSettingsPatch(expectedRevision = rev, mixedPort = mixedPort, tproxyPort = tproxyPort)
         }
 
-    override suspend fun setAllowLan(enabled: Boolean): Result<KsuDaemonSnapshot> =
-        patchWithRetry(fieldSelector = { it.allowLan }) { rev ->
-            KsuSettingsPatch(expectedRevision = rev, allowLan = enabled)
+    override suspend fun refreshNetworkStatus(): Result<KsuDaemonSnapshot> =
+        refreshStatusInternal(suppressTransientTimeoutDisconnect = true)
+
+    override suspend fun setAllowLan(enabled: Boolean): Result<KsuDaemonSnapshot> {
+        val base = snapshot.value
+        val explicit = base.lan?.explicit ?: return Result.failure(IOException("scoped_lan_unsupported"))
+        return setLanPolicy(base, KsuLanMode.EXPLICIT, explicit.copy(enabled = enabled))
+    }
+
+    override suspend fun setLanPolicy(
+        base: KsuDaemonSnapshot,
+        mode: KsuLanMode,
+        policy: KsuLanPolicy,
+    ): Result<KsuDaemonSnapshot> {
+        val lan = base.lan ?: return Result.failure(IOException("scoped_lan_unsupported"))
+        val conn = lan.binding to base.socketPath
+        val current = snapshot.value
+        if (!isCurrentConnection(conn) || current.connectionStatus != KsuConnectionStatus.Connected ||
+            current.pid != base.pid || current.lan == null || !current.allowAppManage
+        ) return Result.failure(IOException("stale_connection"))
+        if (policy.enabled && policy.interfaces.isEmpty()) return Result.failure(IOException("selection_required"))
+        if (policy.enabled && mode == KsuLanMode.FORWARD && current.desiredMode != KsuProxyMode.TPROXY) {
+            return Result.failure(IOException("unsupported_mode"))
         }
+        // Send one card only and keep its original revision. A stale editor must
+        // never silently reapply an old interface selection after a mode change.
+        val result = patchWithRetry(
+            expectedBaseRev = base.revision,
+            fieldSelector = { Unit },
+            strictConnection = conn,
+        ) { rev ->
+            when (mode) {
+                KsuLanMode.EXPLICIT -> KsuSettingsPatch(
+                    expectedRevision = rev,
+                    explicitEnabled = policy.enabled,
+                    lanInterfaces = policy.interfaces,
+                )
+                KsuLanMode.FORWARD -> KsuSettingsPatch(
+                    expectedRevision = rev,
+                    forwardEnabled = policy.enabled,
+                    forwardInterfaces = policy.interfaces,
+                )
+            }
+        }
+        if (result.isFailure) {
+            if (result.exceptionOrNull() is KsuRevisionConflictException && isCurrentConnection(conn)) {
+                refreshNetworkStatus()
+            }
+            return result
+        }
+        val receipt = result.getOrThrow()
+        if (receipt.pid != base.pid || receipt.lan?.policy(mode)?.matches(policy) != true) {
+            return Result.failure(IOException("policy_mismatch"))
+        }
+        return result
+    }
 
     override suspend fun restartDaemonRuntime(): Result<KsuDaemonSnapshot> {
         val conn = currentConnection()
@@ -789,9 +852,10 @@ class KsuMeowzBackend(
         fieldSelector: (KsuSettingsDto) -> T,
         expectedFieldValue: T? = null,
         onPersisted: (KsuStatusResponse) -> Unit = {},
+        strictConnection: Pair<Long, String>? = null,
         build: (Long) -> KsuSettingsPatch,
     ): Result<KsuDaemonSnapshot> {
-        val conn = currentConnection()
+        val conn = strictConnection ?: currentConnection()
         val tracksTransition = _lifecycle.value.state == ServiceState.Connected
         if (tracksTransition) beginTransition(conn)
         return try {
@@ -807,6 +871,7 @@ class KsuMeowzBackend(
             val updated = try {
                 client.patchSettings(build(initialRev))
             } catch (conflict: KsuRevisionConflictException) {
+                if (strictConnection != null) throw conflict
                 val latest = client.status()
                 if (!isCurrentConnection(conn)) return Result.failure(IOException("stale_connection"))
                 // Only auto-retry when the concurrent write touched a different field.

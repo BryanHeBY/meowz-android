@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ksu_start_waiting">Waiting for network</string>
+    <string name="ksu_start_retrying">Retrying</string>
+    <string name="ksu_start_failed">Startup failed</string>
+    <string name="ksu_start_blocked">Recovery blocked</string>
+    <string name="ksu_running_mode">Connected · %1$s</string>
+    <string name="ksu_cancel_start">Cancel startup</string>
+    <string name="ksu_cancel_start_failed">Could not confirm cancellation. Check the daemon status and try again.</string>
+    <string name="ksu_retry_delay">Retry %1$d · %2$d s interval</string>
+    <string name="ksu_reason_network_unavailable">Network interfaces or routes are not ready.</string>
+    <string name="ksu_reason_network_changed">An interface or route changed during startup.</string>
+    <string name="ksu_reason_packages_unavailable">Android app information is not ready.</string>
+    <string name="ksu_reason_packages_changed">The app-to-UID mapping changed during startup.</string>
+    <string name="ksu_reason_firewall">Could not apply firewall rules.</string>
+    <string name="ksu_reason_recovery">Network cleanup could not be verified. Existing records were preserved.</string>
+    <string name="ksu_reason_profile">Check the selected profile for errors.</string>
+    <string name="ksu_reason_subscription">Could not parse the subscription. Check its contents.</string>
+    <string name="ksu_reason_timeout">The startup deadline expired. Check the network, then start again.</string>
+    <string name="ksu_reason_listener">Could not start the proxy listener.</string>
+    <string name="ksu_reason_engine">The proxy engine could not start.</string>
+    <string name="ksu_reason_tun">Could not set up the kernel TUN interface.</string>
+    <string name="ksu_reason_proxy">Could not apply system proxy settings.</string>
+    <string name="ksu_reason_geoip">Could not load the IP database.</string>
+    <string name="ksu_reason_port">A proxy port is in use. Check the port settings.</string>
+    <string name="ksu_reason_other">Check the daemon diagnostics for the startup stage.</string>
+</resources>

@@ -13,6 +13,7 @@ import androidx.navigation.NavGraphBuilder
 import io.github.bryanheby.meowz.android.AppGraph
 import io.github.bryanheby.meowz.android.R
 import io.github.bryanheby.meowz.android.contract.KsuProxyMode
+import io.github.bryanheby.meowz.android.contract.KsuStartupPhase
 import io.github.bryanheby.meowz.android.ui.nav.Dest
 import io.github.bryanheby.meowz.android.ui.nav.TabDestination
 import io.github.bryanheby.meowz.android.ui.screens.home.HomeUiState
@@ -50,7 +51,10 @@ internal object FlavorUiHooks {
             onError(null)
             scope.launch {
                 val err = AppGraph.backend.runtime.connect(context)
-                if (err != null) onError(err)
+                // Structured startup failures are rendered by the KSU banner.
+                // Avoid a second, sticky HTTP error above the current readback.
+                val phase = AppGraph.backend.ksuControl?.snapshot?.value?.startupPhase
+                if (err != null && (phase == null || phase == KsuStartupPhase.NONE)) onError(err)
             }
         }
     }

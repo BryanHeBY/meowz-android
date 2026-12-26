@@ -5,6 +5,8 @@ import io.github.bryanheby.meowz.android.R
 import io.github.bryanheby.meowz.android.contract.KsuConnectionStatus
 import io.github.bryanheby.meowz.android.contract.KsuDaemonSnapshot
 import io.github.bryanheby.meowz.android.contract.KsuProxyMode
+import io.github.bryanheby.meowz.android.contract.KsuStartupPhase
+import io.github.bryanheby.meowz.android.ui.ksuStartReasonRes
 import io.github.bryanheby.meowz.android.ui.nav.Dest
 import io.github.bryanheby.meowz.android.ui.nav.TABS
 import io.github.bryanheby.meowz.android.vpn.ServiceState
@@ -82,6 +84,26 @@ class KsuManifestAndTileTest {
     }
 
     private val online = KsuDaemonSnapshot(connectionStatus = KsuConnectionStatus.Connected)
+
+    @Test
+    fun `startup subtitle follows retry status and tap cancels even before a profile is loaded`() {
+        for ((phase, label) in mapOf(
+            KsuStartupPhase.WAITING_NETWORK to R.string.ksu_start_waiting,
+            KsuStartupPhase.RETRYING to R.string.ksu_start_retrying,
+        )) {
+            val status = KsuTileStatus(online.copy(startupPhase = phase), ServiceState.Connecting, null)
+            assertEquals(label, status.look().subtitle)
+            assertEquals(KsuTileTap.Stop, status.tap(false))
+            assertEquals(R.string.home_disconnecting, status.copy(pendingStart = false).look().subtitle)
+        }
+        val stopped = KsuTileStatus(online.copy(startupPhase = KsuStartupPhase.FAILED), ServiceState.Stopped, null)
+        assertEquals(KsuTileLook(Tile.STATE_INACTIVE, R.string.ksu_start_failed), stopped.look())
+        val blocked = stopped.copy(daemon = online.copy(startupPhase = KsuStartupPhase.RECOVERY_BLOCKED))
+        assertEquals(R.string.ksu_start_blocked, blocked.look().subtitle)
+        assertEquals(R.string.ksu_reason_network_changed, ksuStartReasonRes("network_changed"))
+        assertEquals(R.string.ksu_reason_subscription, ksuStartReasonRes("subscription_invalid"))
+        assertEquals(null, ksuStartReasonRes("https://example.invalid/?key=unknown"))
+    }
 
     @Test
     fun `stopped daemon uses selectedProfileId with legacy list fallback`() {
