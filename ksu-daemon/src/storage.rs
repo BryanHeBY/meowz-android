@@ -2,7 +2,7 @@
 //! (`O_NOFOLLOW`), atomic temp -> fsync -> rename -> dir fsync writes, and
 //! optimistic locking for settings and configuration overrides.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -317,6 +317,17 @@ impl ProfilesIndex {
 #[serde(rename_all = "camelCase")]
 struct DailyTrafficStore {
     days: BTreeMap<String, KsuDailyTotalsDto>,
+    // Commit these IDs in the same atomic write as their bytes. If stopping
+    // between the rename and removing the pending file, replay is harmless.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    recovered_runs: BTreeSet<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PendingDailyDelta {
+    day: String,
+    tx: u64,
+    rx: u64,
 }
 
 pub struct Store {
@@ -395,6 +406,10 @@ impl Store {
 
     fn daily_traffic_path(&self) -> PathBuf {
         self.data_dir.join("state/daily_traffic.json")
+    }
+
+    fn pending_daily_path(&self) -> PathBuf {
+        self.data_dir.join("state/daily_pending.json")
     }
 
     fn diagnostics_path(&self) -> PathBuf {
@@ -1145,11 +1160,59 @@ impl Store {
         Ok(KsuDailyTrafficResponse { today, this_month })
     }
 
-    fn load_daily_traffic_unlocked(&self) -> Result<DailyTrafficStore> {
-        match read_optional_text(&self.daily_traffic_path())? {
-            None => Ok(DailyTrafficStore::default()),
-            Some(text) => serde_json::from_str(&text).context("parse state/daily_traffic.json"),
+    /// Called after the last sampler has exited, if the normal flush failed.
+    /// Preserve the original accounting day even when recovery is much later.
+    pub(crate) fn defer_final_daily_delta(
+        &self,
+        run_id: &str,
+        tx: u64,
+        rx: u64,
+        unix_secs: i64,
+        tz: meowz_common::traffic_ledger::TimeZone,
+    ) -> Result<()> {
+        if tx == 0 && rx == 0 {
+            return Ok(());
         }
+        let _guard = self.lock.lock();
+        let mut pending = self.load_pending_daily_unlocked()?;
+        let day = crate::android_net::local_date_for_unix(unix_secs, tz).to_string();
+        pending.insert(run_id.into(), PendingDailyDelta { day, tx, rx });
+        write_json_atomic(&self.pending_daily_path(), &pending)
+    }
+
+    fn load_pending_daily_unlocked(&self) -> Result<BTreeMap<String, PendingDailyDelta>> {
+        match read_optional_text(&self.pending_daily_path())? {
+            None => Ok(BTreeMap::new()),
+            Some(text) => serde_json::from_str(&text).context("parse state/daily_pending.json"),
+        }
+    }
+
+    fn load_daily_traffic_unlocked(&self) -> Result<DailyTrafficStore> {
+        let mut store: DailyTrafficStore = match read_optional_text(&self.daily_traffic_path())? {
+            None => DailyTrafficStore::default(),
+            Some(text) => serde_json::from_str(&text).context("parse state/daily_traffic.json")?,
+        };
+        let pending = self.load_pending_daily_unlocked()?;
+        if !pending.is_empty() {
+            let mut changed = false;
+            for (run, delta) in &pending {
+                if !store.recovered_runs.contains(run) {
+                    let day = store.days.entry(delta.day.clone()).or_default();
+                    day.tx = day.tx.saturating_add(delta.tx);
+                    day.rx = day.rx.saturating_add(delta.rx);
+                    changed = true;
+                }
+            }
+            if changed {
+                // Only runs in the current file can be replayed.
+                store.recovered_runs = pending.into_keys().collect();
+                write_json_atomic(&self.daily_traffic_path(), &store)?;
+            }
+            if let Err(err) = fs::remove_file(self.pending_daily_path()) {
+                tracing::warn!("Failed removing recovered traffic deltas: {err}");
+            }
+        }
+        Ok(store)
     }
 
     // -------------------------------------------------------------------------
@@ -1491,10 +1554,16 @@ mod tests {
         store
             .add_daily_traffic_at(5, 6, jan01_early, plus_8)
             .unwrap();
+        store
+            .defer_final_daily_delta("dec31", 2, 3, dec31_early, plus_8)
+            .unwrap();
         let jan01 = store.read_daily_traffic_at(jan01_early, plus_8).unwrap();
         assert_eq!(jan01.today.tx, 5);
         assert_eq!(jan01.today.rx, 6);
         assert_eq!(jan01.this_month.tx, 5);
         assert_eq!(jan01.this_month.rx, 6);
+        let dec31 = store.read_daily_traffic_at(dec31_early, plus_8).unwrap();
+        assert_eq!((dec31.today.tx, dec31.today.rx), (32, 43));
+        assert_eq!((dec31.this_month.tx, dec31.this_month.rx), (42, 63));
     }
 }

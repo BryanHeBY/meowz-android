@@ -138,6 +138,25 @@ pub(crate) struct TrafficAccountant {
     profile_rx: u64,
 }
 
+impl TrafficAccountant {
+    fn retire(
+        &self,
+        store: &Store,
+        run_id: &str,
+        total_tx: u64,
+        total_rx: u64,
+        tz: meowz_common::traffic_ledger::TimeZone,
+    ) -> Result<()> {
+        store.defer_final_daily_delta(
+            run_id,
+            total_tx.saturating_sub(self.daily_tx),
+            total_rx.saturating_sub(self.daily_rx),
+            crate::storage::now_unix_secs(),
+            tz,
+        )
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct SessionNetworkMeter {
     wifi_ethernet: ByteTotalsDto,
@@ -1578,14 +1597,25 @@ impl EngineManager {
             rt.traffic.rx_total = rx_total;
             rt.session_stats = Some(final_session_stats);
         }
+        let tz = detect_local_time_zone();
         flush_traffic_accounting_with_tz(
             &self.store,
             handle.profile_id,
             &handle.traffic_accountant,
             tx_total,
             rx_total,
-            detect_local_time_zone(),
+            tz,
         );
+        if let Err(err) = handle.traffic_accountant.lock().retire(
+            &self.store,
+            &handle.run_id,
+            tx_total,
+            rx_total,
+            tz,
+        ) {
+            error!("Failed preserving final daily delta for stopped run: {err:#}");
+            self.store.record_fault("DAILY_TRAFFIC_WRITE_FAILED", 1);
+        }
         handle.tunnel.statistics().close_all_connections();
         handle.tunnel.close_all_udp_sessions();
 
@@ -2328,6 +2358,60 @@ mod tests {
             assert_eq!((snapshot.today.tx, snapshot.this_month.tx), (107, 107));
             assert_eq!(store.get_profile(profile.id).unwrap().unwrap().tx, 107);
         }
+    }
+
+    #[test]
+    fn stopped_run_recovers_once_after_history_is_repaired_and_daemon_reopens() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let profile = store
+            .add_profile(
+                "main".into(),
+                String::new(),
+                "mode: rule".into(),
+                Default::default(),
+                false,
+                24,
+            )
+            .unwrap();
+        let path = dir.path().join("state/daily_traffic.json");
+        let pending = dir.path().join("state/daily_pending.json");
+        let accountant = Mutex::new(TrafficAccountant::default());
+        flush_traffic_accounting(&store, profile.id, &accountant, 100, 0);
+        let history = std::fs::read(&path).unwrap();
+        std::fs::write(&path, "unreadable").unwrap();
+        flush_traffic_accounting(&store, profile.id, &accountant, 107, 9);
+        accountant
+            .lock()
+            .retire(&store, "first", 107, 9, detect_local_time_zone())
+            .unwrap();
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        assert!(store.read_daily_traffic().is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "unreadable");
+        let retired = std::fs::read(&pending).unwrap();
+        std::fs::write(&path, &history).unwrap();
+        let totals = store.read_daily_traffic().unwrap().today;
+        assert_eq!((totals.tx, totals.rx), (107, 9));
+        assert!(!pending.exists());
+        // Simulate a crash between committing the merged totals and unlinking
+        // the pending file, then a second stopped run during another outage.
+        std::fs::write(&pending, &retired).unwrap();
+        TrafficAccountant::default()
+            .retire(&store, "second", 3, 5, detect_local_time_zone())
+            .unwrap();
+        for _ in 0..2 {
+            let totals = store.read_daily_traffic().unwrap().today;
+            assert_eq!((totals.tx, totals.rx), (110, 14));
+        }
+        let merged = std::fs::read(&path).unwrap();
+        std::fs::write(&pending, "bad pending").unwrap();
+        assert!(store.add_daily_traffic(1, 2).is_err());
+        assert!(TrafficAccountant::default()
+            .retire(&store, "third", 1, 2, detect_local_time_zone())
+            .is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), merged);
+        assert_eq!(std::fs::read_to_string(&pending).unwrap(), "bad pending");
     }
 
     #[test]
