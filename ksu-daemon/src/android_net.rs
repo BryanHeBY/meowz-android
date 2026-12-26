@@ -2605,26 +2605,39 @@ pub fn cleanup_owned_network_state_with_backend(
     if state.tproxy.is_some() {
         // Pre-journal versions stored intent before installing rules. Neither
         // PID nor identical selectors prove ownership after a crash.
-        failures.push("Legacy TPROXY state lacks receipts. Stop the previous version or reconcile its rules before upgrading.".into());
+        failures.push(("Legacy TPROXY", io::Error::new(
+            io::ErrorKind::InvalidData,
+            "state lacks receipts. Stop the previous version or reconcile its rules before upgrading.",
+        )));
     }
     if let Err(err) = crate::tproxy_lease::recover(data_dir) {
-        failures.push(format!("TPROXY journal: {err}"));
+        failures.push(("TPROXY journal", err));
     }
     if let Some(spec) = state.tun.as_ref() {
         if let Err(err) = cleanup_stale_tun_rules(&path, spec) {
-            failures.push(format!("TUN: {err}"));
+            failures.push(("TUN", err));
         }
     }
     if state.system_proxy.is_some() {
         if let Err(e) = try_restore_proxy(&path, backend) {
-            failures.push(format!("system proxy: {e}"));
+            failures.push(("system proxy", e));
         }
     }
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(io::Error::other(failures.join(", ")))
+    // Keep trying independent cleanup operations. Report every failure, but
+    // preserve the first cause so callers can distinguish contention from
+    // invalid receipts and actual filesystem errors without parsing the log.
+    let mut failures = failures.into_iter();
+    let Some((stage, first)) = failures.next() else {
+        return Ok(());
+    };
+    let mut message = format!("{stage}: {first}");
+    for (stage, err) in failures {
+        message.push_str(&format!(", {stage}: {err}"));
     }
+    Err(io::Error::new(
+        first.kind(),
+        anyhow::Error::new(first).context(message),
+    ))
 }
 
 /// Never sweep namespaces when this installation has no ownership record.

@@ -79,14 +79,20 @@ pub(crate) fn pending(data_dir: &Path) -> bool {
         let Some(_access) = JOURNAL_GATE.try_lock() else {
             return Ok(true);
         };
+        // Mirror Core's Journal::open ownership checks for this boot. An
+        // empty file in an untrusted directory cannot be recovered either.
+        // SAFETY: geteuid takes no arguments and cannot fail.
+        let uid = unsafe { libc::geteuid() };
+        let parent = fs::symlink_metadata(data_dir.join("state"))?;
+        if !parent.is_dir() || parent.uid() != uid || parent.mode() & 0o022 != 0 {
+            return Ok(true);
+        }
         let file = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)?;
         meowz_common::fs_util::try_lock_exclusive(&file)?;
         let m = file.metadata()?;
-        // SAFETY: geteuid has no arguments or failure case.
-        let uid = unsafe { libc::geteuid() };
         Ok(!m.is_file()
             || m.len() != 0
             || m.uid() != uid
@@ -161,6 +167,11 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, OpenOptionsExt};
 
+    // A production process has one data store. Tests create several in a
+    // single process, so one case's deliberately busy gate must not change
+    // another case's idle readback. Never hold JOURNAL_GATE across a probe.
+    static JOURNAL_CASE: Mutex<()> = Mutex::new(());
+
     #[test]
     fn retry_retains_the_exact_guard_until_success() {
         let lease = TproxyLease::default();
@@ -184,6 +195,7 @@ mod tests {
     #[test]
     fn recovery_obeys_the_core_lock_without_an_owned_json_or_backend_probe() {
         use crate::android_net::{cleanup_owned_network_state, pending_cleanup};
+        let _case = JOURNAL_CASE.lock();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         crate::storage::Store::open(root).unwrap();
@@ -206,16 +218,53 @@ mod tests {
         meowz_common::fs_util::try_lock_exclusive(&file).unwrap();
         drop(applying);
         assert_eq!(recover(root).unwrap_err().kind(), io::ErrorKind::WouldBlock);
-        assert!(clean().is_err());
+        let busy = clean().unwrap_err();
+        assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+        assert!(busy.to_string().contains("TPROXY journal"));
+        assert!(std::error::Error::source(&busy).is_some());
         assert_eq!(pending_cleanup(root), ["tproxy"]);
         drop(file);
         clean().unwrap();
         assert!(pending_cleanup(root).is_empty());
         assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
         fs::write(&path, b"torn").unwrap();
-        assert!(clean().is_err());
+        assert_eq!(clean().unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert_eq!(pending_cleanup(root), ["tproxy"]);
         assert_eq!(fs::read(&path).unwrap(), b"torn");
+    }
+
+    #[test]
+    fn empty_journal_in_untrusted_directory_is_not_clean() {
+        use crate::android_net::{cleanup_owned_network_state, pending_cleanup};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let _case = JOURNAL_CASE.lock();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        crate::storage::Store::open(root).unwrap();
+        let path = journal_path(root).unwrap();
+        let parent = path.parent().unwrap();
+        let file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        let clean = || cleanup_owned_network_state(root, &Default::default());
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o770)).unwrap();
+        assert_eq!(
+            recover(root).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(pending_cleanup(root), ["tproxy"]);
+        assert_eq!(clean().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::metadata(parent).unwrap().mode() & 0o777, 0o770);
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).unwrap();
+        clean().unwrap();
+        assert!(pending_cleanup(root).is_empty());
+        assert_eq!(
+            fs::metadata(&path).unwrap().ino(),
+            file.metadata().unwrap().ino()
+        );
     }
 
     #[test]
