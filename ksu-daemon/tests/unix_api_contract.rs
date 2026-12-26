@@ -780,6 +780,7 @@ async fn subscription_fetch_refresh_and_cli_subcommands_work() {
     .await;
     assert_eq!(st, StatusCode::OK, "refresh failed: {refreshed}");
     assert_eq!(refreshed["result"], "Updated");
+    assert_eq!(refreshed["outcome"], "saved");
     assert_eq!(refreshed["profile"]["yamlContent"], updated_yaml);
 
     // 3. Edit locally, then refresh with onlyIfUnedited=true skips overwrite.
@@ -803,6 +804,7 @@ async fn subscription_fetch_refresh_and_cli_subcommands_work() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(skipped["result"], "Skipped");
+    assert_eq!(skipped["outcome"], "skipped");
     assert_eq!(skipped["profile"]["yamlContent"], edited_yaml);
 
     // 4. CLI subcommands over the live Unix socket.
@@ -979,19 +981,35 @@ async fn failed_selection_stale_edit_and_unreadable_daily_history_are_visible() 
             24,
         )
         .unwrap();
+    // A reserved built-in name passes YAML parsing but fails engine construction.
+    let invalid_group = MINIMAL_TEST_YAML.replace("name: PROXY", "name: DIRECT");
+    assert!(meowz_config::parse_raw_yaml(&invalid_group).is_ok());
+    let c = engine
+        .store
+        .add_profile(
+            "C".into(),
+            String::new(),
+            invalid_group,
+            Default::default(),
+            false,
+            24,
+        )
+        .unwrap();
     let active = engine.start(Some(a.id)).await.unwrap();
-    let (status, _) = send_unix(
-        &sock,
-        Method::POST,
-        &format!("/ksu/profiles/{}/select", b.id),
-        None,
-    )
-    .await;
-    assert!(!status.is_success());
-    let after = engine.status();
-    assert_eq!(after.runtime.run_id, active.runtime.run_id);
-    assert_eq!(after.runtime.profile_id, Some(a.id));
-    assert_eq!(after.selected_profile_id, Some(a.id));
+    for id in [b.id, c.id] {
+        let (status, _) = send_unix(
+            &sock,
+            Method::POST,
+            &format!("/ksu/profiles/{id}/select"),
+            None,
+        )
+        .await;
+        assert!(!status.is_success());
+        let after = engine.status();
+        assert_eq!(after.runtime.run_id, active.runtime.run_id);
+        assert_eq!(after.runtime.profile_id, Some(a.id));
+        assert_eq!(after.selected_profile_id, Some(a.id));
+    }
     // Sending both editor versions exceeds Axum's default body limit. A stale
     // edit still has to reach the revision check without disturbing the run.
     let padding = "x".repeat(2 * 1024 * 1024);
@@ -1007,6 +1025,28 @@ async fn failed_selection_stale_edit_and_unreadable_daily_history_are_visible() 
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(engine.status().runtime.run_id, active.runtime.run_id);
+    // The scheduled and interactive paths enter the same activation method
+    // after fetching. Each must update the actual run and committed document.
+    engine.set_auto_update(a.id, true, 24).await.unwrap();
+    for scheduled in [true, false] {
+        let before = engine.status().runtime.run_id;
+        let source = engine.store.get_profile(a.id).unwrap().unwrap();
+        let yaml = format!("{MINIMAL_TEST_YAML}\n# scheduled={scheduled}");
+        let refreshed = engine
+            .refresh_profile(&source, &yaml, Default::default(), scheduled)
+            .await
+            .unwrap();
+        assert_eq!(refreshed.outcome, "applied");
+        assert_ne!(engine.status().runtime.run_id, before);
+        let reopened = Store::open(dir.path())
+            .unwrap()
+            .get_selected_profile()
+            .unwrap()
+            .unwrap();
+        assert_eq!(reopened.id, a.id);
+        assert_eq!(reopened.yaml_content, yaml);
+        assert!(!reopened.applied_yaml.is_empty());
+    }
     let path = dir.path().join("state/daily_traffic.json");
     std::fs::write(&path, "malformed").unwrap();
     let (status, error) = send_unix(&sock, Method::GET, "/ksu/traffic/daily", None).await;
