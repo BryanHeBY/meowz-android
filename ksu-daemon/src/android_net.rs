@@ -2245,7 +2245,7 @@ fn legacy_dual_stack() -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OwnedRuleSpec {
     #[serde(default = "legacy_dual_stack")]
     ipv6: bool,
@@ -2257,7 +2257,7 @@ pub struct OwnedRuleSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OwnedSystemProxyState {
     pub applied_value: String,
     #[serde(deserialize_with = "Option::deserialize")]
@@ -2304,7 +2304,31 @@ fn load_owned_state(path: &Path) -> io::Result<OwnedNetworkState> {
     match raw {
         None => Ok(OwnedNetworkState::default()),
         Some(text) => {
-            serde_json::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+            let state: OwnedNetworkState = serde_json::from_str(&text)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let invalid_rules = [&state.tun, &state.tproxy]
+                .into_iter()
+                .flatten()
+                .any(|spec| {
+                    spec.route_table == 0
+                        || spec.route_rule_priority == 0
+                        || spec.intercept_mark == 0
+                        || spec.owner_pid == Some(0)
+                });
+            let invalid_proxy = state.system_proxy.as_ref().is_some_and(|proxy| {
+                proxy
+                    .applied_value
+                    .strip_prefix("127.0.0.1:")
+                    .and_then(|port| port.parse::<u16>().ok())
+                    .is_none_or(|port| port == 0)
+            });
+            if state.is_empty() || invalid_rules || invalid_proxy {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Invalid network ownership record",
+                ));
+            }
+            Ok(state)
         }
     }
 }
@@ -3289,6 +3313,8 @@ mod tests {
         for raw in [
             "{",
             r#"{"unknown":true}"#,
+            "{}",
+            r#"{"tun":{"routeTable":0,"routeRulePriority":12,"interceptMark":1048576}}"#,
             r#"{"systemProxy":{"appliedValue":"127.0.0.1:7890"}}"#,
         ] {
             std::fs::write(&path, raw).unwrap();

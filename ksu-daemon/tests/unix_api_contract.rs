@@ -1009,3 +1009,73 @@ async fn failed_selection_stale_edit_and_unreadable_daily_history_are_visible() 
     engine.stop().await;
     server_task.abort();
 }
+
+#[test]
+fn competing_processes_cannot_take_over_or_clean_a_live_daemon() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    std::fs::write(
+        store.config_path(),
+        format!("allowed_app_uids = [{}]\n", current_uid()),
+    )
+    .unwrap();
+    let socket = dir.path().join("owned.sock");
+    let bin = env!("CARGO_BIN_EXE_meowz-daemon");
+    // An empty PATH prevents touching host tooling even if installed.
+    let command = || {
+        let mut cmd = Command::new(bin);
+        cmd.env("PATH", dir.path())
+            .env("TOKIO_WORKER_THREADS", "1")
+            .env("MEOWZ_DATA_DIR", dir.path())
+            .env("MEOWZ_SOCKET", &socket);
+        cmd
+    };
+    let mut live = ChildGuard(
+        command()
+            .arg("serve")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !socket.exists() {
+        assert!(
+            live.0.try_wait().unwrap().is_none(),
+            "daemon failed before bind"
+        );
+        assert!(Instant::now() < deadline, "daemon socket not ready");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let status = || {
+        let result = command()
+            .args(["cli", "status", "--json"])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    assert_eq!(status()["pid"], live.0.id());
+    let state = dir.path().join("state/owned_network.json");
+    std::fs::write(&state, "malformed").unwrap();
+    for args in [vec!["serve"], vec!["cli", "cleanup"]] {
+        let output = command().args(args).output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("already holds"));
+        assert_eq!(status()["pid"], live.0.id());
+        assert_eq!(std::fs::read_to_string(&state).unwrap(), "malformed");
+    }
+    std::fs::remove_file(state).unwrap();
+}

@@ -114,6 +114,13 @@ pub async fn run_cli(args: CliArgs) -> Result<()> {
         CliCommand::Stop => {
             let body = unix_request(&args.socket, Method::POST, "/ksu/runtime/stop", None).await?;
             println!("{body}");
+            let status: KsuStatusResponse = serde_json::from_str(&body)?;
+            if !status.runtime.pending_cleanup.is_empty() {
+                return Err(anyhow!(
+                    "Engine stopped, network cleanup pending: {:?}",
+                    status.runtime.pending_cleanup
+                ));
+            }
             Ok(())
         }
         CliCommand::Restart => {
