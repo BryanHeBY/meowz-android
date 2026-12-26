@@ -1995,7 +1995,7 @@ mod tun_routing {
                 return Err(err);
             }
             if use_v6 {
-                if let Err(err) = install_tun_iptables_rules(
+                install_tun_iptables_rules(
                     true,
                     cfg,
                     flags,
@@ -2003,9 +2003,7 @@ mod tun_routing {
                     &bypass_ifaces,
                     &bypass_cidrs_v4,
                     &bypass_cidrs_v6,
-                ) {
-                    return Err(err);
-                }
+                )?;
             }
             Ok(guard)
         }
