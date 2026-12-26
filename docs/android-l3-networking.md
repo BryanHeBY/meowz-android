@@ -59,3 +59,33 @@ features guaranteed to be present in a released APK.
 Prefer the normal Android VPN API. Do not tie this design to root operations,
 implicit controller changes, or exposing debugging services outside the
 user-authorized networks.
+
+### Domain routing with a scoped TPROXY application policy
+
+For a nonempty app allow/bypass list, the local OUTPUT DNS/FAKE-IP shortcuts
+carry positive socket-UID matches in both firewall backends and both address
+families. The shared Android system resolver (root/system AIDs) is not
+unconditionally captured, and TCP/853 is not globally blocked in scoped mode.
+DNS sent directly by an eligible app can still reach the engine, including
+unicast local DNS, before LAN-address bypass; marked core traffic and bypass
+interfaces are exempt first. The existing LXC/RT interface and forwarded
+traffic isolation is unchanged. An empty positive shortcut scope emits no
+shortcut rules.
+
+Android apps using the shared resolver cannot safely be attributed to an
+individual package solely by the UID of its DNS socket. To preserve domain
+routing, the KSU TPROXY v4 and v6 listeners share the configured Core sniffer.
+If the profile declares neither a sniffer nor the legacy tproxy-sni option,
+the default is bounded (100 ms), TLS 443/8443, HTTP 80/8080/8880 and QUIC 443;
+an explicit disabled sniffer is honored. QUIC holds at most four Initial
+datagrams under existing queue limits, authenticates Initial packets, then
+replays the original bytes. The live Fake-IP mapping is authoritative.
+
+These paths do not guarantee a name for opaque protocols, encrypted DNS
+performed by an app, ECH, or a QUIC handshake without a readable name. Such
+flows keep their actual IP and existing IP/ruleset/MATCH behavior rather
+than inventing a host or broadening capture. Test on-device with the same
+profile in rule/global mode, allow/bypass/all policies, direct DNS, shared
+Android resolver, TCP and UDP/QUIC, and confirm LXC gateway DNS and excluded
+apps remain unaffected. Do not interpret host-side unit tests as completed
+device acceptance.

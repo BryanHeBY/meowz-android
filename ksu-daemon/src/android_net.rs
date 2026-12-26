@@ -1075,6 +1075,52 @@ impl BypassSnapshot {
     }
 }
 
+/// Derive positive OUTPUT shortcut ranges. UID 0 and Android system AIDs
+/// (including the shared resolver) are deliberately excluded for scoped DNS.
+/// The ordinary UID-filtered data path still handles traffic as before.
+fn scoped_application_uids(filter: &UidFilter) -> Option<Vec<(u32, u32)>> {
+    const MIN_APP_UID: u32 = 10_000;
+    const MAX_UID: u32 = u32::MAX - 1;
+    match filter {
+        UidFilter::All => None,
+        UidFilter::Allow(ranges) => Some(
+            ranges
+                .iter()
+                .filter_map(|&(a, b)| {
+                    let a = a.max(MIN_APP_UID);
+                    let b = b.min(MAX_UID);
+                    (a <= b).then_some((a, b))
+                })
+                .collect(),
+        ),
+        UidFilter::Exclude(ranges) => {
+            let mut excluded = ranges.clone();
+            excluded.sort_unstable();
+            let mut allowed = Vec::new();
+            let mut next = MIN_APP_UID;
+            for (a, b) in excluded {
+                if b < next {
+                    continue;
+                }
+                if a > MAX_UID {
+                    break;
+                }
+                if a > next {
+                    allowed.push((next, a - 1));
+                }
+                next = b.saturating_add(1).max(next);
+                if next > MAX_UID {
+                    break;
+                }
+            }
+            if next <= MAX_UID {
+                allowed.push((next, MAX_UID));
+            }
+            Some(allowed)
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_tproxy_firewall_plan_with_bypass(
     cfg: &DaemonConfig,
@@ -1086,10 +1132,12 @@ pub fn build_tproxy_firewall_plan_with_bypass(
     extra_cidrs_v4: &[Ipv4Net],
     extra_cidrs_v6: &[Ipv6Net],
 ) -> TproxyFirewallPlan {
-    // Both upstream backends process DNS, DoT and fake-IP shortcuts before
-    // their UID filter. With a restricted policy, let the normal filtered
-    // path handle those destinations instead of capturing exempt apps.
+    // Only socket-owned application DNS can safely be attributed in a
+    // restricted policy. Android's shared system resolver must remain outside
+    // the shortcut (and DoT blocking); TCP/QUIC sniffing recovers names on
+    // selected flows whose DNS went through the shared resolver.
     let unrestricted = matches!(uid_filter, UidFilter::All);
+    let special_uid_ranges = scoped_application_uids(&uid_filter);
     let block_ports = if unrestricted && flags.dns_hijacking {
         vec![(L4Proto::Tcp, 853)]
     } else {
@@ -1102,10 +1150,11 @@ pub fn build_tproxy_firewall_plan_with_bypass(
         intercept_mark: (cfg.intercept_mark, cfg.intercept_mark),
         route_table: cfg.route_table,
         route_rule_priority: cfg.route_rule_priority,
-        dns_hijack: unrestricted && flags.dns_hijacking,
+        dns_hijack: flags.dns_hijacking,
+        special_uid_ranges,
         block_ports,
-        fake_ip_v4: flags.fake_ip_v4.filter(|_| unrestricted),
-        fake_ip_v6: flags.fake_ip_v6.filter(|_| unrestricted),
+        fake_ip_v4: flags.fake_ip_v4,
+        fake_ip_v6: flags.fake_ip_v6,
         bypass_ifaces,
         bypass_cidrs_v4: merge_cidrs_v4(
             default_bypass_cidrs_v4(),
@@ -2780,7 +2829,7 @@ mod tests {
     }
 
     #[test]
-    fn filtered_plans_never_intercept_dns_or_fake_ip_before_uid_checks() {
+    fn filtered_plans_scope_dns_and_fake_ip_without_shared_resolver() {
         let flags = EffectiveRuntimeFlags {
             dns_hijacking: true,
             block_udp_443: false,
@@ -2806,8 +2855,15 @@ mod tests {
                 &[],
             );
             assert_eq!(plan.uid_filter, filter);
-            assert!(!plan.dns_hijack && plan.block_ports.is_empty());
-            assert!(plan.fake_ip_v4.is_none() && plan.fake_ip_v6.is_none());
+            assert!(plan.dns_hijack && plan.block_ports.is_empty());
+            assert_eq!(plan.fake_ip_v4, flags.fake_ip_v4);
+            assert_eq!(plan.fake_ip_v6, flags.fake_ip_v6);
+            let scope = plan.special_uid_ranges.as_ref().unwrap();
+            let contains = |uid| scope.iter().any(|&(a, b)| a <= uid && uid <= b);
+            assert!(!contains(0) && !contains(1051));
+            assert!(!contains(10123));
+            assert!(contains(10124));
+            assert_eq!(contains(10205), matches!(filter, UidFilter::Allow(_)));
             for v6 in [false, true] {
                 let script =
                     render_tun_iptables_script("MZ_TEST", v6, &cfg, &flags, &filter, &[], &[], &[]);

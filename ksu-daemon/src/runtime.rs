@@ -24,6 +24,7 @@ use meowz_config::raw::RawConfig;
 use meowz_config::rule_provider::RuleProvider;
 use meowz_config::rule_provider_refresh::RefreshSupervisor;
 use meowz_listener::mixed::MixedListener;
+use meowz_listener::sniffer::SnifferRuntime;
 use meowz_listener::tproxy::{
     bind_tcp_with_options, TProxyListener, TproxyFirewall, UidFilter, BLOCK_UDP_443, DNS_HIJACK,
 };
@@ -62,6 +63,20 @@ mod networks;
 mod startup;
 use startup::public_start_error;
 pub(crate) use startup::StartIssue;
+
+/// Transparent Android traffic often uses the shared system resolver.
+/// Supply a bounded, non-overriding sniff default only when the profile has
+/// not expressed its own sniffer preference (including the legacy alias).
+fn tproxy_sniffer_config(
+    raw: &RawConfig,
+    mut config: meowz_common::sniffer::SnifferConfig,
+) -> meowz_common::sniffer::SnifferConfig {
+    if raw.sniffer.is_none() && raw.tproxy_sni.is_none() {
+        config.enable = true;
+        config.quic_ports = vec![443];
+    }
+    config
+}
 
 const PROVIDER_STARTUP_WINDOW: Duration = Duration::from_secs(3);
 
@@ -1218,6 +1233,11 @@ impl EngineManager {
         .with_managed_effective_config()
         .with_shutdown_token(api_shutdown.clone());
 
+        let sniffer = Arc::new(SnifferRuntime::new(tproxy_sniffer_config(
+            &raw.read(),
+            config.sniffer,
+        )));
+
         let mut flag_bits = 0u32;
         if effective_flags.dns_hijacking {
             flag_bits |= DNS_HIJACK;
@@ -1262,6 +1282,7 @@ impl EngineManager {
                         None,
                         "ksu-tproxy-v4".into(),
                     )
+                    .with_sniffer(Arc::clone(&sniffer))
                     .with_firewall(false)
                     .with_transparent(true)
                     .with_udp(true, Duration::from_secs(60))
@@ -1286,6 +1307,7 @@ impl EngineManager {
                                     None,
                                     "ksu-tproxy-v6".into(),
                                 )
+                                .with_sniffer(Arc::clone(&sniffer))
                                 .with_firewall(false)
                                 .with_transparent(true)
                                 .with_udp(true, Duration::from_secs(60))
@@ -2499,6 +2521,20 @@ fn spawn_scoped_mixed_listener(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tproxy_sniffer_default_preserves_explicit_profile_controls() {
+        let raw = RawConfig::default();
+        let cfg = tproxy_sniffer_config(&raw, Default::default());
+        assert!(cfg.enable && !cfg.override_destination);
+        assert!(cfg.tls_ports.contains(&443) && cfg.http_ports.contains(&80));
+        assert_eq!(cfg.quic_ports, vec![443]);
+        for yaml in ["sniffer:\n  enable: false\n", "tproxy-sni: false\n"] {
+            let raw = meowz_config::parse_raw_yaml(yaml).unwrap();
+            let parsed = meowz_config::sniffer_config_from_raw(&raw).unwrap();
+            assert_eq!(tproxy_sniffer_config(&raw, parsed.clone()), parsed);
+        }
+    }
 
     #[test]
     fn late_ipv6_tcp_collision_is_fatal_but_unavailable_ipv6_can_fall_back() {
