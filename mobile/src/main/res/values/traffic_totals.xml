@@ -1,0 +1,4 @@
+<resources>
+    <string name="usage_totals_stale">Could not refresh usage. Showing the last available totals.</string>
+    <string name="usage_totals_unavailable">Usage totals are unavailable.</string>
+</resources>

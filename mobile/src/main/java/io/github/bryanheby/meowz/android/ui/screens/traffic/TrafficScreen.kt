@@ -55,6 +55,7 @@ fun TrafficScreen(
     onOpen: (TrafficGroup, TrafficRow) -> Unit,
     modifier: Modifier = Modifier,
     appIcon: suspend (packageName: String) -> Drawable? = { null },
+    onRetry: () -> Unit = {},
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize().testTag("traffic"),
@@ -68,8 +69,16 @@ fun TrafficScreen(
         item(key = "usage") {
             SectionHeader(stringResource(R.string.traffic_data_usage))
             Spacer(Modifier.height(12.dp))
-            // The cards stand as tall as the taller one.
-            Row(
+            if (state.readFailed) {
+                Text(
+                    stringResource(if (state.loaded) R.string.usage_totals_stale else R.string.usage_totals_unavailable),
+                    color = MaterialTheme.colorScheme.error,
+                )
+                androidx.compose.material3.TextButton(onClick = onRetry) {
+                    Text(stringResource(R.string.common_retry))
+                }
+            }
+            if (state.loaded) Row(
                 modifier = Modifier.height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {

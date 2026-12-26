@@ -7,10 +7,12 @@ import io.github.bryanheby.meowz.android.contract.MeowzRuntimeController
 import io.github.bryanheby.meowz.android.contract.MeowzTrafficHistoryStore
 import io.github.bryanheby.meowz.android.repo.TrafficTotals
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 
 /** The Traffic page's data usage cards. */
@@ -18,6 +20,8 @@ import kotlinx.coroutines.launch
 data class TrafficUiState(
     val today: TrafficTotals = TrafficTotals.Zero,
     val thisMonth: TrafficTotals = TrafficTotals.Zero,
+    val loaded: Boolean = false,
+    val readFailed: Boolean = false,
 )
 
 class TrafficViewModel(
@@ -25,27 +29,40 @@ class TrafficViewModel(
     private val history: MeowzTrafficHistoryStore,
 ) : ViewModel() {
 
-    private val today = MutableStateFlow(TrafficTotals.Zero)
-    private val thisMonth = MutableStateFlow(TrafficTotals.Zero)
-
-    val uiState: StateFlow<TrafficUiState> = combine(today, thisMonth) { day, month ->
-        TrafficUiState(today = day, thisMonth = month)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TrafficUiState())
+    private val data = MutableStateFlow(TrafficUiState())
+    private val reading = Mutex()
+    val uiState: StateFlow<TrafficUiState> = data.asStateFlow()
 
     init {
-        // The aggregates are cheap but not free, so they refresh on each new
-        // traffic sample rather than being recomputed per frame.
         viewModelScope.launch {
-            vpn.traffic.collect { refreshTotals() }
+            // A daemon reconnect can leave traffic counters at zero.
+            combine(vpn.lifecycle, vpn.traffic) { _, _ -> Unit }.collect { refreshTotals() }
         }
         viewModelScope.launch {
-            history.prune()
-            refreshTotals()
+            try {
+                history.prune()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Pruning is independent of the availability of existing totals.
+            }
         }
     }
 
-    private suspend fun refreshTotals() {
-        today.value = history.today()
-        thisMonth.value = history.thisMonth()
+    fun retry() {
+        viewModelScope.launch { refreshTotals() }
     }
+
+    private suspend fun refreshTotals() = reading.withLock {
+        data.value = data.value.readUsage(history)
+    }
+}
+
+internal suspend fun TrafficUiState.readUsage(history: MeowzTrafficHistoryStore): TrafficUiState = try {
+    val totals = history.periods()
+    TrafficUiState(totals.today, totals.thisMonth, loaded = true)
+} catch (e: CancellationException) {
+    throw e
+} catch (_: Exception) {
+    copy(readFailed = true)
 }

@@ -1,0 +1,4 @@
+<resources>
+    <string name="usage_totals_stale">用量刷新失败，显示上次成功读取的数据。</string>
+    <string name="usage_totals_unavailable">暂时无法读取用量。</string>
+</resources>

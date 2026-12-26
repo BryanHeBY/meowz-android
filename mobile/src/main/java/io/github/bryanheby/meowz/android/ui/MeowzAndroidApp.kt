@@ -921,6 +921,7 @@ private fun TrafficRoute(route: Dest.Traffic, onOpen: (Dest.TrafficDetails) -> U
     ) { padding ->
         io.github.bryanheby.meowz.android.ui.screens.traffic.TrafficScreen(
             state = state,
+            onRetry = viewModel::retry,
             details = detailsState,
             appIcon = AppGraph.installedApps::icon,
             contentPadding = padding,
