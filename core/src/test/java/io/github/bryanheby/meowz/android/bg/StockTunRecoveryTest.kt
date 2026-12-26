@@ -127,4 +127,61 @@ class StockTunRecoveryTest {
         assertTrue(recovery.handlesFailure(42L))
         assertFalse(recovery.handlesFailure(43L))
     }
+
+    @Test fun completionAfterOwnershipLossIsNeverRestored() = runTest {
+        var current = true
+        val result = StockTunRecovery(9).run({ current }) {
+            current = false
+            StockTunRecoveryStep.Restored
+        }
+        assertEquals(StockTunRecoveryOutcome.Aborted, result)
+    }
+
+    @Test fun revocationStopReplacementAndReaderLossAfterAttachAreFenced() = runTest {
+        for (invalid in listOf("stop", "revoke", "engine", "reader")) {
+            var current = true
+            var reader = true
+            var retirements = 0
+            var publishes = 0
+            val result = StockTunRecovery(9, baseBackoffMs = 0).run({ current }) {
+                rebuildStockTunStep(
+                    isCurrent = { current },
+                    retire = { retirements++; true },
+                    attach = {
+                        kotlinx.coroutines.yield()
+                        if (invalid == "reader") reader = false else current = false
+                    },
+                    ownsReader = { reader },
+                    publish = { publishes++ },
+                )
+            }
+            assertEquals(0, publishes)
+            if (invalid == "reader") {
+                assertEquals(6, retirements)
+                assertEquals(StockTunRecoveryOutcome.Exhausted, result)
+            } else {
+                assertEquals(2, retirements)
+                assertEquals(StockTunRecoveryOutcome.Aborted, result)
+            }
+        }
+    }
+
+    @Test fun productionRetirementRetriesAreBoundedAndNeverAttachBeforeAcknowledgement() = runTest {
+        for (successAt in listOf(2, 4)) {
+            var stops = 0
+            var establishes = 0
+            var publications = 0
+            val result = StockTunRecovery(9, baseBackoffMs = 0).run({ true }) {
+                rebuildStockTunStep(
+                    isCurrent = { true }, retire = { ++stops >= successAt },
+                    attach = { establishes++ }, ownsReader = { true }, publish = { publications++ },
+                )
+            }
+            assertEquals(minOf(successAt, 3), stops)
+            assertEquals(if (successAt == 2) 1 else 0, establishes)
+            assertEquals(establishes, publications)
+            assertEquals(if (successAt == 2) StockTunRecoveryOutcome.Restored
+                else StockTunRecoveryOutcome.RetirementUnconfirmed, result)
+        }
+    }
 }

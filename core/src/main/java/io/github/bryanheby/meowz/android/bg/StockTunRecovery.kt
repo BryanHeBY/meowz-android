@@ -5,6 +5,7 @@ import kotlinx.coroutines.delay
 internal enum class StockTunRecoveryStep {
     Restored,
     RetryableFailed,
+    RetirementPending,
     RetirementUnconfirmed,
     Aborted,
 }
@@ -61,17 +62,20 @@ internal class StockTunRecovery(
         budget.beginRecovery()
         while (isCurrent()) {
             val attempt = budget.reserveAttempt() ?: return StockTunRecoveryOutcome.Exhausted
-            when (rebuild()) {
+            when (val step = rebuild()) {
                 StockTunRecoveryStep.Restored -> {
-                    if (isCurrent()) budget.restored()
+                    if (!isCurrent()) return StockTunRecoveryOutcome.Aborted
+                    budget.restored()
                     return StockTunRecoveryOutcome.Restored
                 }
                 StockTunRecoveryStep.RetirementUnconfirmed ->
                     return StockTunRecoveryOutcome.RetirementUnconfirmed
                 StockTunRecoveryStep.Aborted -> return StockTunRecoveryOutcome.Aborted
-                StockTunRecoveryStep.RetryableFailed -> {
+                StockTunRecoveryStep.RetirementPending, StockTunRecoveryStep.RetryableFailed -> {
                     if (!isCurrent()) return StockTunRecoveryOutcome.Aborted
-                    if (attempt >= budget.maxAttempts) return StockTunRecoveryOutcome.Exhausted
+                    if (attempt >= budget.maxAttempts) return if (step == StockTunRecoveryStep.RetirementPending) {
+                        StockTunRecoveryOutcome.RetirementUnconfirmed
+                    } else StockTunRecoveryOutcome.Exhausted
                     val backoffMs = baseBackoffMs * (1L shl (attempt - 1).coerceAtMost(3))
                     if (backoffMs > 0L) delay(backoffMs)
                 }
@@ -79,4 +83,37 @@ internal class StockTunRecovery(
         }
         return StockTunRecoveryOutcome.Aborted
     }
+}
+
+/** One attempt under the service TUN mutex. A refused stop retains the FD and
+ * consumes the same bounded retry budget as an unsuccessful establishment. */
+internal suspend fun rebuildStockTunStep(
+    isCurrent: () -> Boolean,
+    retire: suspend () -> Boolean,
+    attach: suspend () -> Unit,
+    ownsReader: () -> Boolean,
+    publish: () -> Unit,
+): StockTunRecoveryStep {
+    if (!isCurrent()) return StockTunRecoveryStep.Aborted
+    if (!retire()) return StockTunRecoveryStep.RetirementPending
+    if (!isCurrent()) return StockTunRecoveryStep.Aborted
+    try {
+        attach()
+    } catch (canceled: kotlinx.coroutines.CancellationException) {
+        retire()
+        throw canceled
+    } catch (_: Exception) {
+        return if (retire()) StockTunRecoveryStep.RetryableFailed else StockTunRecoveryStep.RetirementPending
+    }
+    if (!ownsReader() || !isCurrent()) {
+        val stopped = retire()
+        return when {
+            !isCurrent() && !stopped -> StockTunRecoveryStep.RetirementUnconfirmed
+            !isCurrent() -> StockTunRecoveryStep.Aborted
+            !stopped -> StockTunRecoveryStep.RetirementPending
+            else -> StockTunRecoveryStep.RetryableFailed
+        }
+    }
+    publish()
+    return StockTunRecoveryStep.Restored
 }

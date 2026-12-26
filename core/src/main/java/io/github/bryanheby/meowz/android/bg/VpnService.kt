@@ -136,7 +136,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     @Volatile private var ownedAttachment = 0L
     @Volatile private var rustTierAttachmentOwner: RustTierColdStart.Prepared? = null
     private var tunPlan: TunPlan? = null
-    private var stockTunRecovery: StockTunRecovery? = null
+    @Volatile private var stockTunRecovery: StockTunRecovery? = null
     private var stockTunRecoveryBudget = StockTunRecovery.Budget()
     private var proxyForwarding = true
     private var overlayApplyUnknown = false
@@ -2514,7 +2514,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                     ) &&
                     prepare(this@VpnService) == null
             val outcome = recovery.run(isCurrent = ::isCurrent) {
-                tunChanges.withLock { rebuildStockTun(recovery, engine, plan) }
+                tunChanges.withLock { rebuildStockTun(engine, plan, ::isCurrent) }
             }
             tunChanges.withLock {
                 if (stockTunRecovery !== recovery) return@withLock
@@ -2558,52 +2558,53 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     }
 
     private suspend fun rebuildStockTun(
-        recovery: StockTunRecovery,
         engine: MeowzAndroidInstance,
         plan: TunPlan,
+        isCurrent: () -> Boolean,
     ): StockTunRecoveryStep = withContext(kotlinx.coroutines.NonCancellable) {
-        fun isCurrent(): Boolean =
-            stockTunRecovery === recovery && data.engineInstance === engine &&
-                data.state in listOf(
-                    io.github.bryanheby.meowz.android.vpn.ServiceState.Connecting,
-                    io.github.bryanheby.meowz.android.vpn.ServiceState.Connected,
-                ) &&
-                prepare(this@VpnService) == null
-        if (!isCurrent()) return@withContext StockTunRecoveryStep.Aborted
-        if (ownedAttachment > 0L && !stopTunAttachment()) {
-            return@withContext StockTunRecoveryStep.RetryableFailed
-        }
-        closeTun(conn)
-        conn = null
-        tunPlan = null
-        if (!isCurrent()) return@withContext StockTunRecoveryStep.Aborted
-        val newFd = try {
-            establish(plan)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            return@withContext StockTunRecoveryStep.RetryableFailed
-        }
-        conn = newFd
-        try {
-            attachTun(newFd, plan)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (_: MeowzAndroidInstance.TunRetirementPending) {
-            if (stopTunAttachment()) {
-                closeTun(newFd)
-                conn = null
-            }
-            return@withContext StockTunRecoveryStep.RetryableFailed
-        } catch (_: Exception) {
-            closeTun(newFd)
-            conn = null
-            return@withContext StockTunRecoveryStep.RetryableFailed
-        }
-        tunPlan = plan
-        publishForwarding()
-        FaultDiagnostics.record(FaultProcess.VPN, FaultKind.PROXY_QUEUE_RECOVERY, ProxyQueueRecoveryEvent.Restored.code)
-        StockTunRecoveryStep.Restored
+        var descriptor = conn
+        var attachment = ownedAttachment
+        rebuildStockTunStep(
+            isCurrent = isCurrent,
+            retire = {
+                // Even if data.engineInstance was replaced during JNI, only the
+                // captured engine can acknowledge retirement of this attachment.
+                val stopped = attachment <= 0 || withContext(Dispatchers.IO) {
+                    engine.stopTun2Socks(attachment)
+                }
+                if (stopped) {
+                    closeTun(descriptor)
+                    if (conn === descriptor && ownedAttachment == attachment) {
+                        ownedAttachment = 0L
+                        rustTierAttachmentOwner = null
+                        conn = null
+                        tunPlan = null
+                    }
+                    descriptor = null
+                    attachment = 0L
+                }
+                stopped
+            },
+            attach = {
+                val fd = establish(plan)
+                descriptor = fd
+                conn = fd
+                try {
+                    attachTun(fd, plan)
+                } finally {
+                    attachment = ownedAttachment
+                }
+            },
+            ownsReader = {
+                descriptor === conn && descriptor?.fileDescriptor?.valid() == true &&
+                    attachment > 0L && attachment == ownedAttachment && engine.ownsTunAttachment(attachment)
+            },
+            publish = {
+                tunPlan = plan
+                publishForwarding()
+                FaultDiagnostics.record(FaultProcess.VPN, FaultKind.PROXY_QUEUE_RECOVERY, ProxyQueueRecoveryEvent.Restored.code)
+            },
+        )
     }
 
     private suspend fun replaceForwarding(old: TunPlan?, proposed: TunPlan, replaceInterface: Boolean): Int {
