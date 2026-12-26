@@ -27,6 +27,8 @@ import io.github.bryanheby.meowz.android.preference.ConfigurationOverrideStore
 import io.github.bryanheby.meowz.android.preference.DnsSettings
 import io.github.bryanheby.meowz.android.preference.DnsSettingsStore
 import io.github.bryanheby.meowz.android.database.ClashProfile
+import io.github.bryanheby.meowz.android.repo.ConfigValidator
+import io.github.bryanheby.meowz.android.repo.ProfileRepository
 import io.github.bryanheby.meowz.android.database.PrivateDatabase
 import io.github.bryanheby.meowz.android.utils.Action
 import io.github.bryanheby.meowz.android.vpn.ServiceState
@@ -118,6 +120,8 @@ object BaseService {
         var connectingJob: Job? = null
         var restartAfterStop = false
         internal var reload: Reload? = null
+        internal var startingReload = false
+        internal var activationNotice: String? = null
         internal var reloadCheck: Job? = null
         @Volatile internal var dnsRejection: DnsRejection? = null
         @Volatile internal var dnsSaveRejection: DnsRejection? = null
@@ -493,9 +497,21 @@ object BaseService {
                         if (store.load().settings != settings || running.appliedDns != previousDns ||
                             running.appliedOverride != previousOverride) continue
                         val (override, issue) = next
-                        if (issue != null) {
-                            data.dnsRejection = DnsRejection(candidate, issue)
-                            data.binder.dnsActivationRejected(issue)
+                        val validator = ConfigValidator()
+                        val refused = issue != null || validator.validateStructure(profile.yamlContent) != null ||
+                            validator.validate(profile.yamlContent, settings, override.dnsWireOverride) != null
+                        if (data.state != ServiceState.Connected || data.engineInstance !== running ||
+                            ActiveConfig.of(Core.currentProfile) != candidate) return@launch
+                        if (store.load().settings != settings || running.appliedDns != previousDns ||
+                            running.appliedOverride != previousOverride) continue
+                        if (refused) {
+                            if (profile.url.isNotEmpty() && issue != DnsIssue.PROFILE_CHANGED) {
+                                ProfileRepository().restoreRefusedFetch(profile, running.profile)
+                            }
+                            if (issue != null) {
+                                data.dnsRejection = DnsRejection(candidate, issue)
+                                data.binder.dnsActivationRejected(issue)
+                            }
                         } else {
                             data.dnsRejection = null
                             data.reload = Reload(profile, running, settings, override, previousDns, previousOverride, staged)
@@ -688,14 +704,29 @@ object BaseService {
                 try {
                     preInit()
                     val attempted = ActiveConfig.of(starting)
+                    data.startingReload = reload != null
+                    data.activationNotice = null
+                    var rolledBack = false
                     val restored = try {
                         startProcesses()
                         data.dnsRejection = null
                         null
-                    } catch (exc: DnsActivationException) {
-                        data.dnsRejection = DnsRejection(attempted, exc.issue)
+                    } catch (exc: Exception) {
+                        if (exc !is DnsActivationException && exc !is ProxyStartupFailure) throw exc
+                        val issue = (exc as? DnsActivationException)?.issue
+                        if (issue != null) data.dnsRejection = DnsRejection(attempted, issue)
                         val previous = reload?.previous?.takeUnless { superseded } ?: throw exc
                         val previousDns = reload.previousDns ?: throw exc
+                        // A failed native launch can still own a handle. No
+                        // fallback may allocate until that run has retired.
+                        if (data.engineInstance?.stop() != true) throw exc
+                        data.engineInstance = null
+                        if (reload.profile.url.isNotEmpty()) {
+                            ProfileRepository().restoreRefusedFetch(
+                                reload.profile, previous.profile, startupFailed = exc is ProxyStartupFailure,
+                            )
+                        }
+                        rolledBack = true
                         notification.setProfileName(previous.profileName)
                         data.engineInstance = MeowzAndroidInstance(previous.profile).also {
                             it.appliedDns = previousDns
@@ -704,13 +735,13 @@ object BaseService {
                             it.fallbackRecovery = true
                         }
                         startProcesses()
-                        exc.issue
+                        issue
                     }
-                    data.changeState(ServiceState.Connected)
+                    data.changeState(ServiceState.Connected, data.activationNotice)
                     if (restored != null) data.binder.dnsActivationRejected(restored)
                     val queued = data.reloadPending
                     data.reloadPending = false
-                    if (needsProxyProfile() && ((queued && restored == null) || (reload != null && ActiveConfig.of(Core.currentProfile) != attempted))) {
+                    if (needsProxyProfile() && (queued || (!rolledBack && reload != null && ActiveConfig.of(Core.currentProfile) != attempted))) {
                         reloadIfChanged()
                     }
                 } catch (_: CancellationException) {
@@ -723,6 +754,7 @@ object BaseService {
                     stopRunner(false, message ?: getString(R.string.vpn_start_pipeline_failed))
                 } finally {
                     reload?.discard()
+                    data.startingReload = false
                     data.connectingJob = null
                 }
             }

@@ -2,4 +2,5 @@
     <string name="vpn_proxy_app_rules_invalid">无法读取 MeowZ 分应用规则，请检查后重连。</string>
     <string name="vpn_stopped_proxy_unavailable">无法核实 MeowZ 的应用范围，已停止两路连接。</string>
     <string name="vpn_stopped_rt_unavailable">无法核实 RustTier 的应用范围，已停止两路连接。</string>
+    <string name="vpn_applied_record_failed">代理已运行，但未能保存本次配置的恢复副本。</string>
 </resources>

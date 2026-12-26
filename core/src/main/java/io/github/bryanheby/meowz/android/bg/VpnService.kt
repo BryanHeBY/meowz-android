@@ -27,6 +27,8 @@ import io.github.bryanheby.meowz.android.preference.TunAddressStore
 import io.github.bryanheby.meowz.android.preference.activePhysicalTunCidrs
 import io.github.bryanheby.meowz.android.preference.forgetNetwork
 import io.github.bryanheby.meowz.android.repo.PerAppRepository
+import io.github.bryanheby.meowz.android.repo.ProfileRepository
+import io.github.bryanheby.meowz.android.database.ClashProfile
 import org.rusttier.android.perapp.AtomicPerAppStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -42,7 +44,6 @@ import org.rusttier.android.HostedPhysicalLan
 import org.rusttier.android.HostedPortForwardingControl
 import org.rusttier.android.MeowzHostedPacketActor
 import timber.log.Timber
-import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import android.net.VpnService as BaseVpnService
@@ -257,9 +258,18 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             resumeHostedBoot()
             return@withLock
         }
-        val configDir = File(Core.deviceStorage.noBackupFilesDir, "meow")
-        configDir.mkdirs()
-        data.engineInstance?.start(configDir, this)
+        val engine = checkNotNull(data.engineInstance)
+        if (engine.profile.url.isNotEmpty() && !data.startingReload) {
+            startSelectedProxy(engine.profile, request = null)
+        } else {
+            try {
+                engine.start(MeowzAndroidInstance.homeDir(this), this)
+            } catch (failure: Exception) {
+                if (failure is kotlinx.coroutines.CancellationException || failure is DnsActivationException ||
+                    !data.startingReload) throw failure
+                throw ProxyStartupFailure(true, failure)
+            }
+        }
         startVpn()
     }
 
@@ -629,47 +639,65 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         return true
     }
 
-    private suspend fun prepareProxy(request: HostedModeCoordinator.Request) {
+    private suspend fun prepareProxy(request: HostedModeCoordinator.Request, hotReload: Boolean) {
         if (data.engineInstance != null) return
-        var profile = Core.currentProfile ?: throw HostedFailure(
-            HostedModeCoordinator.Channel.Proxy, "select_profile",
-        )
+        val profile = Core.currentProfile ?: throw HostedFailure(HostedModeCoordinator.Channel.Proxy, "select_profile")
+        startSelectedProxy(profile, request, hotReload)
+    }
+
+    /** Both service paths validate the selected body and permit one recovery
+     * from this subscription's last successful installation. Hot reload owns
+     * its previous engine and settings and performs its own rollback. */
+    private suspend fun startSelectedProxy(
+        profile: ClashProfile,
+        request: HostedModeCoordinator.Request?,
+        hotReload: Boolean = false,
+    ) {
         val validator = io.github.bryanheby.meowz.android.repo.ConfigValidator()
         val settings = io.github.bryanheby.meowz.android.preference.DnsSettingsStore.default.load().settings
         val wire = io.github.bryanheby.meowz.android.preference.ConfigurationOverrideStore.default
             .effective(profile.id).dnsWireOverride
-        // Full native validation reads the home directory even for ordinary DNS.
-        // The UI process cannot register this process's native state.
         val directory = withContext(Dispatchers.IO) { MeowzAndroidInstance.prepareEngineHome(this@VpnService) }
+        val repository = ProfileRepository()
         suspend fun valid(yaml: String) = validator.validateStructure(yaml) == null &&
             validator.validate(yaml, settings, wire) == null
-
-        if (!valid(profile.yamlContent)) {
-            val fallback = profile.appliedYaml
-            if (fallback.isEmpty() || fallback == profile.yamlContent || !valid(fallback)) {
-                throw HostedFailure(HostedModeCoordinator.Channel.Proxy, "invalid_profile")
-            }
-            if (!modes.current(request) || ActiveConfig.of(profile) != ActiveConfig.of(Core.currentProfile)) {
-                throw HostedFailure(HostedModeCoordinator.Channel.Proxy, "profile_changed")
-            }
-            profile = io.github.bryanheby.meowz.android.repo.ProfileRepository().restoreAppliedSubscription(profile)
-                ?: throw HostedFailure(HostedModeCoordinator.Channel.Proxy, "profile_changed")
-        }
-        val selected = ActiveConfig.of(profile)
-        if (!modes.current(request) || selected != ActiveConfig.of(Core.currentProfile)) {
-            throw HostedFailure(HostedModeCoordinator.Channel.Proxy, "profile_changed")
-        }
-        val candidate = MeowzAndroidInstance(profile)
-        // Record the handle before entering native code, so shutdown can retire
-        // an engine whose start was superseded or failed after allocation.
-        data.engineInstance = candidate
+        fun current(selected: ClashProfile): Boolean =
+            (request == null || (modes.current(request) && !hostedPermissionRevoked.get())) &&
+                prepare(this) == null && ActiveConfig.of(selected) == ActiveConfig.of(Core.currentProfile)
         try {
-            candidate.start(directory, this)
-        } catch (failure: Exception) {
-            if (failure is kotlinx.coroutines.CancellationException) throw failure
-            throw HostedFailure(HostedModeCoordinator.Channel.Proxy, "proxy_preflight_failed")
-        }
-        if (!modes.current(request) || selected != ActiveConfig.of(Core.currentProfile)) {
+            startCheckedProxy(
+                candidate = profile,
+                validate = { valid(it.yamlContent) },
+                current = ::current,
+                start = { selected ->
+                    // Publish the handle before calling native start so shutdown
+                    // can always retire a partly initialized run.
+                    val engine = MeowzAndroidInstance(selected)
+                    data.engineInstance = engine
+                    engine.start(directory, this)
+                },
+                retire = { retireUnusedEngine() },
+                restore = { startupFailed ->
+                    if (hotReload || profile.url.isEmpty()) null else {
+                        val previous = profile.appliedYaml
+                        if (previous.isEmpty() || previous == profile.yamlContent || !valid(previous)) {
+                            repository.recordRejectedSubscription(profile, startupFailed)
+                            null
+                        } else if (!current(profile)) null
+                        else repository.restoreAppliedSubscription(profile, startupFailed)
+                    }
+                },
+            )
+        } catch (failure: ProxyStartupFailure) {
+            if (request == null) {
+                val dns = failure.cause as? DnsActivationException
+                if (dns != null) throw dns
+                tunFailure(io.github.bryanheby.meowz.android.core.R.string.vpn_start_core_failed)
+            }
+            throw HostedFailure(HostedModeCoordinator.Channel.Proxy,
+                if (failure.startupFailed) "proxy_preflight_failed" else "invalid_profile")
+        } catch (failure: IllegalStateException) {
+            if (failure is kotlinx.coroutines.CancellationException || request == null) throw failure
             throw HostedFailure(HostedModeCoordinator.Channel.Proxy, "profile_changed")
         }
     }
@@ -721,14 +749,18 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             return
         }
         if (!modes.current(request)) return
-        val failed = reconcileModes(request) ?: return
+        val failed = reconcileModes(request, hotReload = true) ?: return
         // The native core can host only one proxy engine. Recover from the
         // already validated previous profile and its applied settings after
         // the replacement is conclusively retired. Never disturb retained RT.
         if (modes.request.generation != request.generation || active?.mode?.proxy == true ||
             data.engineInstance != null || hostedPermissionRevoked.get()
         ) return
-        io.github.bryanheby.meowz.android.repo.ProfileRepository().restoreRefusedFetch(profile, previousEngine.profile)
+        if (failed.code in setOf("invalid_profile", "proxy_preflight_failed")) {
+            ProfileRepository().restoreRefusedFetch(
+                profile, previousEngine.profile, startupFailed = failed.code == "proxy_preflight_failed",
+            )
+        }
         if (modes.request.generation != request.generation || hostedPermissionRevoked.get()) return
         val recovery = modes.requestProxy(true)
         val fallback = MeowzAndroidInstance(previousEngine.profile).also {
@@ -952,7 +984,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         )
     }
 
-    private fun publishInstallation(
+    private suspend fun publishInstallation(
         installed: HostedInstallation?,
         request: HostedModeCoordinator.Request = modes.request,
         recovery: Boolean = false,
@@ -981,16 +1013,20 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         return true
     }
 
-    private fun rememberAppliedSubscription() {
+    private suspend fun rememberAppliedSubscription() {
         val profile = data.engineInstance?.profile?.takeIf { it.url.isNotEmpty() } ?: return
-        data.binder.launch(Dispatchers.IO) {
-            try {
-                io.github.bryanheby.meowz.android.repo.ProfileRepository().recordAppliedSubscription(profile)
-            } catch (failure: kotlinx.coroutines.CancellationException) {
-                throw failure
-            } catch (_: Exception) {
-                android.util.Log.w("MeowzSharedVpn", "Could not record the applied subscription")
-            }
+        val recorded = try {
+            ProfileRepository().recordAppliedSubscription(profile)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        if (!recorded && data.engineInstance?.profile === profile) {
+            val message = getString(io.github.bryanheby.meowz.android.core.R.string.vpn_applied_record_failed)
+            data.activationNotice = message
+            if (data.state == io.github.bryanheby.meowz.android.vpn.ServiceState.Connected) publishModes(message)
+            Timber.w("Could not record the applied subscription")
         }
     }
 
@@ -1524,6 +1560,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         idleStopMessage: String? = null,
         suppressTransientFailure: Boolean = false,
         preserveHealthyRollback: Boolean = false,
+        hotReload: Boolean = false,
     ): HostedFailure? {
         if (!modes.current(request)) return HostedFailure(HostedModeCoordinator.Channel.System, "superseded")
         if (hostedPermissionRevoked.get()) return HostedFailure(HostedModeCoordinator.Channel.System, "android_vpn_permission")
@@ -1552,7 +1589,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         // installed. Withdraw it with the same transaction, keeping proxy on.
         val target = desired.copy(rustTier = routes?.owner?.networkId)
         try {
-            if (desired.proxy) prepareProxy(request)
+            if (desired.proxy) prepareProxy(request, hotReload)
             if (!modes.current(request) || hostedPermissionRevoked.get()) {
                 retireUnusedEngine()
                 return HostedFailure(HostedModeCoordinator.Channel.System,
