@@ -239,4 +239,4 @@ jobs:
             core/build/outputs/androidTest-results/connected/**/TEST-*.xml
             mobile/build/reports/androidTests/
             mobile/build/outputs/androidTest-results/
-          if-no-files-found: ignore
+          if-no-files-found: error
