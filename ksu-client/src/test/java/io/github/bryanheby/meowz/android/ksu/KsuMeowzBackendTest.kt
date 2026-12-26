@@ -424,6 +424,26 @@ class KsuMeowzBackendTest {
     }
 
     @Test
+    fun `unrelated status error cannot explain a rejected start`() = runBlocking {
+        val (srv, inst) = newFastBackend(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = when (request.path) {
+                "/ksu/runtime/start" -> MockResponse().setResponseCode(500)
+                    .setBody("""{"error":"start_failed","message":"sensitive-body"}""")
+                "/ksu/status" -> MockResponse().setBody(
+                    """{"runtime":{"state":"stopped","lastError":"previous failure","lastErrorCode":"worker_exited"}}""",
+                )
+                else -> MockResponse().setResponseCode(404)
+            }
+        })
+        try {
+            assertEquals("HTTP 500 (start_failed)", inst.connect(dummyContext()))
+            assertEquals(ServiceState.Stopped, inst.state.value)
+        } finally {
+            srv.shutdown()
+        }
+    }
+
+    @Test
     fun `stale status poll does not overwrite newer authoritative Connected response`() = runBlocking {
         val pollEntered = CountDownLatch(1)
         val releasePoll = CountDownLatch(1)

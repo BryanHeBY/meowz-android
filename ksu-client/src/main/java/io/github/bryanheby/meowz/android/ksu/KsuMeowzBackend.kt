@@ -559,8 +559,13 @@ class KsuMeowzBackend(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: KsuHttpException) {
-                        if (isCurrentConnection(conn)) refreshStatusInternal(conn)
-                        e.message ?: e::class.java.simpleName
+                        // A rejected command remains rejected. Prefer only a matching error from a
+                        // new status on this binding, never an old cached failure or raw HTTP body.
+                        val readback = refreshStatusInternal(conn).getOrNull()
+                        if (!isCurrentConnection(conn)) return@async "stale_connection"
+                        readback?.takeIf { it.lastErrorCode == (e.errorCode ?: e.errorKind) }
+                            ?.lastError?.takeIf { it.isNotBlank() }
+                            ?: e.message ?: e::class.java.simpleName
                     } catch (e: Exception) {
                         val target = if (start) ServiceState.Connected else ServiceState.Stopped
                         val (err, shouldKeepPolling) = reconcileAfterTransitionError(conn, e, target)
