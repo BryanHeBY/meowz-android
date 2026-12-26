@@ -2272,6 +2272,10 @@ pub struct OwnedSystemProxyState {
     // linked keys may be changed asynchronously by SettingsProvider.
     #[serde(default)]
     applied: Option<[Option<String>; 4]>,
+    // Restoring http_proxy can itself overwrite a companion key. Capture
+    // user edits before issuing that write so a crash cannot lose them.
+    #[serde(default)]
+    restore_target: Option<[Option<String>; 4]>,
     #[serde(default)]
     restored: [bool; 4],
     #[serde(default)]
@@ -2494,17 +2498,37 @@ impl OwnedSystemProxyState {
 
     // Android may mirror writes of http_proxy into these settings after
     // the original command returned. Only recognize the exact mirrored values.
-    fn linked(&self, index: usize, value: &Option<String>) -> bool {
-        let Some((host, port)) = self.applied_value.rsplit_once(':') else {
+    fn mirrored(primary: &str, index: usize, value: &Option<String>) -> bool {
+        let Some((host, port)) = primary.rsplit_once(':') else {
             return false;
         };
         match index {
-            0 => value.as_ref() == Some(&self.applied_value),
+            0 => value.as_deref() == Some(primary),
             1 => value.as_deref() == Some(host),
             2 => value.as_deref() == Some(port),
             3 => value.as_deref().unwrap_or_default().is_empty(),
             _ => false,
         }
+    }
+
+    fn linked(&self, index: usize, value: &Option<String>) -> bool {
+        Self::mirrored(&self.applied_value, index, value)
+    }
+
+    fn still_owned(&self, index: usize, value: &Option<String>) -> bool {
+        self.linked(index, value)
+            || self
+                .applied
+                .as_ref()
+                .is_some_and(|applied| applied[index] == *value)
+            || (index == 0 && self.clearing && value.as_deref() == Some(":0"))
+            || (index > 0
+                && self.restore_target.is_some()
+                && Self::mirrored(
+                    self.previous_http_proxy.as_deref().unwrap_or(":0"),
+                    index,
+                    value,
+                ))
     }
 }
 
@@ -2558,6 +2582,7 @@ impl SystemProxyGuard {
             previous_port,
             previous_exclusion,
             applied: None,
+            restore_target: None,
             restored: [false; 4],
             clearing: false,
         });
@@ -2636,31 +2661,38 @@ fn try_restore_proxy(path: &Path, backend: &dyn SystemProxyBackend) -> io::Resul
     let Some(mut owned) = state.system_proxy.clone() else {
         return Ok(RestoreOutcome::NotOwned);
     };
-    let previous = owned.previous();
+    let original = owned.previous();
     let observed = read_proxy(backend)?;
-    if owned.restored[0] && observed[0] != previous[0] {
+    if owned.restored[0] && observed[0] != original[0] {
         state.system_proxy = None;
         save_owned_state(path, &state)?;
         return Ok(RestoreOutcome::ExternalOverridePreserved);
     }
-    let mut external = false;
+    let mut previous = owned
+        .restore_target
+        .clone()
+        .unwrap_or_else(|| original.clone());
+    if !owned.restored[0] && observed[0] != original[0] && owned.still_owned(0, &observed[0]) {
+        for i in 1..4 {
+            if observed[i] != original[i] && !owned.still_owned(i, &observed[i]) {
+                previous[i] = observed[i].clone();
+            }
+        }
+        owned.restore_target = Some(previous.clone());
+        state.system_proxy = Some(owned.clone());
+        save_owned_state(path, &state)?;
+    }
+    let mut external = previous != original;
     for (i, key) in PROXY_KEYS.iter().enumerate() {
         if owned.restored[i] {
             continue;
         }
         let current = backend.get_global(key)?;
-        let still_owned = |value: &Option<String>| {
-            owned.linked(i, value)
-                || owned
-                    .applied
-                    .as_ref()
-                    .is_some_and(|applied| applied[i] == *value)
-                || (i == 0 && owned.clearing && value.as_deref() == Some(":0"))
-        };
         // If the primary field has already been restored, resume companion
         // recovery. If a user took it over, leave the entire new proxy alone.
         if current != previous[i] {
-            if !still_owned(&current) || (observed[i] != previous[i] && !still_owned(&observed[i]))
+            if !owned.still_owned(i, &current)
+                || (observed[i] != previous[i] && !owned.still_owned(i, &observed[i]))
             {
                 external = true;
                 if i == 0 {
@@ -3192,6 +3224,7 @@ mod tests {
     struct MockSettings {
         values: Mutex<HashMap<String, String>>,
         writes: Mutex<usize>,
+        mirror_primary: Mutex<bool>,
         fail_key: Mutex<Option<(&'static str, &'static str)>>,
         fail_reads: Mutex<bool>,
         fail_writes: Mutex<bool>,
@@ -3206,6 +3239,7 @@ mod tests {
             Arc::new(Self {
                 values: Mutex::new(map),
                 writes: Mutex::new(0),
+                mirror_primary: Mutex::new(false),
                 fail_key: Mutex::new(None),
                 fail_reads: Mutex::new(false),
                 fail_writes: Mutex::new(false),
@@ -3255,6 +3289,14 @@ mod tests {
             }
             *self.writes.lock() += 1;
             self.values.lock().insert(key.to_owned(), value.to_owned());
+            if key == PROXY_KEYS[0] && *self.mirror_primary.lock() {
+                let (host, port) = value.rsplit_once(':').unwrap();
+                for (companion, mirrored) in PROXY_KEYS[1..].iter().zip([host, port, ""]) {
+                    self.values
+                        .lock()
+                        .insert((*companion).into(), mirrored.into());
+                }
+            }
             Ok(())
         }
 
@@ -3342,6 +3384,38 @@ mod tests {
                 SystemProxyGuard::enable_with_backend(path.clone(), 7890, mock.clone()).is_err()
             );
             assert_eq!(mock.write_count(), 0);
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn restoring_primary_can_mirror_over_companions_including_external_edits() {
+        for initial in [
+            vec![],
+            vec![(PROXY_KEYS[0], "old:8080"), (PROXY_KEYS[3], "lan")],
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = owned_state_path(dir.path());
+            let mock = MockSettings::new(&initial);
+            let mut expected = read_proxy(mock.as_ref()).unwrap();
+            *mock.mirror_primary.lock() = true;
+            let guard =
+                SystemProxyGuard::enable_with_backend(path.clone(), 7890, mock.clone()).unwrap();
+            std::mem::forget(guard);
+            mock.put_global(PROXY_KEYS[1], "user-edit").unwrap();
+            expected[1] = Some("user-edit".into());
+            *mock.fail_key.lock() = Some((PROXY_KEYS[1], "put"));
+            assert_eq!(
+                restore_owned_system_proxy(&path, mock.as_ref()),
+                RestoreOutcome::DeferredRetry
+            );
+            assert!(path.exists());
+            *mock.fail_key.lock() = None;
+            assert_eq!(
+                restore_owned_system_proxy(&path, mock.as_ref()),
+                RestoreOutcome::ExternalOverridePreserved
+            );
+            assert_eq!(read_proxy(mock.as_ref()).unwrap(), expected);
             assert!(!path.exists());
         }
     }
