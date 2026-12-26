@@ -87,7 +87,9 @@ class AdaptiveProxyRuntimeTest {
                 """.trimIndent()).also { AppGraph.profiles.select(it.id) }
             }
             try {
-                compose.waitUntil(8_000) { compose.onAllNodesWithTag("vpn_switch").fetchSemanticsNodes().isNotEmpty() }
+                compose.waitUntil(8_000) {
+                    compose.onAllNodes(hasTestTag("vpn_switch") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+                }
                 compose.onNodeWithTag("vpn_switch").performClick()
                 compose.waitUntil(45_000) {
                     AppGraph.runtime.lifecycle.value.session?.profileId == profile.id

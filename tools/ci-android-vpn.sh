@@ -17,16 +17,26 @@ bash tools/gradle-ci.sh -PTARGET_ABI=x86_64 -PCARGO_PROFILE=debug \
 adb shell cmd connectivity airplane-mode enable
 adb shell svc wifi disable
 adb shell svc data disable
-offline() {
+wait_for_isolation() {
     local routes
-    routes=$(adb shell 'ip -4 route show table all && ip -6 route show table all') || return 1
-    [[ -n "$routes" ]] && ! grep -Eq '^default[[:space:]]' <<<"$routes"
+    for attempt in {1..20}; do
+        routes=$(adb shell 'ip -4 route show table all && ip -6 route show table all') || return 1
+        # Android installs a permanent discard route in the dummy0 table.
+        # Only that exact entry has no uplink. A route via a gateway, an old
+        # TUN or any other interface must disappear before starting the case.
+        if [[ -n "$routes" ]] && awk '
+            $1 == "default" && !($2 == "dev" && $3 == "dummy0" &&
+                $4 == "table" && $5 == "dummy0") { exit 1 }
+        ' <<<"$routes"; then
+            return 0
+        fi
+        sleep 1
+    done
+    echo "Guest still has a default route:" >&2
+    grep '^default ' <<<"$routes" >&2
+    return 1
 }
-for attempt in {1..20}; do
-    if offline; then break; fi
-    sleep 1
-done
-offline || { echo "Physical network still routed on test emulator" >&2; exit 1; }
+wait_for_isolation
 
 adb install -r -t mobile/build/outputs/apk/standard/debug/mobile-standard-debug.apk
 adb install -r -t mobile/build/outputs/apk/androidTest/standard/debug/mobile-standard-debug-androidTest.apk
@@ -37,7 +47,7 @@ for class in "$@"; do
     # Test-only VPN consent on this fresh CI guest. The tests still check
     # VpnService.prepare(), the current session and the actual kernel addresses.
     adb shell appops set "$pkg" ACTIVATE_VPN allow
-    offline || { echo "Guest uplink reappeared before $class" >&2; exit 1; }
+    wait_for_isolation
     report="$results/${class##*.}.txt"
     echo "Running $class on isolated emulator"
     if ! timeout 200 adb shell am instrument -w -r -e class "$class" \
