@@ -11,6 +11,7 @@ use ksu_daemon::http_api::build_router;
 use ksu_daemon::peer_auth::{PeerAuthConfig, PeerAuthUnixListener, PeerIdentity};
 use ksu_daemon::runtime::EngineManager;
 use ksu_daemon::storage::{DaemonConfig, Store};
+use meowz_common::traffic_ledger;
 use parking_lot::RwLock;
 use serde_json::{json, Value};
 use tokio::net::UnixStream;
@@ -121,14 +122,32 @@ async fn spawn_test_daemon() -> (
 async fn lock_contention_surfaces_init_errors_and_fault_events() {
     let (dir, sock, engine, server_task) = spawn_test_daemon().await;
     let home = dir.path().join("home");
-    std::fs::create_dir_all(home.join("traffic")).unwrap();
+    let traffic_dir = home.join(traffic_ledger::DIR_NAME);
+    std::fs::create_dir_all(&traffic_dir).unwrap();
     std::fs::create_dir_all(home.join("logbook")).unwrap();
 
+    // Seed an earlier session so a failed clear must preserve actual history.
+    let day = traffic_ledger::today();
+    let history = traffic_ledger::Query {
+        from: day - 1,
+        to: day + 1,
+        policy: Some("saved-policy".into()),
+        ..Default::default()
+    };
+    traffic_ledger::install(&traffic_dir, Default::default()).unwrap();
+    traffic_ledger::add(
+        &"".into(),
+        &"".into(),
+        &traffic_ledger::Route::from("saved-policy"),
+        17,
+        51,
+        1,
+    );
+    traffic_ledger::uninstall();
+
     let traffic_lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
         .write(true)
-        .open(home.join("traffic/traffic.lock"))
+        .open(traffic_dir.join("traffic.lock"))
         .unwrap();
     let logbook_lock = std::fs::OpenOptions::new()
         .create(true)
@@ -180,7 +199,7 @@ async fn lock_contention_surfaces_init_errors_and_fault_events() {
     .await;
     assert_eq!(st, StatusCode::OK, "start failed: {started}");
 
-    let today = meowz_common::traffic_ledger::date_of_day(meowz_common::traffic_ledger::today());
+    let today = traffic_ledger::date_of_day(day);
     let (st, ksu_ledger) = send_unix(
         &sock,
         Method::GET,
@@ -204,6 +223,14 @@ async fn lock_contention_surfaces_init_errors_and_fault_events() {
             .is_some_and(|e| e.contains("another meowz process")),
         "expected /traffic/ledger 503 error, got {clash_ledger}"
     );
+
+    let (st, cleared) = send_unix(&sock, Method::DELETE, "/ksu/traffic/ledger", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(cleared["ok"], false);
+    let (st, _) = send_unix(&sock, Method::DELETE, "/traffic/ledger", None).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    let saved = traffic_ledger::read(&traffic_dir, &history).unwrap();
+    assert_eq!((saved.upload, saved.download), (17, 51));
 
     let (st, ksu_lb) = send_unix(&sock, Method::GET, "/ksu/logbook?limit=10", None).await;
     assert_eq!(st, StatusCode::OK);
@@ -237,7 +264,15 @@ async fn lock_contention_surfaces_init_errors_and_fault_events() {
     );
 
     engine.stop().await;
-    server_task.abort();
     drop(traffic_lock);
     drop(logbook_lock);
+
+    let (st, cleared) = send_unix(&sock, Method::DELETE, "/ksu/traffic/ledger", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(cleared["ok"], true);
+    assert!(traffic_ledger::read(&traffic_dir, &history)
+        .unwrap()
+        .rows
+        .is_empty());
+    server_task.abort();
 }

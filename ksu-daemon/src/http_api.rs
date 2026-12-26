@@ -810,6 +810,10 @@ async fn read_traffic_ledger(
 async fn clear_traffic_ledger(State(ctx): State<AppContext>) -> impl IntoResponse {
     let dir = ctx.engine.store.home_dir().join(traffic_ledger::DIR_NAME);
     let ok = tokio::task::spawn_blocking(move || {
+        // Failed startup also leaves recording off. Preserve the database until recovery.
+        if traffic_ledger::init_error().is_some() {
+            return false;
+        }
         if traffic_ledger::enabled() {
             traffic_ledger::clear().is_ok()
         } else {
