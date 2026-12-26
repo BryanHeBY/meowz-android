@@ -590,7 +590,8 @@ private fun SubscriptionsRoute(
 
     var dialogFor by remember { mutableStateOf<ProfileUi?>(null) }
     var dialogOpen by remember { mutableStateOf(false) }
-    var pendingExport by remember { mutableStateOf<ProfileUi?>(null) }
+    var exportId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var exportName by rememberSaveable { mutableStateOf("") }
     var qrFor by remember { mutableStateOf<ProfileUi?>(null) }
     // The raw text, so it survives recreation; parsed again below.
     var scanned by rememberSaveable { mutableStateOf<String?>(null) }
@@ -636,16 +637,18 @@ private fun SubscriptionsRoute(
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/x-yaml"),
     ) { uri ->
-        val profile = pendingExport ?: return@rememberLauncherForActivityResult
-        pendingExport = null
+        val id = exportId ?: return@rememberLauncherForActivityResult
+        val name = exportName
+        exportId = null
+        exportName = ""
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val yaml = viewModel.yamlOf(profile.id)
-            if (context.writeText(uri, yaml)) {
+            val yaml = viewModel.yamlOf(id)
+            if (yaml != null && context.writeText(uri, yaml)) {
                 viewModel.onExported()
                 snackbarHost.showSnackbar(exportSaved)
             } else {
-                snackbarHost.showSnackbar(String.format(exportFailedFmt, profile.name))
+                snackbarHost.showSnackbar(String.format(exportFailedFmt, name))
             }
         }
     }
@@ -693,8 +696,15 @@ private fun SubscriptionsRoute(
                 onRefresh = viewModel::refresh,
                 onUpdateRuleSets = viewModel::updateRuleSets,
                 onExport = { profile ->
-                    pendingExport = profile
-                    exportLauncher.launch("${profile.name}.yaml")
+                    scope.launch {
+                        if (viewModel.yamlOf(profile.id) == null) {
+                            snackbarHost.showSnackbar(String.format(exportFailedFmt, profile.name))
+                        } else {
+                            exportId = profile.id
+                            exportName = profile.name
+                            exportLauncher.launch("${profile.name}.yaml")
+                        }
+                    }
                 },
                 onShareQr = { qrFor = it },
                 onDelete = viewModel::delete,

@@ -59,6 +59,20 @@ class SubscriptionServiceTest {
     }
 
     @Test
+    fun failedDownloadCannotExposeProviderUrlOrNestedError() {
+        val marker = "syntheticPrivateMarker"
+        val source = server.url("/$marker?token=$marker").newBuilder()
+            .username(marker).password(marker).build()
+        server.enqueue(MockResponse().setResponseCode(404).setBody(marker))
+        val failure = assertThrows(SubscriptionFailure::class.java) {
+            kotlinx.coroutines.runBlocking { SubscriptionService.fetchSubscription(profile().copy(url = source.toString())) }
+        }
+        assertEquals(SubscriptionStage.Download, failure.stage)
+        assertEquals(null, failure.cause)
+        assertEquals(false, failure.stackTraceToString().contains(marker))
+    }
+
+    @Test
     fun `a failed fetch throws, so callers keep the last-known figures`() = runTest {
         server.enqueue(
             MockResponse()

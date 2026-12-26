@@ -49,7 +49,8 @@ open class SubscriptionUpdateWorker(
                 throw e
             } catch (e: Exception) {
                 // One bad subscription must not hold back the others.
-                Timber.w("auto-update: profile refresh failed")
+                val stage = (e as? SubscriptionFailure)?.stage?.name ?: "storage"
+                Timber.w("auto-update: profile refresh failed during %s", stage)
             }
         }
         // Never retry(): its backoff would hammer a dead subscription between

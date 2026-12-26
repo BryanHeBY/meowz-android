@@ -15,6 +15,7 @@ import androidx.core.content.getSystemService
 import androidx.core.net.toUri
 import io.github.bryanheby.meowz.android.R
 import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -45,7 +46,7 @@ fun Context.copyToClipboard(label: String, text: String) {
 
 /** SAF read. Null when the document could not be opened. */
 suspend fun Context.readText(uri: Uri): String? = withContext(Dispatchers.IO) {
-    runCatching {
+    try {
         contentResolver.openInputStream(uri)?.use { input ->
             val bytes = ByteArrayOutputStream()
             val buffer = ByteArray(8192)
@@ -57,16 +58,24 @@ suspend fun Context.readText(uri: Uri): String? = withContext(Dispatchers.IO) {
             }
             bytes.toString(Charsets.UTF_8.name())
         }
-    }.getOrNull()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
 }
 
 /** SAF write. False when the document could not be written. */
 suspend fun Context.writeText(uri: Uri, content: String): Boolean = withContext(Dispatchers.IO) {
-    runCatching {
-        val output = contentResolver.openOutputStream(uri, "wt") ?: return@runCatching false
+    try {
+        val output = contentResolver.openOutputStream(uri, "wt") ?: return@withContext false
         output.bufferedWriter().use { it.write(content) }
         true
-    }.getOrDefault(false)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false
+    }
 }
 
 /** Opens [url] in whichever app handles it, or only in [inPackage]. False when no app does. */

@@ -7,7 +7,10 @@ import io.github.bryanheby.meowz.android.analytics.Analytics
 import io.github.bryanheby.meowz.android.contract.ProfileActivation
 import io.github.bryanheby.meowz.android.contract.MeowzConfigValidator
 import io.github.bryanheby.meowz.android.contract.MeowzProfileStore
+import io.github.bryanheby.meowz.android.contract.ProfileRecord
+import io.github.bryanheby.meowz.android.subscription.SubscriptionFailure
 import io.github.bryanheby.meowz.android.subscription.AutoUpdateSchedule
+import kotlinx.coroutines.CancellationException
 import io.github.bryanheby.meowz.android.subscription.SubscriptionUserInfo
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -180,7 +183,7 @@ class SubscribeViewModel(
                     _events.tryEmit(SubscribeEvent.RefreshFailed("The current subscription was kept because the refresh no longer applies."))
                 }
             } catch (e: Exception) {
-                _events.tryEmit(SubscribeEvent.RefreshFailed(e.reason()))
+                _events.tryEmit(SubscribeEvent.RefreshFailed(e.publicReason()))
             } finally {
                 busy.value = false
             }
@@ -196,7 +199,7 @@ class SubscribeViewModel(
             val event = try {
                 ruleSets.updateAll(profileId) ?: return@launch
             } catch (e: IOException) {
-                SubscribeEvent.Failure(e.reason())
+                SubscribeEvent.Failure(e.publicReason())
             }
             _events.tryEmit(event)
         }
@@ -212,14 +215,14 @@ class SubscribeViewModel(
             try {
                 val error = validator.validateStructure(yaml)
                 if (error != null) {
-                    _events.tryEmit(SubscribeEvent.ImportFailed(error))
+                    _events.tryEmit(SubscribeEvent.ImportFailed("Configuration validation failed."))
                     return@launch
                 }
                 selectIfNone(profiles.addLocal(name, yaml).id)
                 analytics.configImport()
                 _events.tryEmit(SubscribeEvent.Imported(name))
             } catch (e: Exception) {
-                _events.tryEmit(SubscribeEvent.ImportFailed(e.reason()))
+                _events.tryEmit(SubscribeEvent.ImportFailed(e.publicReason()))
             } finally {
                 busy.value = false
             }
@@ -238,7 +241,7 @@ class SubscribeViewModel(
         if (profiles.getSelected() == null) profiles.select(id)
     }
 
-    suspend fun yamlOf(id: Long): String = profiles.getById(id)?.yamlContent.orEmpty()
+    suspend fun yamlOf(id: Long): String? = exportableYaml { profiles.getById(id) }
 
     private fun withBusy(block: suspend () -> Unit) {
         viewModelScope.launch {
@@ -246,13 +249,24 @@ class SubscribeViewModel(
             try {
                 block()
             } catch (e: Exception) {
-                _events.tryEmit(SubscribeEvent.Failure(e.reason()))
+                _events.tryEmit(SubscribeEvent.Failure(e.publicReason()))
             } finally {
                 busy.value = false
             }
         }
     }
+}
 
-    /** Network stacks like to throw with a null message; fall back to the type. */
-    private fun Exception.reason(): String = message ?: this::class.java.simpleName
+internal fun Exception.publicReason(): String = when (this) {
+    is CancellationException -> throw this
+    is SubscriptionFailure -> stage.hint
+    else -> "Could not complete the profile operation."
+}
+
+internal suspend fun exportableYaml(load: suspend () -> ProfileRecord?): String? = try {
+    load()?.yamlContent?.takeIf(String::isNotBlank)
+} catch (e: CancellationException) {
+    throw e
+} catch (_: Exception) {
+    null
 }
