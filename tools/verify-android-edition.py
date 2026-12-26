@@ -203,7 +203,7 @@ def verify_ksu(args):
         require(f":string/{shared}:" in resources,
                 f"Missing shared per-app menu string: {shared}")
     require(":string/tab_zerotier:" not in resources, "KSU APK must not include tab_zerotier resource")
-    print(f"{args.edition}: DEX, manifest, networkSecurityConfig, resources, application ID, launcher, deep link and zero-native verified")
+    print(f"{args.edition}: DEX, manifest, networkSecurityConfig, resources, application ID, launcher, deep link and exclusion of MeowZ/RustTier native engines verified")
 
 
 def main():
