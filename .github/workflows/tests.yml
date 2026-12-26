@@ -26,11 +26,24 @@ jobs:
     # bindgen 0.69 that madeye/lwip's build script uses reads its records with
     # no fields ("no field `mtu` on type `lwip::netif`"). Move on once
     # lwip's bindgen is 0.72 or newer.
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify the pinned RustTier Kotlin SDK (x86_64)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/prepare_rusttier_sdk.py --abi x86_64 --download
+
+      - name: Test all host build and artifact checks
+        run: python3 -B -m unittest discover -v -s tools -p 'test_*.py'
 
       - name: Decode google-services.json
         if: env.GOOGLE_SERVICES_JSON != ''
@@ -59,16 +72,12 @@ jobs:
           javac -d "$RUNNER_TEMP" buildSrc/src/main/java/GeoxAssets.java tools/GeoxAssetsTest.java
           java -cp "$RUNNER_TEMP" GeoxAssetsTest
 
-      - name: Test APK identity and variant selection
-        run: python3 -B tools/test_android_artifact.py
-
       - name: Unit tests and mobile instrumentation compilation
         run: |
           bash tools/gradle-ci.sh --continue \
             :core-contract:testDebugUnitTest :ksu-client:testDebugUnitTest :core:testDebugUnitTest \
             :mobile:compileStandardDebugAndroidTestKotlin :mobile:compileKsuDebugAndroidTestKotlin \
             :mobile:testStandardDebugUnitTest :mobile:testKsuDebugUnitTest \
-            :rusttier-perapp:testDebugUnitTest :rusttier-ui:testDebugUnitTest :rusttier-sdk-ui:testDebugUnitTest \
             -PTARGET_ABI=x86_64 -PCARGO_PROFILE=debug
 
       - name: Upload test reports
@@ -81,17 +90,68 @@ jobs:
             ksu-client/build/reports/tests/
             core/build/reports/tests/
             mobile/build/reports/tests/
-            rusttier-perapp/build/reports/tests/
-            rusttier-ui/build/reports/tests/
-            rusttier-sdk-ui/build/reports/tests/
+
+  # Exercise the RT-specific BuildConfig and source sets without a private
+  # signing key, device, or APK. The Standard job uses the ZeroTier variant.
+  rusttier-release-unit:
+    if: inputs.unit_only != true
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify ARM64 Kotlin SDK and JNI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/prepare_rusttier_sdk.py --abi arm64-v8a --download
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK components
+        run: |
+          echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "ndk;27.0.12077973"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: ${{ github.event.repository.default_branch != github.ref_name }}
+      - name: Test hosted Release and verify bounded loopback HTTPS transactions
+        run: |
+          python3 -B tools/with_bounded_https.py bash tools/gradle-ci.sh --continue \
+            -PTARGET_ABI=arm64 -PCARGO_PROFILE=release -PZEROTIER=false \
+            -PRUSTTIER_PRIVATE_TRIAL=true -PMEOWZ_TRIAL_VERSION_CODE=1000118 \
+            -PMEOWZ_TRIAL_KEYSTORE="$RUNNER_TEMP/unused-android-debug.keystore" \
+            :core:testReleaseUnitTest :mobile:testStandardReleaseUnitTest --rerun
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rusttier-release-jvm
+          path: |
+            core/build/test-results/testReleaseUnitTest/*.xml
+            mobile/build/test-results/testStandardReleaseUnitTest/*.xml
+          if-no-files-found: error
 
   android-instrumented-test:
     if: inputs.unit_only != true
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify the pinned RustTier Kotlin SDK (x86_64)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/prepare_rusttier_sdk.py --abi x86_64 --download
 
       - name: Decode google-services.json
         if: env.GOOGLE_SERVICES_JSON != ''
@@ -167,12 +227,15 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
-          script: ./gradlew :core:connectedDebugAndroidTest -PTARGET_ABI=x86_64 -PCARGO_PROFILE=debug
+          script: bash tools/ci-android-instrumentation.sh
 
       - name: Upload androidTest report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: android-test-report
-          path: core/build/reports/androidTests/
+          path: |
+            core/build/reports/androidTests/
+            mobile/build/reports/androidTests/
+            mobile/build/outputs/androidTest-results/
           if-no-files-found: ignore

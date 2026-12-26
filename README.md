@@ -39,16 +39,23 @@ Run `./gradlew :core:prepareMeowzAndroidBundle` to extract the verified bundle t
 
 Install JDK 17, Android SDK Platform 36, Build Tools 36, NDK `27.0.12077973`, and the Rust targets for your Android ABIs. Install NDK `28.2.13676358` for its libclang or set `LIBCLANG_PATH` to a compatible libclang directory for the JNI bindings.
 
+Standard builds use the four Kotlin AARs from the [RustTier Android SDK](https://github.com/BryanHeBY/RustTierOne/tree/main/docs/android-sdk). The current input is a CI snapshot. Its SDK version can occur in more than one build, so [the pin](gradle/rusttier-sdk.properties) identifies the exact commit, Actions artifact and ZIP hashes for each ABI. Prepare the matching Maven repository before the first build or after deleting the root `build/` directory. A standalone KernelSU client build does not need the SDK.
+
+For an online build, authenticate GitHub CLI with read access to the RustTierOne Actions artifact and run the following commands.
+
 ```sh
 rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+python3 -B tools/prepare_rusttier_sdk.py --abi arm64-v8a --download
 ./gradlew :mobile:assembleStandardDebug -PTARGET_ABI=arm64 -PCARGO_PROFILE=release
 ```
+
+For an offline SDK input, replace `--download` with `--zip /path/to/sdk.zip` or pass `-PRUSTTIER_SDK_ZIP=/path/to/sdk.zip` to Gradle. Both the original Actions archive and its enclosed Kotlin SDK ZIP are accepted. The verifier checks the pinned SHA-256, manifest, Kotlin bridge source and JNI, then stages only the reviewed Maven modules under `build/rusttier-sdk/<abi>/<commit>/maven`. Gradle rechecks cached files before resolving SDK dependencies. Use `--abi x86_64` for `-PTARGET_ABI=x86_64`. The other Standard builds, including universal, use the identical Kotlin modules from the ARM64 ZIP. Standard keeps the Full kernel's ZeroTier runtime.
 
 Use `./tools/build-editions.sh debug standard` or `./tools/build-editions.sh release standard` for an arm64 Full APK with ZeroTier. Use `./tools/build-editions.sh debug ksu` for the KernelSU client. The script reads the single output named by `mobile/build/outputs/apk/<standard|ksu>/<debug|release>/output-metadata.json` and stages it alongside a JSON receipt in `build/editions/<build-type>/`. An unsigned release keeps the `-unsigned` suffix. Verify its certificate again after external signing.
 
 Gradle runs `:mobile:verifyStandardDebugApk` or its matching variant task on assembly. The task needs Python 3.9+, Git and Build Tools 36.0.0. The receipt at `mobile/build/reports/apk/<variant>.json` records the Android source, build options, package, version, signing certificate when present, APK SHA-256 and every packaged native library by ABI. Standard uses `io.github.bryanheby.meowz` and KSU uses `io.github.bryanheby.meowz.ksu`. For a universal Full APK omit `-PTARGET_ABI` from the Gradle command.
 
-The private arm64 build uses `./tools/build-editions.sh release rusttier` with the existing `-PMEOWZ_TRIAL_VERSION_CODE`, `-PMEOWZ_TRIAL_KEYSTORE` and `-PRTO_TRIAL_JNI` Gradle options. Supply an absolute JNI root containing `arm64-v8a/libRustTierOneJNI.so` and `arm64-v8a/libmeowz_hosted_ordinary.so`. The final entries must match the reviewed trial inputs in `gradle/rusttier-trial.properties`. Missing libraries, undeclared ABIs and SDK identity mismatches stop assembly. The separate KSU daemon workflow records the actual companion kernel commit.
+The private arm64 build uses `./tools/build-editions.sh release rusttier` with the existing `-PMEOWZ_TRIAL_VERSION_CODE`, `-PMEOWZ_TRIAL_KEYSTORE` and `-PRTO_TRIAL_JNI` Gradle options. Supply an absolute JNI root containing only `arm64-v8a/libmeowz_hosted_ordinary.so`. The runtime dependency `rusttier-android-jni-arm64-v8a` supplies `libRustTierOneJNI.so` from the same verified ZIP as the Kotlin AARs. A second manually copied JNI library would duplicate the entry. The private build checks both final native library hashes. The separate KSU daemon workflow records the actual companion kernel commit.
 
 To compare two existing upstream checkouts, run the following from this repository.
 
@@ -56,18 +63,30 @@ To compare two existing upstream checkouts, run the following from this reposito
 python3 tools/check-upstream-baselines.py --meowz ../MeowZ --rusttier ../../rusttier/src
 ```
 
-The check reads local commits and verifies the hosted Kotlin bridge against the SDK source. Use `--rusttier-ref <commit>` to inspect a fetched revision without checking it out. `gradle/android-upstreams.properties` pins the MeowZ commit for the KSU daemon build and records the RustTier SDK comparison revision. A private trial receipt reports the Kotlin comparison under `rusttierKotlin` and the separately verified native inputs under `rusttier`. Advancing the comparison does not authorize a new JNI binary or change the Standard kernel bundle.
+The check reads local commits and verifies the hosted Kotlin bridge against the SDK source. Use `--meowz-ref <commit>` or `--rusttier-ref <commit>` to inspect a fetched revision without checking it out. `gradle/android-upstreams.properties` pins the MeowZ commit for the KSU daemon build and records the RustTier SDK comparison revision. Advancing the comparison alone does not authorize a new JNI binary or change the Standard kernel bundle.
 
 Android releases and kernel releases use separate version numbers. The shared Kotlin namespace is `io.github.bryanheby.meowz.android`. Existing application IDs let same-signer releases update installed builds and keep their profiles. Compatibility entry points retain the Android component names for existing Quick Settings tiles and start-on-boot preferences, and the WorkManager class name used by scheduled subscription updates.
 
 ### Test
 
+Pushes to `dev` and `main` run Debug unit tests and separate Release suites for Full, KSU and the hosted RustTier variant. The hosted job resolves the ARM64 SDK and runs JVM tests only. It requires no signing material and uploads no private APK. Its loopback fixture checks 13 controller scenarios, including TLS failures and interrupted transfers. Run that suite locally with JDK 17, Python 3 and OpenSSL after preparing the ARM64 SDK.
+
 ```sh
+python3 -B tools/with_bounded_https.py bash tools/gradle-ci.sh --continue \
+  -PTARGET_ABI=arm64 -PCARGO_PROFILE=release -PZEROTIER=false \
+  -PRUSTTIER_PRIVATE_TRIAL=true -PMEOWZ_TRIAL_VERSION_CODE=1000118 \
+  -PMEOWZ_TRIAL_KEYSTORE="$PWD/build/unused-android-debug.keystore" \
+  :core:testReleaseUnitTest :mobile:testStandardReleaseUnitTest --rerun
+```
+
+The API 35 CI emulator runs the core instrumentation suite, configuration navigation, proxy UI and the KSU missing-socket case. Tests requiring an authorized VPN, a running daemon, or actual RT peers and listeners require separate fixtures. SDK-internal tests run upstream. A passing CI run does not establish installation or forwarding on a user's device.
+
+```sh
+python3 -B -m unittest discover -s tools -p 'test_*.py'
+python3 -B tools/prepare_rusttier_sdk.py --abi x86_64 --download
 ./gradlew :core-contract:testDebugUnitTest :core:testDebugUnitTest :ksu-client:testDebugUnitTest \
   :mobile:testStandardDebugUnitTest :mobile:testKsuDebugUnitTest \
-  :rusttier-perapp:testDebugUnitTest :rusttier-sdk-ui:testDebugUnitTest :rusttier-ui:testDebugUnitTest \
   -PTARGET_ABI=x86_64 -PCARGO_PROFILE=debug
-python3 -B tools/test_android_artifact.py
 ./test-e2e.sh
 ./test-e2e-http.sh
 ```
@@ -77,6 +96,8 @@ The E2E scripts require `adb`, an Android device or emulator, and local test ser
 ### Branches and releases
 
 Use `dev` for day-to-day development. CI runs on both `dev` and `main`. Periodically fast-forward `main` to a verified commit from `dev`. If the branches have diverged, merge `main` into `dev` and verify the result before promoting it.
+
+Jobs consuming RustTier request read-only access to contents and Actions. Only the SDK download step passes the job token to GitHub CLI. A repository token cannot grant access to a private upstream repository. If the artifact is inaccessible or expires, use a retained verified ZIP locally and update CI to consume a reviewed, accessible upstream distribution. Never expose a cross-repository credential to pull request code.
 
 For a signing preview, run `gh workflow run release.yml --ref main -f ref=main`. To release a version, wait for the release checks on `main`, then push the matching `vX.Y.Z` tag for that commit. GitHub Pages also uses `main`.
 

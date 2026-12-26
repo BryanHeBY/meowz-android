@@ -8,9 +8,13 @@ on:
       - 'ksu-client/**'
       - 'core/**'
       - 'mobile/**'
-      - 'rusttier-perapp/**'
-      - 'rusttier-ui/**'
-      - 'rusttier-sdk-ui/**'
+      - 'settings.gradle.kts'
+      - 'build.gradle.kts'
+      - 'gradle/android-upstreams.properties'
+      - 'gradle/rusttier-sdk.properties'
+      - 'tools/prepare_rusttier_sdk.py'
+      - 'tools/test_prepare_rusttier_sdk.py'
+      - 'tools/android_artifact.py'
       - 'gradle/meowz-android-bundle.properties'
       - 'tools/verify-android-edition.py'
       - 'tools/verify-meowz-release-link.sh'
@@ -23,9 +27,13 @@ on:
       - 'ksu-client/**'
       - 'core/**'
       - 'mobile/**'
-      - 'rusttier-perapp/**'
-      - 'rusttier-ui/**'
-      - 'rusttier-sdk-ui/**'
+      - 'settings.gradle.kts'
+      - 'build.gradle.kts'
+      - 'gradle/android-upstreams.properties'
+      - 'gradle/rusttier-sdk.properties'
+      - 'tools/prepare_rusttier_sdk.py'
+      - 'tools/test_prepare_rusttier_sdk.py'
+      - 'tools/android_artifact.py'
       - 'gradle/meowz-android-bundle.properties'
       - 'tools/verify-android-edition.py'
       - 'tools/verify-meowz-release-link.sh'
@@ -35,6 +43,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   verify:
@@ -43,6 +52,17 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Verify the pinned RustTier Kotlin SDK (arm64-v8a)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/prepare_rusttier_sdk.py --abi arm64-v8a --download
+
+      - name: Test SDK archive and cache verification
+        run: python3 -B tools/test_prepare_rusttier_sdk.py
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -84,7 +104,6 @@ jobs:
           bash tools/gradle-ci.sh -PTARGET_ABI=arm64 -PCARGO_PROFILE=debug \
             :core-contract:testDebugUnitTest :ksu-client:testDebugUnitTest :core:testDebugUnitTest \
             :mobile:testStandardDebugUnitTest :mobile:testKsuDebugUnitTest \
-            :rusttier-perapp:testDebugUnitTest :rusttier-ui:testDebugUnitTest :rusttier-sdk-ui:testDebugUnitTest \
             :mobile:assembleStandardDebug :mobile:assembleKsuDebug
       - name: Verify packaged MeowZ release
         run: |
