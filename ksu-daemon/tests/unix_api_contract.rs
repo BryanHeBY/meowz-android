@@ -992,11 +992,17 @@ async fn failed_selection_stale_edit_and_unreadable_daily_history_are_visible() 
     assert_eq!(after.runtime.run_id, active.runtime.run_id);
     assert_eq!(after.runtime.profile_id, Some(a.id));
     assert_eq!(after.selected_profile_id, Some(a.id));
+    // Sending both editor versions exceeds Axum's default body limit. A stale
+    // edit still has to reach the revision check without disturbing the run.
+    let padding = "x".repeat(2 * 1024 * 1024);
     let (status, _) = send_unix(
         &sock,
         Method::PUT,
         &format!("/ksu/profiles/{}/yaml", a.id),
-        Some(json!({"yamlContent":MINIMAL_TEST_YAML, "expectedYaml":"stale"})),
+        Some(json!({
+            "yamlContent": format!("{MINIMAL_TEST_YAML}\n# new {padding}"),
+            "expectedYaml": format!("{MINIMAL_TEST_YAML}\n# old {padding}"),
+        })),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
