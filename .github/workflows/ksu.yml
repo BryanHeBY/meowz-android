@@ -165,7 +165,8 @@ jobs:
           restore-keys: ksu-${{ matrix.target }}-${{ runner.os }}-
 
       # Linux tests use std file locking. Exercise the actual Android flock
-      # branch in a separate guest without installing a module or APK.
+      # branch inside a permissionless test app's data directory in a
+      # disposable guest. No KernelSU module or product APK is installed.
       - name: Build daemon for the disposable Android guest
         if: matrix.target == 'x86_64-linux-android'
         env:

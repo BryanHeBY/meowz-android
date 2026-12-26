@@ -69,7 +69,10 @@ daemon PID and process start time even if recovery takes over five seconds.
 It slows its retries while the same child remains alive.
 
 The KSU CI emulator exercises two startup, contention and clean shutdown
-cycles on an empty, unprivileged Android store. The host process tests also
+cycles on an empty, unprivileged Android store. A disposable test-only APK
+with no permissions supplies the app-private directory and original x86_64
+executable. The guest checks the installed hash before running it as the
+test UID. It never installs the module or starts a proxy. Host tests also
 cover abrupt exit, stale sockets and locked or torn journals. Device-specific
 KernelSU startup and SELinux authorization still require separate validation.
 
