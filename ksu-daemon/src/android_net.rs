@@ -2208,14 +2208,26 @@ pub struct OwnedRuleSpec {
 #[serde(rename_all = "camelCase")]
 pub struct OwnedSystemProxyState {
     pub applied_value: String,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub previous_http_proxy: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub previous_host: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub previous_port: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub previous_exclusion: Option<String>,
+    // Absent in records written by older releases. Entries for the three
+    // linked keys may be changed asynchronously by SettingsProvider.
+    #[serde(default)]
+    applied: Option<[Option<String>; 4]>,
+    #[serde(default)]
+    restored: [bool; 4],
+    #[serde(default)]
+    clearing: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OwnedNetworkState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tproxy: Option<OwnedRuleSpec>,
@@ -2235,20 +2247,22 @@ pub fn owned_state_path(data_dir: &Path) -> PathBuf {
     data_dir.join(OWNED_STATE_REL)
 }
 
-fn load_owned_state(path: &Path) -> Option<OwnedNetworkState> {
-    if !path.exists() {
-        return None;
+fn load_owned_state(path: &Path) -> io::Result<OwnedNetworkState> {
+    let raw = crate::storage::read_optional_text(path).map_err(io::Error::other)?;
+    match raw {
+        None => Ok(OwnedNetworkState::default()),
+        Some(text) => {
+            serde_json::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        }
     }
-    let raw = read_text_nofollow(path).ok()?;
-    serde_json::from_str(&raw).ok()
 }
 
 fn save_owned_state(path: &Path, state: &OwnedNetworkState) -> io::Result<()> {
     if state.is_empty() {
-        if path.exists() {
-            let _ = std::fs::remove_file(path);
-        }
-        return Ok(());
+        return match std::fs::remove_file(path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        };
     }
     if let Some(parent) = path.parent() {
         ensure_private_dir(parent).map_err(|e| io::Error::other(format!("{e:#}")))?;
@@ -2260,7 +2274,13 @@ fn save_owned_state(path: &Path, state: &OwnedNetworkState) -> io::Result<()> {
 
 pub fn mark_tproxy_owned(data_dir: &Path, cfg: &DaemonConfig) -> io::Result<()> {
     let path = owned_state_path(data_dir);
-    let mut state = load_owned_state(&path).unwrap_or_default();
+    let mut state = load_owned_state(&path)?;
+    if state.tproxy.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "pending network cleanup",
+        ));
+    }
     state.tproxy = Some(OwnedRuleSpec {
         route_table: cfg.route_table,
         route_rule_priority: cfg.route_rule_priority,
@@ -2269,17 +2289,22 @@ pub fn mark_tproxy_owned(data_dir: &Path, cfg: &DaemonConfig) -> io::Result<()> 
     save_owned_state(&path, &state)
 }
 
-pub fn clear_tproxy_owned(data_dir: &Path) {
+pub fn clear_tproxy_owned(data_dir: &Path) -> io::Result<()> {
     let path = owned_state_path(data_dir);
-    if let Some(mut state) = load_owned_state(&path) {
-        state.tproxy = None;
-        let _ = save_owned_state(&path, &state);
-    }
+    let mut state = load_owned_state(&path)?;
+    state.tproxy = None;
+    save_owned_state(&path, &state)
 }
 
 pub fn mark_tun_owned(data_dir: &Path, cfg: &DaemonConfig) -> io::Result<()> {
     let path = owned_state_path(data_dir);
-    let mut state = load_owned_state(&path).unwrap_or_default();
+    let mut state = load_owned_state(&path)?;
+    if state.tun.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "pending network cleanup",
+        ));
+    }
     state.tun = Some(OwnedRuleSpec {
         route_table: cfg.route_table,
         route_rule_priority: cfg.route_rule_priority,
@@ -2288,12 +2313,11 @@ pub fn mark_tun_owned(data_dir: &Path, cfg: &DaemonConfig) -> io::Result<()> {
     save_owned_state(&path, &state)
 }
 
-pub fn clear_tun_owned(data_dir: &Path) {
+pub fn clear_tun_owned(data_dir: &Path) -> io::Result<()> {
     let path = owned_state_path(data_dir);
-    if let Some(mut state) = load_owned_state(&path) {
-        state.tun = None;
-        let _ = save_owned_state(&path, &state);
-    }
+    let mut state = load_owned_state(&path)?;
+    state.tun = None;
+    save_owned_state(&path, &state)
 }
 
 pub trait SystemProxyBackend: Send + Sync {
@@ -2310,7 +2334,7 @@ impl SystemProxyBackend for AndroidSettingsBackend {
         {
             let out = run_cmd_android_fallback_output("settings", &["get", "global", key])?;
             let val = out.trim().to_owned();
-            if val.is_empty() || val == "null" {
+            if val == "null" {
                 Ok(None)
             } else {
                 Ok(Some(val))
@@ -2338,13 +2362,54 @@ impl SystemProxyBackend for AndroidSettingsBackend {
     fn delete_global(&self, key: &str) -> io::Result<()> {
         #[cfg(target_os = "android")]
         {
-            let _ = run_cmd_android_fallback("settings", &["delete", "global", key]);
-            Ok(())
+            run_cmd_android_fallback("settings", &["delete", "global", key])
         }
         #[cfg(not(target_os = "android"))]
         {
             let _ = key;
             Ok(())
+        }
+    }
+}
+
+const PROXY_KEYS: [&str; 4] = [
+    "http_proxy",
+    "global_http_proxy_host",
+    "global_http_proxy_port",
+    "global_http_proxy_exclusion_list",
+];
+
+fn read_proxy(backend: &dyn SystemProxyBackend) -> io::Result<[Option<String>; 4]> {
+    Ok([
+        backend.get_global(PROXY_KEYS[0])?,
+        backend.get_global(PROXY_KEYS[1])?,
+        backend.get_global(PROXY_KEYS[2])?,
+        backend.get_global(PROXY_KEYS[3])?,
+    ])
+}
+
+impl OwnedSystemProxyState {
+    fn previous(&self) -> [Option<String>; 4] {
+        [
+            self.previous_http_proxy.clone(),
+            self.previous_host.clone(),
+            self.previous_port.clone(),
+            self.previous_exclusion.clone(),
+        ]
+    }
+
+    // Android may mirror writes of http_proxy into these settings after
+    // the original command returned. Only recognize the exact mirrored values.
+    fn linked(&self, index: usize, value: &Option<String>) -> bool {
+        let Some((host, port)) = self.applied_value.rsplit_once(':') else {
+            return false;
+        };
+        match index {
+            0 => value.as_ref() == Some(&self.applied_value),
+            1 => value.as_deref() == Some(host),
+            2 => value.as_deref() == Some(port),
+            3 => value.as_deref().unwrap_or_default().is_empty(),
+            _ => false,
         }
     }
 }
@@ -2382,30 +2447,43 @@ impl SystemProxyGuard {
         mixed_port: u16,
         backend: Arc<dyn SystemProxyBackend>,
     ) -> io::Result<Self> {
+        let mut state = load_owned_state(&state_path)?;
+        if state.system_proxy.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Previous system proxy restoration pending",
+            ));
+        }
         let applied_value = format!("127.0.0.1:{mixed_port}");
-        let previous_http_proxy = backend.get_global("http_proxy").ok().flatten();
-        let previous_host = backend.get_global("global_http_proxy_host").ok().flatten();
-        let previous_port = backend.get_global("global_http_proxy_port").ok().flatten();
-        let previous_exclusion = backend
-            .get_global("global_http_proxy_exclusion_list")
-            .ok()
-            .flatten();
-
-        let mut state = load_owned_state(&state_path).unwrap_or_default();
+        let [previous_http_proxy, previous_host, previous_port, previous_exclusion] =
+            read_proxy(backend.as_ref())?;
         state.system_proxy = Some(OwnedSystemProxyState {
             applied_value: applied_value.clone(),
             previous_http_proxy,
             previous_host,
             previous_port,
             previous_exclusion,
+            applied: None,
+            restored: [false; 4],
+            clearing: false,
         });
+        // Persist intent before writing. A command error may come after the
+        // system accepted the write, so leave the record for recovery.
         save_owned_state(&state_path, &state)?;
-
-        if let Err(err) = backend.put_global("http_proxy", &applied_value) {
-            state.system_proxy = None;
-            let _ = save_owned_state(&state_path, &state);
-            return Err(err);
+        backend.put_global(PROXY_KEYS[0], &applied_value)?;
+        let observed = read_proxy(backend.as_ref())?;
+        if observed[0].as_ref() != Some(&applied_value) {
+            return Err(io::Error::other("Android did not confirm http_proxy"));
         }
+        let owned = state.system_proxy.as_mut().unwrap();
+        let mut applied = owned.previous();
+        for i in 0..4 {
+            if owned.linked(i, &observed[i]) {
+                applied[i] = observed[i].clone();
+            }
+        }
+        owned.applied = Some(applied);
+        save_owned_state(&state_path, &state)?;
         Ok(Self {
             state_path,
             backend,
@@ -2450,96 +2528,80 @@ pub fn restore_owned_system_proxy(
     state_path: &Path,
     backend: &dyn SystemProxyBackend,
 ) -> RestoreOutcome {
-    let Some(mut state) = load_owned_state(state_path) else {
-        return RestoreOutcome::NotOwned;
-    };
-    let Some(owned) = state.system_proxy.clone() else {
-        return RestoreOutcome::NotOwned;
-    };
-
-    let current = match backend.get_global("http_proxy") {
-        Ok(value) => value,
+    match try_restore_proxy(state_path, backend) {
+        Ok(outcome) => outcome,
         Err(err) => {
-            warn!(
-                "deferring owned http_proxy restore due to read error (retaining {}): {err}",
-                state_path.display()
-            );
-            return RestoreOutcome::DeferredRetry;
+            warn!("System proxy recovery pending: {err}");
+            RestoreOutcome::DeferredRetry
         }
+    }
+}
+
+fn try_restore_proxy(path: &Path, backend: &dyn SystemProxyBackend) -> io::Result<RestoreOutcome> {
+    let mut state = load_owned_state(path)?;
+    let Some(mut owned) = state.system_proxy.clone() else {
+        return Ok(RestoreOutcome::NotOwned);
     };
-    if current.as_deref() != Some(owned.applied_value.as_str()) {
-        warn!(
-            "leaving global http_proxy untouched (expected owned '{}', found {:?})",
-            owned.applied_value, current
-        );
+    let previous = owned.previous();
+    let observed = read_proxy(backend)?;
+    if owned.restored[0] && observed[0] != previous[0] {
         state.system_proxy = None;
-        if let Err(err) = save_owned_state(state_path, &state) {
-            warn!("failed saving owned_network.json after external takeover: {err}");
-            return RestoreOutcome::DeferredRetry;
-        }
-        return RestoreOutcome::ExternalOverridePreserved;
+        save_owned_state(path, &state)?;
+        return Ok(RestoreOutcome::ExternalOverridePreserved);
     }
-
-    let had_prev = owned
-        .previous_http_proxy
-        .as_deref()
-        .is_some_and(|v| !v.is_empty() && v != ":0");
-    let mut write_err: Option<io::Error> = None;
-    let mut track = |res: io::Result<()>| {
-        if let Err(err) = res {
-            if write_err.is_none() {
-                write_err = Some(err);
+    let mut external = false;
+    for (i, key) in PROXY_KEYS.iter().enumerate() {
+        if owned.restored[i] {
+            continue;
+        }
+        let current = backend.get_global(key)?;
+        let still_owned = |value: &Option<String>| {
+            owned.linked(i, value)
+                || owned
+                    .applied
+                    .as_ref()
+                    .is_some_and(|applied| applied[i] == *value)
+                || (i == 0 && owned.clearing && value.as_deref() == Some(":0"))
+        };
+        // If the primary field has already been restored, resume companion
+        // recovery. If a user took it over, leave the entire new proxy alone.
+        if current != previous[i] {
+            if !still_owned(&current) || (observed[i] != previous[i] && !still_owned(&observed[i]))
+            {
+                external = true;
+                if i == 0 {
+                    break;
+                }
+            } else {
+                if i == 0 && previous[i].is_none() && current.as_deref() != Some(":0") {
+                    owned.clearing = true;
+                    state.system_proxy = Some(owned.clone());
+                    save_owned_state(path, &state)?;
+                    backend.put_global(key, ":0")?;
+                    if backend.get_global(key)?.as_deref() != Some(":0") {
+                        return Err(io::Error::other("Proxy clear not confirmed"));
+                    }
+                }
+                match previous[i].as_deref() {
+                    Some(value) => backend.put_global(key, value)?,
+                    None => backend.delete_global(key)?,
+                }
+                if backend.get_global(key)? != previous[i] {
+                    return Err(io::Error::other(format!("Restore not confirmed: {key}")));
+                }
             }
         }
-    };
-    if had_prev {
-        if let Some(prev) = owned.previous_http_proxy.as_deref() {
-            track(backend.put_global("http_proxy", prev));
-        }
-        for (key, prev) in [
-            ("global_http_proxy_host", owned.previous_host.as_deref()),
-            ("global_http_proxy_port", owned.previous_port.as_deref()),
-            (
-                "global_http_proxy_exclusion_list",
-                owned.previous_exclusion.as_deref(),
-            ),
-        ] {
-            match prev {
-                Some(v) => track(backend.put_global(key, v)),
-                None => track(backend.delete_global(key)),
-            }
-        }
-    } else {
-        track(backend.put_global("http_proxy", ":0"));
-        track(backend.delete_global("http_proxy"));
-        for (key, prev) in [
-            ("global_http_proxy_host", owned.previous_host.as_deref()),
-            ("global_http_proxy_port", owned.previous_port.as_deref()),
-            (
-                "global_http_proxy_exclusion_list",
-                owned.previous_exclusion.as_deref(),
-            ),
-        ] {
-            if prev.is_none() {
-                track(backend.delete_global(key));
-            }
-        }
+        owned.restored[i] = true;
+        state.system_proxy = Some(owned.clone());
+        save_owned_state(path, &state)?;
     }
-
-    if let Some(err) = write_err {
-        warn!(
-            "deferring owned http_proxy state clear due to write error (retaining {}): {err}",
-            state_path.display()
-        );
-        return RestoreOutcome::DeferredRetry;
-    }
-
     state.system_proxy = None;
-    if let Err(err) = save_owned_state(state_path, &state) {
-        warn!("failed clearing owned_network.json after proxy restore: {err}");
-        return RestoreOutcome::DeferredRetry;
-    }
-    RestoreOutcome::Restored
+    save_owned_state(path, &state)?;
+    Ok(if external {
+        RestoreOutcome::ExternalOverridePreserved
+    } else {
+        RestoreOutcome::Restored
+    })
 }
 
 #[cfg(target_os = "android")]
@@ -2598,9 +2660,12 @@ pub fn cleanup_owned_network_state_with_backend(
     backend: &dyn SystemProxyBackend,
 ) {
     let path = owned_state_path(data_dir);
-    let Some(mut state) = load_owned_state(&path) else {
+    let Ok(mut state) = load_owned_state(&path) else {
         return;
     };
+    if state.is_empty() {
+        return;
+    }
     if let Some(spec) = state.tproxy.as_ref() {
         match TproxyFirewall::cleanup_stale(
             spec.route_table,
@@ -2897,6 +2962,7 @@ mod tests {
     struct MockSettings {
         values: Mutex<HashMap<String, String>>,
         writes: Mutex<usize>,
+        fail_key: Mutex<Option<(&'static str, &'static str)>>,
         fail_reads: Mutex<bool>,
         fail_writes: Mutex<bool>,
     }
@@ -2910,6 +2976,7 @@ mod tests {
             Arc::new(Self {
                 values: Mutex::new(map),
                 writes: Mutex::new(0),
+                fail_key: Mutex::new(None),
                 fail_reads: Mutex::new(false),
                 fail_writes: Mutex::new(false),
             })
@@ -2934,14 +3001,26 @@ mod tests {
 
     impl SystemProxyBackend for MockSettings {
         fn get_global(&self, key: &str) -> io::Result<Option<String>> {
-            if *self.fail_reads.lock() {
+            if *self.fail_reads.lock()
+                || self
+                    .fail_key
+                    .lock()
+                    .as_ref()
+                    .is_some_and(|(k, op)| *k == key && *op == "get")
+            {
                 return Err(io::Error::other("settings read failed"));
             }
             Ok(self.values.lock().get(key).cloned())
         }
 
         fn put_global(&self, key: &str, value: &str) -> io::Result<()> {
-            if *self.fail_writes.lock() {
+            if *self.fail_writes.lock()
+                || self
+                    .fail_key
+                    .lock()
+                    .as_ref()
+                    .is_some_and(|(k, op)| *k == key && *op == "put")
+            {
                 return Err(io::Error::other("settings write failed"));
             }
             *self.writes.lock() += 1;
@@ -2950,13 +3029,113 @@ mod tests {
         }
 
         fn delete_global(&self, key: &str) -> io::Result<()> {
-            if *self.fail_writes.lock() {
+            if *self.fail_writes.lock()
+                || self
+                    .fail_key
+                    .lock()
+                    .as_ref()
+                    .is_some_and(|(k, op)| *k == key && *op == "delete")
+            {
                 return Err(io::Error::other("settings delete failed"));
             }
             *self.writes.lock() += 1;
             self.values.lock().remove(key);
             Ok(())
         }
+    }
+
+    #[test]
+    fn recovery_refuses_corrupt_ownership_and_dangling_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = owned_state_path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mock = MockSettings::new(&[]);
+        for raw in [
+            "{",
+            r#"{"unknown":true}"#,
+            r#"{"systemProxy":{"appliedValue":"127.0.0.1:7890"}}"#,
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            assert!(mark_tun_owned(dir.path(), &DaemonConfig::default()).is_err());
+            assert!(mark_tproxy_owned(dir.path(), &DaemonConfig::default()).is_err());
+            assert!(
+                SystemProxyGuard::enable_with_backend(path.clone(), 7890, mock.clone()).is_err()
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("missing"), &path).unwrap();
+        assert!(load_owned_state(&path).is_err());
+        assert_eq!(mock.write_count(), 0);
+    }
+
+    #[test]
+    fn system_proxy_failed_initial_snapshots_never_write_or_overwrite_pending_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = owned_state_path(dir.path());
+        for key in PROXY_KEYS {
+            let mock = MockSettings::new(&[("http_proxy", "previous:3128")]);
+            *mock.fail_key.lock() = Some((key, "get"));
+            assert!(
+                SystemProxyGuard::enable_with_backend(path.clone(), 7890, mock.clone()).is_err()
+            );
+            assert_eq!(mock.write_count(), 0);
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn every_proxy_key_retries_failed_restore_after_restart_and_preserves_external_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = owned_state_path(dir.path());
+        for (op, previous) in [
+            (
+                "put",
+                vec![
+                    (PROXY_KEYS[0], "previous:3128"),
+                    (PROXY_KEYS[1], "previous"),
+                    (PROXY_KEYS[2], "3128"),
+                    (PROXY_KEYS[3], "lan"),
+                ],
+            ),
+            ("delete", vec![]),
+        ] {
+            for key in PROXY_KEYS {
+                let mock = MockSettings::new(&previous);
+                let original = read_proxy(mock.as_ref()).unwrap();
+                let guard = SystemProxyGuard::enable_with_backend(path.clone(), 7890, mock.clone())
+                    .unwrap();
+                std::mem::forget(guard);
+                // Simulate asynchronous companion updates by SettingsProvider.
+                for (k, v) in PROXY_KEYS[1..].iter().zip(["127.0.0.1", "7890", ""]) {
+                    mock.put_global(k, v).unwrap();
+                }
+                *mock.fail_key.lock() = Some((key, op));
+                assert_eq!(
+                    restore_owned_system_proxy(&path, mock.as_ref()),
+                    RestoreOutcome::DeferredRetry
+                );
+                let record = std::fs::read(&path).unwrap();
+                assert!(
+                    SystemProxyGuard::enable_with_backend(path.clone(), 8888, mock.clone())
+                        .is_err()
+                );
+                assert_eq!(record, std::fs::read(&path).unwrap());
+                *mock.fail_key.lock() = None;
+                assert_eq!(
+                    restore_owned_system_proxy(&path, mock.as_ref()),
+                    RestoreOutcome::Restored
+                );
+                assert_eq!(read_proxy(mock.as_ref()).unwrap(), original);
+                assert!(!path.exists());
+            }
+        }
+        let mock = MockSettings::new(&[(PROXY_KEYS[1], "original")]);
+        let mut guard =
+            SystemProxyGuard::enable_with_backend(path.clone(), 7890, mock.clone()).unwrap();
+        mock.put_global(PROXY_KEYS[1], "new-host").unwrap();
+        guard.disable();
+        assert_eq!(mock.get(PROXY_KEYS[1]).as_deref(), Some("new-host"));
     }
 
     #[test]

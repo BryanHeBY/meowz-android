@@ -1138,6 +1138,22 @@ pub fn ensure_private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// An optional file only defaults when the open itself reports ENOENT.
+/// In particular a dangling symlink, non-regular file or permission error is fatal.
+pub fn read_optional_text(path: &Path) -> Result<Option<String>> {
+    match read_text_nofollow(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(err)
+            if err
+                .downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 pub fn read_text_nofollow(path: &Path) -> Result<String> {
     let mut opts = OpenOptions::new();
     opts.read(true);

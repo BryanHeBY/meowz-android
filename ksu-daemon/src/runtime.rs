@@ -974,7 +974,7 @@ impl EngineManager {
                     match TproxyFirewall::apply(plan, pref) {
                         Ok(fw) => tproxy_firewall = Some(fw),
                         Err(err) => {
-                            clear_tproxy_owned(&data_dir);
+                            clear_tproxy_owned(&data_dir)?;
                             return Err(err).context("apply dual-backend TPROXY firewall");
                         }
                     }
@@ -1033,7 +1033,7 @@ impl EngineManager {
                     ) {
                         Ok(g) => g,
                         Err(err) => {
-                            clear_tun_owned(&data_dir);
+                            clear_tun_owned(&data_dir)?;
                             return Err(err).context("configure Kernel TUN routing");
                         }
                     };
@@ -1127,7 +1127,11 @@ impl EngineManager {
             stop_token.cancel();
             if let Some(mut fw) = tproxy_firewall.take() {
                 match fw.teardown() {
-                    Ok(()) => clear_tproxy_owned(&data_dir),
+                    Ok(()) => {
+                        if let Err(err) = clear_tproxy_owned(&data_dir) {
+                            warn!("Failed clearing tproxy record: {err}");
+                        }
+                    }
                     Err(teardown_err) => {
                         warn!("TPROXY rollback teardown failed (retaining retry record): {teardown_err}");
                     }
@@ -1135,7 +1139,11 @@ impl EngineManager {
             }
             if let Some(mut tun) = tun_guard.take() {
                 match tun.teardown() {
-                    Ok(()) => clear_tun_owned(&data_dir),
+                    Ok(()) => {
+                        if let Err(err) = clear_tun_owned(&data_dir) {
+                            warn!("Failed clearing tun record: {err}");
+                        }
+                    }
                     Err(teardown_err) => {
                         warn!(
                             "TUN rollback teardown failed (retaining retry record): {teardown_err}"
@@ -1303,13 +1311,21 @@ impl EngineManager {
         // 2. Remove OS traffic-diversion guards first; retain retry state on teardown error.
         if let Some(mut fw) = handle.tproxy_firewall.take() {
             match fw.teardown() {
-                Ok(()) => clear_tproxy_owned(self.store.data_dir()),
+                Ok(()) => {
+                    if let Err(err) = clear_tproxy_owned(self.store.data_dir()) {
+                        warn!("Failed clearing tproxy record: {err}");
+                    }
+                }
                 Err(err) => warn!("TPROXY teardown failed (retaining retry record): {err}"),
             }
         }
         if let Some(mut tun) = handle.tun_guard.take() {
             match tun.teardown() {
-                Ok(()) => clear_tun_owned(self.store.data_dir()),
+                Ok(()) => {
+                    if let Err(err) = clear_tun_owned(self.store.data_dir()) {
+                        warn!("Failed clearing tun record: {err}");
+                    }
+                }
                 Err(err) => warn!("TUN teardown failed (retaining retry record): {err}"),
             }
         }
