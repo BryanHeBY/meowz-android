@@ -101,8 +101,9 @@ fun ProxyGroupsScreen(
 ) {
     var deepGroup by rememberSaveable { mutableStateOf<String?>(null) }
     val groupToTest = deepGroup
-    if (groupToTest != null) {
-        val groupMembers = state.groups.firstOrNull { it.name == groupToTest }?.nodes.orEmpty().map { it.name }
+    val activeGroup = state.groups.firstOrNull { it.name == groupToTest && it.adaptive != null }
+    if (groupToTest != null && activeGroup != null) {
+        val groupMembers = activeGroup.nodes.map { it.name }
         DeepProbeDialog(
             target = groupToTest,
             busy = deepTesting,
@@ -166,7 +167,7 @@ fun ProxyGroupsScreen(
                     expanded = state.expandedGroup == group.name,
                     onToggleExpanded = { onToggleExpanded(group.name) },
                     onSelectNode = { node -> onSelectNode(group.name, node) },
-                    onOpenNode = { node -> onOpenNode(node, group.testUrl, group.name.takeIf { group.adaptiveConfigured || group.adaptive != null }) },
+                    onOpenNode = { node -> onOpenNode(node, group.testUrl, group.name.takeIf { group.adaptive != null }) },
                     onTest = { onTestGroup(group.name) },
                     deepTesting = deepTesting || deepCancelling,
                     onDeepTest = {
@@ -250,7 +251,7 @@ private fun ProxyGroupCard(
     onDeepTest: () -> Unit,
 ) {
     val colors = MaterialTheme.meowzAndroid
-    val adaptive = group.adaptive != null || group.adaptiveConfigured
+    val adaptive = group.adaptive != null
     var sort by rememberSaveable(group.name) { mutableStateOf(AdaptiveShareSort.Source) }
     val shares = remember(group.nodes, group.adaptive) {
         val members = group.adaptive?.members.orEmpty().associateBy { it.name }
@@ -274,7 +275,7 @@ private fun ProxyGroupCard(
                 Text(text = group.name, style = MaterialTheme.typography.titleMedium)
                 Text(
                     text = when {
-                        group.adaptive != null || group.adaptiveConfigured -> stringResource(R.string.proxy_adaptive_type)
+                        group.adaptive != null -> stringResource(R.string.proxy_adaptive_type)
                         group.now.isBlank() || !group.selectable -> group.type
                         else -> "${group.type} · ${group.now}"
                     },

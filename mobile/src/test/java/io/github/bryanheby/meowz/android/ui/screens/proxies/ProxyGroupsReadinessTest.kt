@@ -264,6 +264,36 @@ class ProxyGroupsReadinessTest {
         )
     }
 
+    @Test
+    fun `collapsed group capability follows the controller after a deleted or rejected profile`() = runBlocking {
+        val probes = AtomicInteger()
+        selected.value = null
+        show(selectionCode = { 204 }, groupType = "LoadBalance", loadProfileYaml = { null }) { _, path ->
+            if (path != "/group/Proxy/adaptive") null else {
+                probes.incrementAndGet()
+                200 to """{"members":[{"name":"a","share":1.0}]}"""
+            }
+        }
+        lifecycle.value = running("current")
+        val shown = awaitGroups()
+        assertEquals(null, shown.expandedGroup)
+        assertEquals("a", shown.groups.single().adaptive?.members?.single()?.name)
+        assertEquals(1, probes.get())
+    }
+
+    @Test
+    fun `an uninstalled adaptive draft cannot enable testing on an ordinary group`() = runBlocking {
+        show(
+            selectionCode = { 204 }, groupType = "LoadBalance",
+            loadProfileYaml = { "proxy-groups:\n  - {name: Proxy, type: load-balance, strategy: adaptive}" },
+        ) { _, path -> if (path == "/group/Proxy/adaptive") 404 to "" else null }
+        lifecycle.value = running("current")
+        val group = awaitGroups().groups.single()
+        assertEquals(null, group.adaptive)
+        viewModel.onDeepTest("Proxy", null, true, false, false)
+        assertTrue(viewModel.deepError.value)
+    }
+
     private fun show(
         selectionCode: () -> Int,
         failFirstConfig: Boolean = false,

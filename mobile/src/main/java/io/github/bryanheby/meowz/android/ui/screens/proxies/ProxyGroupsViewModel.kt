@@ -15,13 +15,17 @@ import io.github.bryanheby.meowz.android.api.RouteMode
 import io.github.bryanheby.meowz.android.api.controllerStatus
 import io.github.bryanheby.meowz.android.contract.ProfileRecord
 import io.github.bryanheby.meowz.android.diagnostics.FaultKind
-import io.github.bryanheby.meowz.android.ui.screens.providers.adaptiveGroupNamesFromYaml
 import io.github.bryanheby.meowz.android.ui.screens.providers.proxyDialersFromYaml
 import io.github.bryanheby.meowz.android.vpn.ControllerSession
 import io.github.bryanheby.meowz.android.vpn.ServiceState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,7 +64,6 @@ data class ProxyGroupUi(
     val testProgress: Float? = null,
     val testRetestFailed: Boolean = false,
     val adaptive: AdaptiveGroupStatus? = null,
-    val adaptiveConfigured: Boolean = false,
     val selectable: Boolean = !type.equals("LoadBalance", ignoreCase = true),
 )
 
@@ -125,21 +128,28 @@ class ProxyGroupsViewModel(
         val pending = api.proxyProviders().any { it.awaitingFirstUpdate }
         val yaml = loadActiveProfile(session)
         val dialers = yaml?.let(::proxyDialersFromYaml).orEmpty()
-        val adaptiveNames = yaml?.let(::adaptiveGroupNamesFromYaml).orEmpty()
         controller.requireCurrent(session)
-        val rows = proxies.rows(mode, dialers, adaptiveNames)
-        val expandedName = expanded.value
-        val active = rows.firstOrNull { it.name == expandedName && !it.selectable }
-        val adaptive = active?.let {
-            try {
-                api.adaptiveStatus(it.name)
-            } catch (e: MeowzAndroidApiException) {
-                Timber.w(e, "loading adaptive group status failed")
-                null
-            }
+        // The local profile may already be deleted, replaced or rejected. Only the live controller
+        // can identify an adaptive load balancer. Look it up before expansion, in bounded parallel.
+        val slots = Semaphore(4)
+        val rows = coroutineScope {
+            proxies.rows(mode, dialers).map { row ->
+                async {
+                    if (row.selectable) return@async row
+                    slots.withPermit {
+                        controller.requireCurrent(session)
+                        try {
+                            row.copy(adaptive = api.adaptiveStatus(row.name))
+                        } catch (_: MeowzAndroidApiException) {
+                            Timber.w("loading adaptive group status failed")
+                            row
+                        }
+                    }
+                }
+            }.awaitAll()
         }
         controller.requireCurrent(session)
-        GroupsRead(rows.map { if (it.name == active?.name) it.copy(adaptive = adaptive) else it }, pending)
+        GroupsRead(rows, pending)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), ControllerSnapshot())
 
     val uiState: StateFlow<ProxyGroupsUiState> = combine(
@@ -239,7 +249,7 @@ class ProxyGroupsViewModel(
         }
         val target = snapshot.value.takeIf { it.session == session }
             ?.value?.rows?.firstOrNull { it.name == group }
-        if (session == null || (member == null && target?.adaptive == null && target?.adaptiveConfigured != true)) {
+        if (session == null || (member == null && target?.adaptive == null)) {
             _deepError.value = true
             return
         }
@@ -402,14 +412,12 @@ class ProxyGroupsViewModel(
 private fun ProxiesResult.rows(
     mode: RouteMode?,
     dialers: Map<String, String>,
-    adaptiveNames: Set<String>,
 ): List<ProxyGroupUi> = visibleGroups(mode).map { group ->
     ProxyGroupUi(
         name = group.name,
         type = group.type,
         now = group.now,
         testUrl = group.testUrl,
-        adaptiveConfigured = group.type == "LoadBalance" && group.name in adaptiveNames,
         nodes = group.all.map { name ->
             val node = proxies[name]
             val member = groups[name]
