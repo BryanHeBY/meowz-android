@@ -2,14 +2,13 @@ package io.github.bryanheby.meowz.android.tile
 
 import android.service.quicksettings.Tile
 import io.github.bryanheby.meowz.android.R
+import io.github.bryanheby.meowz.android.contract.KsuConnectionStatus
+import io.github.bryanheby.meowz.android.contract.KsuDaemonSnapshot
 import io.github.bryanheby.meowz.android.contract.KsuProxyMode
-import io.github.bryanheby.meowz.android.ksu.KsuRuntimeDto
-import io.github.bryanheby.meowz.android.ksu.KsuStatusResponse
 import io.github.bryanheby.meowz.android.ui.nav.Dest
 import io.github.bryanheby.meowz.android.ui.nav.TABS
 import io.github.bryanheby.meowz.android.vpn.ServiceState
 import java.io.File
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -82,18 +81,39 @@ class KsuManifestAndTileTest {
         assertEquals(KsuTileTap.Ignore, ksuTileTap(daemonReachable = true, state = ServiceState.Stopping, hasSelectedProfile = true))
     }
 
+    private val online = KsuDaemonSnapshot(connectionStatus = KsuConnectionStatus.Connected)
+
     @Test
-    fun `ksuHasSelectedProfile works when stopped, after switching, or after deleting all profiles`() = runBlocking {
-        // First start: stopped with no runtime profileId, but daemon selected a profile.
-        val stoppedSelected = KsuStatusResponse(selectedProfileId = 3L, runtime = KsuRuntimeDto(state = "stopped", profileId = null))
-        assertTrue(ksuHasSelectedProfile(stoppedSelected) { false })
+    fun `stopped daemon uses selectedProfileId with legacy list fallback`() {
+        val stopped = KsuTileStatus(online, ServiceState.Stopped, pendingStart = null)
+        assertEquals(KsuTileTap.OpenApp, stopped.tap(listHasSelected = false))
+        assertEquals(KsuTileTap.Start, stopped.tap(listHasSelected = true))
+        val selected = stopped.copy(daemon = online.copy(selectedProfileId = 3L))
+        assertEquals(KsuTileTap.Start, selected.tap(listHasSelected = false))
+    }
 
-        // Stopped after deleting all profiles: no selectedProfileId and empty profile list.
-        val noneSelected = KsuStatusResponse(selectedProfileId = null, runtime = KsuRuntimeDto(state = "stopped", profileId = 3L))
-        assertFalse(ksuHasSelectedProfile(noneSelected) { false })
+    @Test
+    fun `opposing taps follow shared requests before daemon state catches up`() {
+        val daemon = online.copy(selectedProfileId = 3L)
+        for (state in listOf(ServiceState.Connected, ServiceState.Stopped, ServiceState.Stopping)) {
+            val starting = KsuTileStatus(daemon, state, pendingStart = true)
+            assertEquals(R.string.home_connecting, starting.look().subtitle)
+            assertEquals(KsuTileTap.Stop, starting.tap(false))
+            val stopping = starting.copy(pendingStart = false)
+            assertEquals(R.string.home_disconnecting, stopping.look().subtitle)
+            assertEquals(KsuTileTap.Start, stopping.tap(false))
+        }
+    }
 
-        // Older daemon omitting selectedProfileId falls back to listing profiles.
-        val oldDaemon = KsuStatusResponse(selectedProfileId = null, runtime = KsuRuntimeDto(state = "stopped"))
-        assertTrue(ksuHasSelectedProfile(oldDaemon) { true })
+    @Test
+    fun `pending cleanup shows a warning and retries stop even without a profile`() {
+        val daemon = online.copy(pendingCleanup = listOf("tun"))
+        val status = KsuTileStatus(daemon, ServiceState.Stopped, pendingStart = null)
+        assertEquals(KsuTileLook(Tile.STATE_INACTIVE, R.string.ksu_cleanup_pending), status.look())
+        assertEquals(KsuTileTap.Stop, status.tap(false))
+        assertEquals(KsuTileTap.Stop, status.tap(true))
+        val offline = status.copy(daemon = daemon.copy(connectionStatus = KsuConnectionStatus.Unknown))
+        assertEquals(R.string.ksu_tile_daemon_offline, offline.look().subtitle)
+        assertEquals(KsuTileTap.OpenApp, offline.tap(true))
     }
 }

@@ -8,18 +8,20 @@ import android.service.quicksettings.TileService
 import androidx.annotation.StringRes
 import androidx.core.service.quicksettings.PendingIntentActivityWrapper
 import androidx.core.service.quicksettings.TileServiceCompat
+import io.github.bryanheby.meowz.android.AppGraph
 import io.github.bryanheby.meowz.android.MainActivity
 import io.github.bryanheby.meowz.android.R
+import io.github.bryanheby.meowz.android.contract.KsuConnectionStatus
+import io.github.bryanheby.meowz.android.contract.KsuDaemonSnapshot
 import io.github.bryanheby.meowz.android.contract.KsuProxyMode
-import io.github.bryanheby.meowz.android.ksu.KsuDaemonClient
-import io.github.bryanheby.meowz.android.ksu.KsuStatusResponse
-import io.github.bryanheby.meowz.android.ksu.KsuLocalPrefs
-import io.github.bryanheby.meowz.android.ksu.createKsuOkHttpClient
 import io.github.bryanheby.meowz.android.vpn.ServiceState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
@@ -66,41 +68,84 @@ internal fun ksuTileTap(
     else -> KsuTileTap.Start
 }
 
-internal suspend fun ksuHasSelectedProfile(
-    status: KsuStatusResponse,
-    fallbackListHasSelected: suspend () -> Boolean,
-): Boolean = if (status.selectedProfileId != null) {
-    true
-} else {
-    runCatching { fallbackListHasSelected() }.getOrDefault(false)
+internal data class KsuTileStatus(
+    val daemon: KsuDaemonSnapshot,
+    val state: ServiceState,
+    val pendingStart: Boolean?,
+) {
+    private val reachable get() = daemon.connectionStatus == KsuConnectionStatus.Connected
+
+    fun look(): KsuTileLook {
+        if (reachable && daemon.pendingCleanup.isNotEmpty()) {
+            return KsuTileLook(Tile.STATE_INACTIVE, R.string.ksu_cleanup_pending)
+        }
+        val displayState = when (pendingStart) {
+            true -> ServiceState.Connecting
+            false -> ServiceState.Stopping
+            null -> state
+        }
+        return ksuTileLook(reachable, displayState, daemon.actualMode)
+    }
+
+    fun tap(listHasSelected: Boolean): KsuTileTap {
+        if (!reachable) return KsuTileTap.OpenApp
+        if (daemon.pendingCleanup.isNotEmpty()) return KsuTileTap.Stop
+        // Toggle the last queued intent, even when the Home screen submitted
+        // it and the corresponding daemon reply has not arrived yet.
+        val target = when (pendingStart) {
+            true -> ServiceState.Connected
+            false -> ServiceState.Stopped
+            null -> state
+        }
+        return ksuTileTap(reachable, target, daemon.selectedProfileId != null || listHasSelected)
+    }
 }
 
-/**
- * Main-process Quick Settings toggle for the KernelSU daemon.
- * Zero VpnService, zero VPN consent dialog, zero persistent notification.
- */
+/** Shares the application queue and daemon readbacks with the Home screen. */
 class KsuTileService : TileService() {
 
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
-    @Volatile private var lastReachable = false
-    @Volatile private var lastState = ServiceState.Idle
-    @Volatile private var lastHasProfile = false
-
-    private fun client(): KsuDaemonClient {
-        val socketPath = KsuLocalPrefs(this).socketPath
-        return KsuDaemonClient(clientProvider = { createKsuOkHttpClient(socketPath) })
-    }
+    private val backend get() = AppGraph.backend
+    private val control get() = checkNotNull(backend.ksuControl)
+    private var listening: Job? = null
+    private var listHasSelected = false
 
     override fun onStartListening() {
         super.onStartListening()
-        scope.launch { refreshAndRender() }
+        listening?.cancel()
+        listening = scope.launch {
+            launch {
+                // Legacy daemons can omit selectedProfileId from /status.
+                backend.profiles.observeSelected().collect { listHasSelected = it != null }
+            }
+            combine(control.snapshot, backend.runtime.state, control.pendingStart) { daemon, state, pending ->
+                KsuTileStatus(daemon, state, pending).look()
+            }.distinctUntilChanged().collect(::render)
+        }
+        // The Activity owns bind/unbind and traffic observation.
+        backend.runtime.refresh()
+    }
+
+    override fun onStopListening() {
+        listening?.cancel()
+        listening = null
+        super.onStopListening()
     }
 
     override fun onClick() {
         super.onClick()
-        when (ksuTileTap(lastReachable, lastState, lastHasProfile)) {
-            KsuTileTap.Stop -> if (isSecure) unlockAndRun { stopDaemonRuntime() } else stopDaemonRuntime()
-            KsuTileTap.Start -> startDaemonRuntime()
+        val runtime = backend.runtime
+        // Read synchronously so a second tap cannot race the render collector.
+        val status = KsuTileStatus(control.snapshot.value, runtime.state.value, control.pendingStart.value)
+        when (status.tap(listHasSelected)) {
+            KsuTileTap.Stop -> {
+                val binding = runtime.lifecycle.value.binding
+                val stop = Runnable {
+                    if (runtime.lifecycle.value.binding == binding) toggle(start = false)
+                }
+                if (isSecure) unlockAndRun(stop) else stop.run()
+            }
+            KsuTileTap.Start -> toggle(start = true)
             KsuTileTap.OpenApp -> openApp()
             KsuTileTap.Ignore -> Unit
         }
@@ -111,40 +156,11 @@ class KsuTileService : TileService() {
         super.onDestroy()
     }
 
-    private suspend fun refreshAndRender() {
-        try {
-            val status = client().status()
-            val state = status.runtime.toServiceState()
-            val mode = status.runtime.actualMode?.let(KsuProxyMode::fromWire)
-            lastReachable = true
-            lastState = state
-            lastHasProfile = ksuHasSelectedProfile(status) {
-                client().listProfiles().any { it.selected }
-            }
-            render(ksuTileLook(true, state, mode))
-        } catch (e: Exception) {
-            Timber.d(e, "KsuTileService status check failed")
-            lastReachable = false
-            lastState = ServiceState.Idle
-            render(ksuTileLook(false, ServiceState.Idle, null))
-        }
-    }
-
-    private fun startDaemonRuntime() {
-        render(KsuTileLook(Tile.STATE_ACTIVE, R.string.home_connecting))
+    private fun toggle(start: Boolean) {
         scope.launch {
-            runCatching { client().startRuntime() }
-                .onFailure { Timber.w(it, "KsuTileService start failed") }
-            refreshAndRender()
-        }
-    }
-
-    private fun stopDaemonRuntime() {
-        render(KsuTileLook(Tile.STATE_INACTIVE, R.string.home_disconnecting))
-        scope.launch {
-            runCatching { client().stopRuntime() }
-                .onFailure { Timber.w(it, "KsuTileService stop failed") }
-            refreshAndRender()
+            val runtime = backend.runtime
+            val error = if (start) runtime.connect(applicationContext) else runtime.disconnect(applicationContext)
+            if (error != null) Timber.w("KSU tile transition failed")
         }
     }
 
