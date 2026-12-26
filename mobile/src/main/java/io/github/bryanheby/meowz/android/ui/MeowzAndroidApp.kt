@@ -477,6 +477,7 @@ private fun HomeRoute(
         }
     }
     ControllerActionNotice(viewModel.routeModeFailed, R.string.home_route_mode_failed, snackbarHost)
+    ControllerActionNotice(viewModel.routeModeLiveOnly, R.string.home_route_mode_live_only, snackbarHost)
     val forwardingFailed = FlavorUiHooks.forwardingErrorRes?.let { stringResource(it) }
     val flavorConnect = FlavorUiHooks.rememberConnectAction { localVpnIssue = it }
 

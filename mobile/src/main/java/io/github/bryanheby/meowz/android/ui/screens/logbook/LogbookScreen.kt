@@ -28,6 +28,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -137,9 +138,15 @@ fun LogbookScreen(
             }
             if (state.more) {
                 item(key = "more", contentType = "more") {
-                    LaunchedEffect(state.entries.size) { onLoadMore() }
                     Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                        if (state.pageFailed) {
+                            TextButton(onClick = onLoadMore, modifier = Modifier.testTag("logbook_page_retry")) {
+                                Text(stringResource(R.string.logbook_retry_page))
+                            }
+                        } else {
+                            LaunchedEffect(state.kind, state.entries.lastOrNull()?.id) { onLoadMore() }
+                            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                        }
                     }
                 }
             }

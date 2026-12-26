@@ -147,6 +147,31 @@ class LogbookViewModelTest {
     }
 
     @Test
+    fun `failed second page retains its cursor across polls until a successful retry`() = runTest {
+        repeat(150) { write("e$it") }
+        val vm = viewModel()
+        val initial = vm.messages
+        failure = IOException("busy")
+        vm.loadMore()
+        runCurrent()
+        assertEquals(initial, vm.messages)
+        assertTrue(vm.uiState.value.pageFailed)
+        val cursor = reads.last()
+        assertEquals(51L, cursor.before)
+        failure = null
+        write("new")
+        advanceTimeBy(LogbookViewModel.POLL_INTERVAL_MS)
+        runCurrent()
+        assertTrue(vm.uiState.value.pageFailed)
+        assertEquals(initial, vm.messages)
+        vm.loadMore()
+        runCurrent()
+        assertEquals(cursor, reads.last())
+        assertEquals((149 downTo 0).map { "e$it" }, vm.messages)
+        assertFalse(vm.uiState.value.pageFailed)
+    }
+
+    @Test
     fun `an unreadable logbook says why, and the next poll recovers`() = runTest {
         failure = IOException("database is locked")
         val vm = viewModel()

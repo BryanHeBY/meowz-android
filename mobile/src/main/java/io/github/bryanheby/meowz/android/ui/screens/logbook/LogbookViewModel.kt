@@ -34,6 +34,7 @@ data class LogbookUiState(
     val entries: List<LogbookEntry> = emptyList(),
     /** Older entries exist past [entries]; never while searching, which shows every match. */
     val more: Boolean = false,
+    val pageFailed: Boolean = false,
     /** The search as typed. */
     val query: String = "",
     /** The search [entries] answer; empty for the newest entries. */
@@ -125,18 +126,25 @@ class LogbookViewModel(
 
     /** Reads the page past the oldest entry shown. */
     fun loadMore() {
+        val requested = latest.value
         viewModelScope.launch {
             reading.withLock {
                 val shown = latest.value
+                if (requested !== shown || shown.kind != kind.value || query.value.isNotBlank()) return@withLock
                 val oldest = shown.state.entries.lastOrNull()?.id
                 if (!shown.state.more || oldest == null) return@withLock
                 try {
                     val page = read(oldest, 0, PAGE_SIZE, shown.kind)
+                    if (page.entries.any { it.id >= oldest } || (page.more && page.entries.isEmpty())) {
+                        throw IOException("Invalid page cursor")
+                    }
                     latest.value = shown.copy(
-                        state = shown.state.copy(entries = shown.state.entries + page.entries, more = page.more),
+                        state = shown.state.copy(
+                            entries = shown.state.entries + page.entries, more = page.more, pageFailed = false,
+                        ),
                     )
                 } catch (_: IOException) {
-                    // Left as it is: scrolling back to the end tries again.
+                    latest.value = shown.copy(state = shown.state.copy(pageFailed = true))
                 }
             }
         }
@@ -147,6 +155,8 @@ class LogbookViewModel(
         everything = null
         val shown = latest.value.takeIf { it.state.loaded && it.state.search.isEmpty() && it.kind == kind }
         try {
+            // New writes can shift the oldest displayed entry. Keep the failed cursor stable for Retry.
+            if (shown?.state?.pageFailed == true) return@withLock
             if (shown != null && shown.state.error == null && !written(shown.rev)) return@withLock
             // As many entries as are shown, so a page back stays on screen.
             val limit = (shown?.state?.entries?.size ?: 0).coerceIn(PAGE_SIZE, MAX_PAGE)

@@ -65,6 +65,18 @@ data class HomeUiState(
 @Immutable
 internal data class NextRouteMode(val override: RouteMode?)
 
+internal enum class ModePersistence { Stored, LiveOnly, Failed }
+
+internal suspend fun persistRouteMode(live: Boolean, save: suspend () -> Unit): ModePersistence =
+    try {
+        save()
+        ModePersistence.Stored
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        if (live) ModePersistence.LiveOnly else ModePersistence.Failed
+    }
+
 class HomeViewModel(
     private val vpn: MeowzRuntimeController,
     private val controller: ControllerAccess,
@@ -83,6 +95,8 @@ class HomeViewModel(
     private val reloadMode = MutableStateFlow(0L)
     private val _routeModeFailed = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val routeModeFailed = _routeModeFailed.asSharedFlow()
+    private val _routeModeLiveOnly = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val routeModeLiveOnly = _routeModeLiveOnly.asSharedFlow()
     private val modeSwitch = Mutex()
     private val forwardingChangePending = MutableStateFlow(false)
     private data class Channels(val proxy: Boolean, val overlay: Boolean, val pending: Boolean, val recovering: Boolean)
@@ -205,10 +219,15 @@ class HomeViewModel(
                 return
             }
         }
-        try {
-            saveRouteMode(mode, session)
-        } catch (e: IOException) {
-            Timber.w(e, "saving route mode failed")
+        when (persistRouteMode(session != null) { saveRouteMode(mode, session) }) {
+            ModePersistence.Stored -> Unit
+            ModePersistence.LiveOnly -> if (session != null && controller.isCurrent(session)) {
+                _routeModeLiveOnly.tryEmit(Unit)
+            }
+            ModePersistence.Failed -> {
+                _routeModeFailed.tryEmit(Unit)
+                return
+            }
         }
         analytics.routeModeSelect(mode.wire)
         if (session != null && controller.isCurrent(session)) {
