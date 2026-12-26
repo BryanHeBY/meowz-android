@@ -91,6 +91,7 @@ jobs:
       - name: Verify packaging shell scripts and APK validator tests
         run: |
           PYTHONDONTWRITEBYTECODE=1 python3 meowz-android/packaging/android-kernelsu/test_package.py
+          PYTHONDONTWRITEBYTECODE=1 python3 meowz-android/packaging/android-kernelsu/test_supervisor.py
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest meowz-android/tools/test_verify_android_edition.py
 
   ksu-module-package:
