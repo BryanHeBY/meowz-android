@@ -21,10 +21,13 @@ jobs:
     outputs:
       meowz_sha: ${{ steps.resolve.outputs.sha }}
     steps:
-      - name: Resolve single MeowZ dev commit SHA
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read the reviewed MeowZ comparison commit
         id: resolve
         run: |
-          sha=$(git ls-remote https://github.com/BryanHeBY/MeowZ.git refs/heads/dev | awk '{print $1}')
+          sha=$(sed -n 's/^meowzDev=//p' gradle/android-upstreams.properties)
           if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::Failed to resolve MeowZ dev SHA (got '$sha')"
             exit 1
