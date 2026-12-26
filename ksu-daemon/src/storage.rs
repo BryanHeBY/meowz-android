@@ -997,7 +997,7 @@ impl Store {
             return Ok(());
         }
         let _guard = self.lock.lock();
-        let mut store = self.load_daily_traffic_unlocked();
+        let mut store = self.load_daily_traffic_unlocked()?;
         let now = crate::android_net::local_date_for_unix(unix_secs, tz);
         let key = format!(
             "{:04}-{:02}-{:02}",
@@ -1021,7 +1021,7 @@ impl Store {
         write_json_atomic(&self.daily_traffic_path(), &store)
     }
 
-    pub fn read_daily_traffic(&self) -> KsuDailyTrafficResponse {
+    pub fn read_daily_traffic(&self) -> Result<KsuDailyTrafficResponse> {
         self.read_daily_traffic_at(
             now_unix_secs(),
             crate::android_net::detect_local_time_zone(),
@@ -1032,9 +1032,9 @@ impl Store {
         &self,
         unix_secs: i64,
         tz: meowz_common::traffic_ledger::TimeZone,
-    ) -> KsuDailyTrafficResponse {
+    ) -> Result<KsuDailyTrafficResponse> {
         let _guard = self.lock.lock();
-        let store = self.load_daily_traffic_unlocked();
+        let store = self.load_daily_traffic_unlocked()?;
         let now = crate::android_net::local_date_for_unix(unix_secs, tz);
         let today_key = format!(
             "{:04}-{:02}-{:02}",
@@ -1051,18 +1051,14 @@ impl Store {
                 this_month.rx = this_month.rx.saturating_add(totals.rx);
             }
         }
-        KsuDailyTrafficResponse { today, this_month }
+        Ok(KsuDailyTrafficResponse { today, this_month })
     }
 
-    fn load_daily_traffic_unlocked(&self) -> DailyTrafficStore {
-        let path = self.daily_traffic_path();
-        if !path.exists() {
-            return DailyTrafficStore::default();
+    fn load_daily_traffic_unlocked(&self) -> Result<DailyTrafficStore> {
+        match read_optional_text(&self.daily_traffic_path())? {
+            None => Ok(DailyTrafficStore::default()),
+            Some(text) => serde_json::from_str(&text).context("parse state/daily_traffic.json"),
         }
-        read_text_nofollow(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
     }
 
     // -------------------------------------------------------------------------
@@ -1344,7 +1340,7 @@ mod tests {
             .add_daily_traffic_at(30, 40, dec31_early, plus_8)
             .unwrap();
 
-        let dec31 = store.read_daily_traffic_at(dec31_early, plus_8);
+        let dec31 = store.read_daily_traffic_at(dec31_early, plus_8).unwrap();
         assert_eq!(dec31.today.tx, 30);
         assert_eq!(dec31.today.rx, 40);
         assert_eq!(dec31.this_month.tx, 40);
@@ -1353,7 +1349,7 @@ mod tests {
         store
             .add_daily_traffic_at(5, 6, jan01_early, plus_8)
             .unwrap();
-        let jan01 = store.read_daily_traffic_at(jan01_early, plus_8);
+        let jan01 = store.read_daily_traffic_at(jan01_early, plus_8).unwrap();
         assert_eq!(jan01.today.tx, 5);
         assert_eq!(jan01.today.rx, 6);
         assert_eq!(jan01.this_month.tx, 5);

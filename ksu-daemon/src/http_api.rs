@@ -794,8 +794,15 @@ async fn clear_traffic_ledger(State(ctx): State<AppContext>) -> impl IntoRespons
     Json(KsuOkResponse { ok })
 }
 
-async fn read_daily_traffic(State(ctx): State<AppContext>) -> impl IntoResponse {
-    Json(ctx.engine.store.read_daily_traffic())
+async fn read_daily_traffic(State(ctx): State<AppContext>) -> Response {
+    match ctx.engine.store.read_daily_traffic() {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(_) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "traffic_read_failed",
+            "Daily traffic history unavailable",
+        ),
+    }
 }
 
 async fn read_diagnostics(State(ctx): State<AppContext>) -> impl IntoResponse {

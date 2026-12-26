@@ -2083,9 +2083,42 @@ mod tests {
         let updated = store.get_profile(profile.id).unwrap().unwrap();
         assert_eq!(updated.tx, 130);
         assert_eq!(updated.rx, 250);
-        let daily = store.read_daily_traffic();
+        let daily = store.read_daily_traffic().unwrap();
         assert_eq!(daily.today.tx, 130);
         assert_eq!(daily.today.rx, 250);
+    }
+
+    #[test]
+    fn unreadable_history_keeps_delta_until_one_successful_flush() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let profile = store
+            .add_profile(
+                "main".into(),
+                String::new(),
+                "mode: rule".into(),
+                Default::default(),
+                false,
+                24,
+            )
+            .unwrap();
+        let path = dir.path().join("state/daily_traffic.json");
+        let accountant = Mutex::new(TrafficAccountant::default());
+        assert_eq!(store.read_daily_traffic().unwrap().today.tx, 0);
+        flush_traffic_accounting(&store, profile.id, &accountant, 100, 0);
+        let history = std::fs::read(&path).unwrap();
+        std::fs::write(&path, "bad history").unwrap();
+        flush_traffic_accounting(&store, profile.id, &accountant, 107, 0);
+        assert!(store.read_daily_traffic().is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "bad history");
+        assert_eq!(accountant.lock().daily_tx, 100);
+        std::fs::write(&path, history).unwrap();
+        for _ in 0..2 {
+            flush_traffic_accounting(&store, profile.id, &accountant, 107, 0);
+            let snapshot = store.read_daily_traffic().unwrap();
+            assert_eq!((snapshot.today.tx, snapshot.this_month.tx), (107, 107));
+            assert_eq!(store.get_profile(profile.id).unwrap().unwrap().tx, 107);
+        }
     }
 
     #[test]
