@@ -13,12 +13,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Code
@@ -55,6 +53,7 @@ import io.github.bryanheby.meowz.android.ui.FlavorUiHooks
 import io.github.bryanheby.meowz.android.ui.components.GlassCard
 import io.github.bryanheby.meowz.android.ui.components.NavRow
 import io.github.bryanheby.meowz.android.ui.components.SectionHeader
+import io.github.bryanheby.meowz.android.ui.components.SettingsScrollColumn
 import io.github.bryanheby.meowz.android.ui.screens.overrideconfig.CONFIGURATION_OVERRIDE_TAG
 import io.github.bryanheby.meowz.android.ui.theme.MeowzAndroidTextStyles
 import io.github.bryanheby.meowz.android.ui.theme.meowzAndroid
@@ -78,17 +77,7 @@ fun SettingsScreen(
     val unavailable = stringResource(R.string.settings_version_unavailable)
     var themeDialog by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(
-                top = contentPadding.calculateTopPadding(),
-                bottom = contentPadding.calculateBottomPadding() + 16.dp,
-            )
-            .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+    SettingsScrollColumn(contentPadding, modifier) {
         FlavorUiHooks.SettingsFlavorTopSection(snackbarHost)
         SectionHeader(stringResource(R.string.settings_general))
         GlassCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {

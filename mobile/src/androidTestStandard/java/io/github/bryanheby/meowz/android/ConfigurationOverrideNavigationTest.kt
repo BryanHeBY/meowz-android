@@ -1,6 +1,7 @@
 package io.github.bryanheby.meowz.android
 
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsOff
@@ -25,7 +26,7 @@ class ConfigurationOverrideNavigationTest {
     @Test
     fun advancedRoutingExposesTheSharedNextStartSetting() {
         compose.onNodeWithTag("tab_settings").performClick()
-        compose.onNodeWithTag("configuration_override").performScrollTo().performClick()
+        openGlobalOverride()
         compose.waitUntil(timeoutMillis = 5_000) {
             compose.onAllNodesWithTag("open_advanced_override").fetchSemanticsNodes().isNotEmpty()
         }
@@ -42,7 +43,7 @@ class ConfigurationOverrideNavigationTest {
     @Test
     fun globalDnsInterceptionIsFirstAndKeepsDetailsBehindHelp() {
         compose.onNodeWithTag("tab_settings").performClick()
-        compose.onNodeWithTag("configuration_override").performScrollTo().performClick()
+        openGlobalOverride()
         compose.waitUntil(timeoutMillis = 5_000) {
             compose.onAllNodesWithTag("override_dns_hijack_heading").fetchSemanticsNodes().isNotEmpty()
         }
@@ -109,7 +110,13 @@ class ConfigurationOverrideNavigationTest {
     }
 
     private fun openGlobalOverride() {
-        compose.onNodeWithTag("configuration_override").performScrollTo().performClick()
+        val row = compose.onNodeWithTag("configuration_override").performScrollTo().assertIsDisplayed()
+        val rowBounds = row.fetchSemanticsNode().boundsInRoot
+        val tabBounds = compose.onNodeWithTag("tab_settings").fetchSemanticsNode().boundsInRoot
+        assertTrue("Settings row $rowBounds obscured by bottom bar $tabBounds", rowBounds.bottom <= tabBounds.top)
+        row.performClick()
+        // Check navigation separately from loading the stored configuration.
+        compose.onNodeWithTag("configuration_override_form").assertIsDisplayed()
         compose.waitUntil(timeoutMillis = 5_000) {
             compose.onAllNodesWithTag("override_dns_hijack_switch").fetchSemanticsNodes().isNotEmpty()
         }
@@ -119,7 +126,7 @@ class ConfigurationOverrideNavigationTest {
     fun settingsNetworkOpensTheGlobalFormWithAnUnsavedDraft() {
         compose.onNodeWithTag("tab_settings").performClick()
         compose.onNodeWithTag("dns_mode").assertDoesNotExist()
-        compose.onNodeWithTag("configuration_override").performScrollTo().performClick()
+        openGlobalOverride()
 
         compose.waitUntil(timeoutMillis = 5_000) {
             compose.onAllNodesWithTag("save_configuration_override").fetchSemanticsNodes().isNotEmpty()

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
@@ -49,6 +48,7 @@ import io.github.bryanheby.meowz.android.preference.Ipv6Override
 import io.github.bryanheby.meowz.android.ui.BackButton
 import io.github.bryanheby.meowz.android.ui.components.GlassCard
 import io.github.bryanheby.meowz.android.ui.components.MeowzAndroidScaffold
+import io.github.bryanheby.meowz.android.ui.components.SettingsScrollColumn
 import io.github.bryanheby.meowz.android.ui.components.SectionHeader
 import io.github.bryanheby.meowz.android.ui.screens.advancedconfig.AdvancedOverrideFields
 import io.github.bryanheby.meowz.android.ui.screens.advancedconfig.AdvancedOverridePage
@@ -110,12 +110,11 @@ internal fun ConfigurationOverrideRoute(
         navigationIcon = { BackButton(goBack) },
     ) { padding ->
         val scroll = key(advanced) { rememberScrollState() }
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(scroll)
-                .padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 24.dp)
-                .padding(horizontal = 16.dp)
-                .testTag("configuration_override_form"),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        SettingsScrollColumn(
+            insets = padding,
+            modifier = Modifier.testTag("configuration_override_form"),
+            scroll = scroll,
+            bottomSpacing = 24.dp,
         ) {
             val scope = when {
                 global -> R.string.override_global
