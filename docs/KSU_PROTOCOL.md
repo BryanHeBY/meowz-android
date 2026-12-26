@@ -76,12 +76,35 @@ test UID. It never installs the module or starts a proxy. Host tests also
 cover abrupt exit, stale sockets and locked or torn journals. Device-specific
 KernelSU startup and SELinux authorization still require separate validation.
 
+The control socket remains available when network recovery blocks an
+engine start. Read `runtime.startupPhase`, `lastErrorCode`, `retryAttempt`
+and `retryInSeconds`. The delay is the scheduled backoff, in seconds.
+An empty phase means there is no outstanding startup diagnostic.
+
+| Phase | Meaning |
+| --- | --- |
+| `waiting_network` | The system has no usable uplink or complete route snapshot yet |
+| `retrying` | The path or PackageManager snapshot changed or is unavailable |
+| `failed` | Non-recoverable startup error or retry budget exhausted |
+| `recovery_blocked` | Previous ownership or cleanup cannot be confirmed |
+
+A cold start waits for PackageManager and the Android routing lookup. A
+temporary failure can retry after 2, 5 and then 10 seconds per attempt,
+with no new attempt after 90 seconds. Stop and manual start invalidate a
+pending retry. A replacement always re-reads the current selection and
+policy and requires a successful rollback before installing again.
+`subscription_invalid` indicates a rejected subscription profile. Network,
+package, port and firewall errors retain their own code even for a subscription.
+
 ## Network ownership and upgrades
 
 Stop the previous engine before upgrading and check that `pendingCleanup` is
 empty. A legacy TPROXY record only identifies a PID and selectors. It cannot
-prove that any individual resources were installed. Resolve such a record with
-the previous owner before migration. Never delete records to force startup.
+prove that any individual resources were installed. Migration can archive the exact legacy record after a stable kernel
+inspection proves that neither address family has matching state. The daemon
+checks native nftables messages without depending on an external nft binary.
+A matching rule or uncertain inspection keeps the record in place. Resolve
+those cases with the previous owner. Never delete records to force startup.
 
 - The daemon holds its data-directory lease across startup, recovery and stop.
   The core maintains `state/tproxy-<boot-id>.journal` under that directory.
@@ -140,7 +163,7 @@ the engine is running: `/proxies`, `/group/*/adaptive/*`, `/rules`,
 | `POST` | `/ksu/runtime/stop` | Stop engine and tear down TPROXY/TUN/system proxy → `KsuStatusResponse` |
 | `POST` | `/ksu/runtime/restart` | Restart runtime cleanly → `KsuStatusResponse` |
 | `POST` | `/ksu/runtime/reload` | Reload selected profile/overrides → `KsuStatusResponse` |
-| `PATCH` | `/ksu/settings` | Optimistic-locked update (`expectedRevision`, `mode`, `systemProxyAutoSet`, `mixedPort`, `tproxyPort`, `allowLan`, `routeMode`, `perApp`, `tunAddressPlan`, `startOnBoot`) → `KsuStatusResponse` |
+| `PATCH` | `/ksu/settings` | Optimistic-locked update (`expectedRevision`, `mode`, `systemProxyAutoSet`, `mixedPort`, `tproxyPort`, `explicitEnabled`, `lanInterfaces`, `forwardEnabled`, `forwardInterfaces`, `routeMode`, `perApp`, `tunAddressPlan`, `startOnBoot`) → `KsuStatusResponse` |
 
 `KsuStatusResponse` schema:
 
@@ -242,3 +265,51 @@ the engine is running: `/proxies`, `/group/*/adaptive/*`, `/rules`,
 | `GET` | `/ksu/traffic/daily` | — | `{"today":{"tx":0,"rx":0},"thisMonth":{"tx":0,"rx":0}}` |
 | `GET` | `/ksu/diagnostics` | — | `{"events":[{"time","process","kind","code","pid"}]}` |
 | `DELETE` | `/ksu/diagnostics` | — | `{"ok":true}` |
+
+## KSU scoped LAN inputs
+
+Read `GET /ksu/status` first. Presence of `runtime.lanInterfaces` indicates
+support, including an empty array. Each row reports name, index, kind,
+addresses with prefix, actual listening IPs, forwarding, explicitError and
+forwardError. A row with index 0 represents an absent selected device.
+Keep the configured `settings.allowLan` switch separate from the list of
+addresses where a listener succeeded. A legacy true with no selections
+requires the user to pick devices. Existing local mixed proxy users retain
+their loopback address. Neither exposure is enabled on a new install.
+
+Each card writes a separate `PATCH /ksu/settings` with the latest revision.
+Examples for two consecutive edits on a test bridge are shown below.
+
+```json
+{"expectedRevision":1,"explicitEnabled":true,"lanInterfaces":[{"name":"lxcbr0","sources":["10.10.4.0/24"]}]}
+```
+
+```json
+{"expectedRevision":2,"forwardEnabled":true,"forwardInterfaces":[{"name":"lxcbr0","sources":[]}]}
+```
+
+Use `explicitEnabled` only on writes so a stale client talking to an older
+daemon cannot inadvertently request its wildcard listener. The existing
+`allowLan` value is read back. Empty sources select directly connected
+prefixes on the chosen interface. Explicit CIDRs narrow sources or specify
+routed clients. Interface identity follows the selected device name.
+An interface name does not identify a particular Wi-Fi access point.
+Choose trusted networks, limit sources and configure proxy authentication
+before exposing a listener. Cellular interfaces cannot be selected.
+
+* The explicit HTTP/CONNECT listener uses the configured mixed port on
+  selected device addresses and enforces source, profile ACL and Core
+  authentication checks. It has no external SOCKS UDP listener.
+* Transparent forwarding requires TPROXY. It uses the active Core
+  backend per family, a separate receipt and a selected-interface
+  PREROUTING policy for TCP/UDP. Android local OUTPUT and per-app
+  handling remain separate. Local destinations, protected networks,
+  DHCP and DNS including the bridge's 53 to 1053 chain remain outside
+  interception. Use the client's existing DNS and the packet's original
+  destination. No second container name lookup or forced DNS rewrite
+  is installed. IP rules remain usable without a domain observation.
+* A missing interface retains the selection and retires its listener
+  and diversion. A mode without TPROXY retains the saved selection but
+  reports `unsupported_mode`. Inactive families report
+  `unsupported_family`. Inspect both actual results and error fields.
+  An unverified withdrawal remains visible in `pendingCleanup`.
