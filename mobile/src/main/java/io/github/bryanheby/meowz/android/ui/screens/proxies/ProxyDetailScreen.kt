@@ -56,12 +56,12 @@ fun ProxyDetailScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .padding(contentPadding)
             .verticalScroll(rememberScrollState())
             .padding(
                 start = 16.dp,
                 end = 16.dp,
-                top = contentPadding.calculateTopPadding(),
-                bottom = contentPadding.calculateBottomPadding() + 16.dp,
+                bottom = 16.dp,
             )
             .testTag("proxy_detail_root"),
         verticalArrangement = Arrangement.spacedBy(12.dp),

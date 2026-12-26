@@ -99,10 +99,10 @@ class AdaptiveProxyRuntimeTest {
                 assertEquals(probeUrl, runBlocking { api.proxies().groups[group]?.testUrl })
                 compose.onNodeWithTag("tab_proxy_groups").performClick()
                 appear(group)
-                compose.onNodeWithTag("adaptive_group_probe").assertIsDisplayed().performClick()
+                compose.onNodeWithTag("adaptive_group_probe").performScrollTo().assertIsDisplayed().performClick()
                 compose.onNodeWithTag("adaptive_probe_close").performClick()
                 val startCount = handled.get()
-                compose.onNodeWithTag("adaptive_group_latency").assertIsDisplayed().performClick()
+                compose.onNodeWithTag("adaptive_group_latency").performScrollTo().assertIsDisplayed().performClick()
                 compose.waitUntil(15_000) { handled.get() >= startCount + 2 }
                 compose.waitUntil(7_000) {
                     runBlocking {
@@ -131,7 +131,7 @@ class AdaptiveProxyRuntimeTest {
                 compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
                 appear(group)
                 compose.onNodeWithTag("proxy_groups_root").performScrollToNode(hasText("Manual selector"))
-                compose.onNodeWithText("Manual selector").performClick()
+                compose.onNodeWithText("Manual selector").performScrollTo().assertIsDisplayed().performClick()
                 compose.waitUntil(5_000) {
                     compose.onAllNodesWithTag("proxy_node_lab-b").fetchSemanticsNodes().size == 1
                 }

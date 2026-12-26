@@ -126,12 +126,13 @@ fun ProxyGroupsScreen(
     LazyColumn(
         modifier = modifier
             .fillMaxWidth()
+            // Keep the viewport used by bring-into-view above the tab bar.
+            .padding(contentPadding)
             .testTag("proxy_groups_root"),
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
-            top = contentPadding.calculateTopPadding(),
-            bottom = contentPadding.calculateBottomPadding() + 16.dp,
+            bottom = 16.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
