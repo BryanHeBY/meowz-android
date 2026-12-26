@@ -601,6 +601,20 @@ async fn live_dns_apply_probes_and_history_clear_work_with_running_engine() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "apply_dns failed: {applied_dns}");
+    assert_eq!(applied_dns["outcome"], "applied");
+    let (_, stale) = send_unix(
+        &sock,
+        Method::POST,
+        "/ksu/dns/apply",
+        Some(json!({
+            "settingsJson": r#"{"version":1,"mode":"inherit"}"#,
+            "selectedProfileId": pid,
+            "expectedRunId":"retired",
+        })),
+    )
+    .await;
+    assert_eq!(stale["issue"], "PROFILE_CHANGED");
+    assert_eq!(stale["outcome"], "rejected");
     assert!(
         applied_dns["issue"].is_null(),
         "expected null issue, got {applied_dns}"

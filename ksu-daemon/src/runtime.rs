@@ -1492,13 +1492,17 @@ impl EngineManager {
         &self,
         settings_json: &str,
         selected_profile_id: i64,
+        expected_run_id: Option<&str>,
     ) -> KsuDnsApplyResponse {
+        let reject = |issue: DnsIssue| KsuDnsApplyResponse {
+            issue: Some(issue.as_wire().into()),
+            outcome: "rejected".into(),
+        };
+        let _lifecycle = self.lifecycle_lock.lock().await;
         let (mode, owner) = match DnsUpstreams::decode_scoped(settings_json) {
             Ok(parsed) => parsed,
             Err(_) => {
-                return KsuDnsApplyResponse {
-                    issue: Some(DnsIssue::InvalidSettings.as_wire().into()),
-                };
+                return reject(DnsIssue::InvalidSettings);
             }
         };
         if let Err(err) = mode.require_scope(owner, selected_profile_id) {
@@ -1506,152 +1510,150 @@ impl EngineManager {
                 .downcast_ref::<DnsIssue>()
                 .copied()
                 .unwrap_or(DnsIssue::ProfileUnavailable);
-            return KsuDnsApplyResponse {
-                issue: Some(issue.as_wire().into()),
-            };
+            return reject(issue);
         }
         let Some(profile) = self.store.get_profile(selected_profile_id).ok().flatten() else {
-            return KsuDnsApplyResponse {
-                issue: Some(DnsIssue::ProfileUnavailable.as_wire().into()),
-            };
+            return reject(DnsIssue::ProfileUnavailable);
         };
 
         let mut guard = self.running.lock().await;
+        let current_run = guard.as_ref().map_or("", |h| h.run_id.as_str());
+        if !profile.selected || expected_run_id.is_some_and(|id| id != current_run) {
+            return reject(DnsIssue::ProfileChanged);
+        }
         if let Some(handle) = guard.as_mut() {
-            if handle.profile_id == selected_profile_id {
-                let global_ov = self.store.load_override(None).unwrap_or_default();
-                let profile_ov = self
-                    .store
-                    .load_override(Some(selected_profile_id))
-                    .unwrap_or_default();
-                let eff_ov = profile_ov.with_inherited(&global_ov);
-                let policy = match eff_ov.dns_wire_override() {
-                    Ok(p) => p,
-                    Err(_) => {
-                        return KsuDnsApplyResponse {
-                            issue: Some(DnsIssue::InvalidSettings.as_wire().into()),
-                        };
-                    }
-                };
-                let profile_dns = crate::config_patch::strip_profile_map(&profile.yaml_content)
-                    .ok()
-                    .and_then(|mut m| m.shift_remove("dns"));
-                let dns_map =
-                    match crate::config_patch::engine_dns_block(profile_dns, &mode, &policy) {
-                        Ok(m) => m,
-                        Err(_) => {
-                            return KsuDnsApplyResponse {
-                                issue: Some(DnsIssue::ResolverRejected.as_wire().into()),
-                            };
-                        }
-                    };
-                let dns_yaml_str = match crate::config_patch::serialize_yaml_mapping(&dns_map) {
-                    Ok(s) => s,
-                    Err(_) => {
-                        return KsuDnsApplyResponse {
-                            issue: Some(DnsIssue::ResolverRejected.as_wire().into()),
-                        };
-                    }
-                };
-                let raw_dns = match meowz_config::parse_dns_yaml(&dns_yaml_str) {
-                    Ok(d) => d,
-                    Err(_) => {
-                        return KsuDnsApplyResponse {
-                            issue: Some(DnsIssue::ResolverRejected.as_wire().into()),
-                        };
-                    }
-                };
-                let expected_rev = *handle.dns_revision.lock();
-                let geoip_snap = handle.fallback_geoip.lock().clone();
-                let candidate = match prepare_dns_candidate(
-                    DnsPrepareParams {
-                        tunnel: &handle.tunnel,
-                        raw: &handle.raw,
-                        rule_providers: &handle.rule_providers,
-                        resources: self.store.home_dir(),
-                        fallback_geoip: geoip_snap.as_ref(),
-                        require_geoip: handle.require_geoip || policy.uses_prepared_geoip(),
-                        proxy_checks: if mode.requires_profile() {
-                            meowz_config::DnsProxyChecks::Primary
-                        } else {
-                            meowz_config::DnsProxyChecks::None
-                        },
-                        expected_revision: expected_rev,
-                        network_generation: handle.network_generation,
-                        attached: true,
-                        dns_yaml: raw_dns,
-                    },
-                    || Ok((handle.network_generation, true)),
-                )
-                .await
-                {
-                    Ok(c) => c,
-                    Err(e) => {
-                        let issue = match e {
-                            DnsRuntimeError::GeoIpUnavailable(_) => DnsIssue::GeoIpUnavailable,
-                            DnsRuntimeError::ProxyUnavailable(_)
-                            | DnsRuntimeError::ProxyUdpUnsupported(_) => DnsIssue::ProxyUnavailable,
-                            DnsRuntimeError::Expired(_) | DnsRuntimeError::RequiresReattach(_) => {
-                                DnsIssue::ProfileChanged
-                            }
-                            _ => DnsIssue::ResolverRejected,
-                        };
-                        return KsuDnsApplyResponse {
-                            issue: Some(issue.as_wire().into()),
-                        };
-                    }
-                };
-                let store = Arc::clone(&self.store);
-                let json_to_save = settings_json.to_owned();
-                let retire = || {};
-                let publish_host = |next: &meowz_config::DnsConfig| {
-                    let hook = Arc::new(meowz_dns::ResolverHostHook::new_with_proxy_resolver(
-                        Arc::clone(&next.resolver),
-                        next.proxy_resolver.clone(),
-                    ));
-                    handle.tunnel.publish_host_resolver(Some(hook));
-                };
-                let commit_res = commit_dns_candidate(
-                    DnsCommitContext {
-                        tunnel: &handle.tunnel,
-                        raw: &handle.raw,
-                        fallback_geoip: &handle.fallback_geoip,
-                        require_geoip: handle.require_geoip || policy.uses_prepared_geoip(),
-                        attached: true,
-                        current_revision: expected_rev,
-                        network_generation: handle.network_generation,
-                        retire_queries: &retire,
-                        publish_host_resolver: &publish_host,
-                    },
-                    &candidate,
-                    || store.save_dns(json_to_save, false).is_ok(),
-                );
-                return match commit_res {
-                    Ok(next_rev) => {
-                        *handle.dns_revision.lock() = next_rev;
-                        handle.dns_proxy_checks = if mode.requires_profile() {
-                            meowz_config::DnsProxyChecks::Primary
-                        } else {
-                            meowz_config::DnsProxyChecks::None
-                        };
-                        KsuDnsApplyResponse { issue: None }
-                    }
-                    Err(DnsRuntimeError::PersistFailed) => KsuDnsApplyResponse {
-                        issue: Some(DnsIssue::SaveFailed.as_wire().into()),
-                    },
-                    Err(_) => KsuDnsApplyResponse {
-                        issue: Some(DnsIssue::ProfileChanged.as_wire().into()),
-                    },
-                };
+            if handle.profile_id != selected_profile_id {
+                return reject(DnsIssue::ProfileChanged);
             }
+            let (Ok(global_ov), Ok(profile_ov)) = (
+                self.store.load_override(None),
+                self.store.load_override(Some(selected_profile_id)),
+            ) else {
+                return reject(DnsIssue::InvalidSettings);
+            };
+            let eff_ov = profile_ov.with_inherited(&global_ov);
+            let policy = match eff_ov.dns_wire_override() {
+                Ok(p) => p,
+                Err(_) => {
+                    return reject(DnsIssue::InvalidSettings);
+                }
+            };
+            let profile_dns = crate::config_patch::strip_profile_map(&profile.yaml_content)
+                .ok()
+                .and_then(|mut m| m.shift_remove("dns"));
+            let dns_map = match crate::config_patch::engine_dns_block(profile_dns, &mode, &policy) {
+                Ok(m) => m,
+                Err(_) => {
+                    return reject(DnsIssue::ResolverRejected);
+                }
+            };
+            let dns_yaml_str = match crate::config_patch::serialize_yaml_mapping(&dns_map) {
+                Ok(s) => s,
+                Err(_) => {
+                    return reject(DnsIssue::ResolverRejected);
+                }
+            };
+            let raw_dns = match meowz_config::parse_dns_yaml(&dns_yaml_str) {
+                Ok(d) => d,
+                Err(_) => {
+                    return reject(DnsIssue::ResolverRejected);
+                }
+            };
+            let expected_rev = *handle.dns_revision.lock();
+            let geoip_snap = handle.fallback_geoip.lock().clone();
+            let candidate = match prepare_dns_candidate(
+                DnsPrepareParams {
+                    tunnel: &handle.tunnel,
+                    raw: &handle.raw,
+                    rule_providers: &handle.rule_providers,
+                    resources: self.store.home_dir(),
+                    fallback_geoip: geoip_snap.as_ref(),
+                    require_geoip: handle.require_geoip || policy.uses_prepared_geoip(),
+                    proxy_checks: if mode.requires_profile() {
+                        meowz_config::DnsProxyChecks::Primary
+                    } else {
+                        meowz_config::DnsProxyChecks::None
+                    },
+                    expected_revision: expected_rev,
+                    network_generation: handle.network_generation,
+                    attached: true,
+                    dns_yaml: raw_dns,
+                },
+                || Ok((handle.network_generation, true)),
+            )
+            .await
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    let issue = match e {
+                        DnsRuntimeError::GeoIpUnavailable(_) => DnsIssue::GeoIpUnavailable,
+                        DnsRuntimeError::ProxyUnavailable(_)
+                        | DnsRuntimeError::ProxyUdpUnsupported(_) => DnsIssue::ProxyUnavailable,
+                        DnsRuntimeError::Expired(_) | DnsRuntimeError::RequiresReattach(_) => {
+                            DnsIssue::ProfileChanged
+                        }
+                        _ => DnsIssue::ResolverRejected,
+                    };
+                    return reject(issue);
+                }
+            };
+            if !self.store.get_selected_profile().is_ok_and(|p| {
+                p.is_some_and(|p| {
+                    p.id == selected_profile_id && p.last_updated == profile.last_updated
+                })
+            }) {
+                return reject(DnsIssue::ProfileChanged);
+            }
+            let store = Arc::clone(&self.store);
+            let json_to_save = settings_json.to_owned();
+            let retire = || {};
+            let publish_host = |next: &meowz_config::DnsConfig| {
+                let hook = Arc::new(meowz_dns::ResolverHostHook::new_with_proxy_resolver(
+                    Arc::clone(&next.resolver),
+                    next.proxy_resolver.clone(),
+                ));
+                handle.tunnel.publish_host_resolver(Some(hook));
+            };
+            let commit_res = commit_dns_candidate(
+                DnsCommitContext {
+                    tunnel: &handle.tunnel,
+                    raw: &handle.raw,
+                    fallback_geoip: &handle.fallback_geoip,
+                    require_geoip: handle.require_geoip || policy.uses_prepared_geoip(),
+                    attached: true,
+                    current_revision: expected_rev,
+                    network_generation: handle.network_generation,
+                    retire_queries: &retire,
+                    publish_host_resolver: &publish_host,
+                },
+                &candidate,
+                || store.save_dns(json_to_save, false).is_ok(),
+            );
+            return match commit_res {
+                Ok(next_rev) => {
+                    *handle.dns_revision.lock() = next_rev;
+                    handle.dns_proxy_checks = if mode.requires_profile() {
+                        meowz_config::DnsProxyChecks::Primary
+                    } else {
+                        meowz_config::DnsProxyChecks::None
+                    };
+                    KsuDnsApplyResponse {
+                        issue: None,
+                        outcome: "applied".into(),
+                    }
+                }
+                Err(DnsRuntimeError::PersistFailed) => reject(DnsIssue::SaveFailed),
+                Err(_) => reject(DnsIssue::ProfileChanged),
+            };
         }
         drop(guard);
 
         match self.store.save_dns(settings_json.to_owned(), false) {
-            Ok(()) => KsuDnsApplyResponse { issue: None },
-            Err(_) => KsuDnsApplyResponse {
-                issue: Some(DnsIssue::SaveFailed.as_wire().into()),
+            Ok(()) => KsuDnsApplyResponse {
+                issue: None,
+                outcome: "saved".into(),
             },
+            Err(_) => reject(DnsIssue::SaveFailed),
         }
     }
 
@@ -2191,6 +2193,43 @@ mod tests {
             store.get_profile(p.id).unwrap().unwrap().yaml_content,
             "mixed-port: 7892\n"
         );
+    }
+
+    #[tokio::test]
+    async fn dns_scope_and_run_are_checked_even_when_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let mgr = EngineManager::new(
+            store.clone(),
+            Arc::new(DaemonConfig::default()),
+            Arc::new(PackageUidCache::new(dir.path().join("packages.list"))),
+        );
+        let add = |name: &str| {
+            store
+                .add_profile(
+                    name.into(),
+                    String::new(),
+                    "mode: rule".into(),
+                    Default::default(),
+                    false,
+                    24,
+                )
+                .unwrap()
+        };
+        let a = add("A");
+        let b = add("B");
+        let dns = r#"{"version":1,"mode":"inherit"}"#;
+        let before = store.load_dns().unwrap().settings_json;
+        for (id, run) in [(a.id, "old"), (b.id, "")] {
+            let result = mgr.apply_dns(dns, id, Some(run)).await;
+            assert_eq!(result.outcome, "rejected");
+            assert_eq!(result.issue.as_deref(), Some("PROFILE_CHANGED"));
+            assert_eq!(store.load_dns().unwrap().settings_json, before);
+        }
+        let result = mgr.apply_dns(dns, a.id, Some("")).await;
+        assert_eq!(result.outcome, "saved");
+        assert!(result.issue.is_none());
+        assert_eq!(store.load_dns().unwrap().settings_json, dns);
     }
 
     #[tokio::test]

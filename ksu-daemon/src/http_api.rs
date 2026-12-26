@@ -574,7 +574,11 @@ async fn apply_dns(
 ) -> impl IntoResponse {
     Json(
         ctx.engine
-            .apply_dns(&req.settings_json, req.selected_profile_id)
+            .apply_dns(
+                &req.settings_json,
+                req.selected_profile_id,
+                req.expected_run_id.as_deref(),
+            )
             .await,
     )
 }

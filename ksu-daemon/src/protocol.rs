@@ -462,12 +462,15 @@ pub struct KsuDnsSavedResponse {
 pub struct KsuDnsApplyRequest {
     pub settings_json: String,
     pub selected_profile_id: i64,
+    #[serde(default)]
+    pub expected_run_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KsuDnsApplyResponse {
     pub issue: Option<String>,
+    pub outcome: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
