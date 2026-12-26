@@ -15,13 +15,30 @@ object MeowzRustTierPortSettings {
 }
 
 /** Clear only the network being removed, without replaying an Off over a newer setting. */
-fun HostedPortPreferenceStore.forgetNetwork(network: Long): Boolean {
-    val before = load()
+fun HostedPortPreferenceStore.forgetNetwork(network: Long, before: HostedPortPreferenceStore.Snapshot = load()): Boolean {
     if (before.issue != null) return false
-    if (before.desired?.network != network) return true
-    return when (val result = disable(before)) {
-        is HostedPortPreferenceStore.WriteResult.Saved -> true
-        is HostedPortPreferenceStore.WriteResult.Changed -> result.current.issue == null && result.current.desired?.network != network
-        else -> false
+    if (before.desired?.network == network) {
+        when (val result = disable(before)) {
+            is HostedPortPreferenceStore.WriteResult.Saved -> Unit
+            is HostedPortPreferenceStore.WriteResult.Changed ->
+                if (result.current.issue != null || result.current.desired?.network == network) return false
+            else -> return false
+        }
     }
+    return load().let { it.issue == null && it.desired?.network != network }
+}
+
+/** Compare once. A CAS conflict on the same ID can be a new installation. */
+fun HostedBootAutoConnectStore.forgetNetwork(network: Long, before: HostedBootAutoConnectStore.Snapshot = load()): Boolean {
+    val id = network.toULong().toString(16).padStart(16, '0')
+    if (before.issue != null) return false
+    if (before.target?.networkId == id) {
+        when (val result = clearTarget(before)) {
+            is HostedBootAutoConnectStore.WriteResult.Saved -> Unit
+            is HostedBootAutoConnectStore.WriteResult.Changed ->
+                if (result.current.issue != null || result.current.target?.networkId == id) return false
+            else -> return false
+        }
+    }
+    return load().let { it.issue == null && it.target?.networkId != id }
 }

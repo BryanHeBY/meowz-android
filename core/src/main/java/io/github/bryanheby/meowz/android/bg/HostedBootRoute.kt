@@ -2,6 +2,7 @@ package io.github.bryanheby.meowz.android.bg
 
 import android.content.Context
 import io.github.bryanheby.meowz.android.preference.MeowzRustTierPortSettings
+import io.github.bryanheby.meowz.android.preference.forgetNetwork
 import java.security.MessageDigest
 import org.rusttier.android.HostedBootAutoConnectStore
 import org.rusttier.android.HostedRouteOffer
@@ -52,8 +53,11 @@ internal class HostedBootRoutes(private val store: HostedBootAutoConnectStore) {
         },
     )
 
-    fun lastConfirmed(): HostedBootRoute? {
-        val snapshot = store.load()
+    fun lastConfirmed() = confirmed(store.load())
+
+    fun autoConnectTarget() = store.load().takeIf { it.enabled }?.let(::confirmed)
+
+    private fun confirmed(snapshot: HostedBootAutoConnectStore.Snapshot): HostedBootRoute? {
         if (snapshot.issue != null) return null
         val target = snapshot.target ?: return null
         val network = target.networkId.toULongOrNull(16)?.takeIf { it != 0UL } ?: return null
@@ -64,35 +68,19 @@ internal class HostedBootRoutes(private val store: HostedBootAutoConnectStore) {
         return HostedBootRoute(network, revision, digest)
     }
 
-    fun isAutoConnectReady(): Boolean {
-        val snapshot = store.load()
-        return snapshot.issue == null && snapshot.enabled && snapshot.target != null
-    }
+    fun isAutoConnectReady(): Boolean = autoConnectTarget() != null
 
-    fun save(approval: HostedBootRoute) {
+    fun save(approval: HostedBootRoute, refreshOnly: Boolean = false): Boolean {
         val networkHex = approval.network.toString(16).padStart(16, '0')
-        val revision = approval.revision.takeIf { it > 0UL && it <= 0x7fff_ffff_ffff_ffffUL }?.toLong() ?: return
-        repeat(3) {
-            val current = store.load()
-            if (current.issue != null) return
-            when (store.recordConfirmedTarget(current, networkHex, revision, approval.digest)) {
-                is HostedBootAutoConnectStore.WriteResult.Saved -> return
-                is HostedBootAutoConnectStore.WriteResult.Changed -> Unit
-                else -> return
-            }
-        }
+        val revision = approval.revision.takeIf { it > 0UL && it <= Long.MAX_VALUE.toULong() }?.toLong() ?: return false
+        val current = store.load()
+        if (current.issue != null || (refreshOnly && confirmed(current)?.permits(approval) != true)) return false
+        return store.recordConfirmedTarget(current, networkHex, revision, approval.digest) is
+            HostedBootAutoConnectStore.WriteResult.Saved
     }
 
-    fun forget(network: ULong) {
-        val networkHex = network.toString(16).padStart(16, '0')
-        repeat(3) {
-            val current = store.load()
-            if (current.issue != null || current.target?.networkId != networkHex) return
-            when (store.clearTarget(current)) {
-                is HostedBootAutoConnectStore.WriteResult.Saved -> return
-                is HostedBootAutoConnectStore.WriteResult.Changed -> Unit
-                else -> return
-            }
-        }
-    }
+    fun snapshot() = store.load()
+
+    fun forget(network: ULong, expected: HostedBootAutoConnectStore.Snapshot = store.load()): Boolean =
+        store.forgetNetwork(network.toLong(), expected)
 }

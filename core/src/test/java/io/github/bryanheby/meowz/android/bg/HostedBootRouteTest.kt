@@ -1,5 +1,6 @@
 package io.github.bryanheby.meowz.android.bg
 
+import io.github.bryanheby.meowz.android.preference.forgetNetwork
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -53,6 +54,44 @@ class HostedBootRouteTest {
         routes.forget(0x1122334455667788UL)
         assertNull(routes.lastConfirmed())
         assertFalse(routes.isAutoConnectReady())
+    }
+
+    @Test fun staleRemovalCannotClearAnotherNetworkOrASameIdRejoin() {
+        val store = HostedBootAutoConnectStore.inStorage(temp.root)
+        val routes = HostedBootRoutes(store)
+        val a = approval(1UL, 8UL)
+        val b = approval(2UL, 8UL)
+        assertTrue(routes.save(a))
+        val expected = store.load()
+        assertTrue(routes.save(b))
+        assertTrue(store.forgetNetwork(1, expected))
+        assertEquals(b, routes.lastConfirmed())
+        assertFalse(routes.save(a, refreshOnly = true))
+        assertTrue(routes.save(a))
+        assertFalse(store.forgetNetwork(1, expected))
+        assertEquals(a, routes.lastConfirmed())
+        assertTrue(routes.forget(1UL))
+        assertFalse(routes.save(a, refreshOnly = true))
+        assertNull(routes.lastConfirmed())
+    }
+
+    @Test fun failedForgetLeavesTheTargetVisibleForRetry() {
+        val store = HostedBootAutoConnectStore.inStorage(temp.root)
+        val routes = HostedBootRoutes(store)
+        val a = approval(1UL, 8UL)
+        assertTrue(routes.save(a))
+        assertTrue(store.setEnabled(store.load(), true) is HostedBootAutoConnectStore.WriteResult.Saved)
+        val lock = temp.root.resolve("rusttier-boot-autoconnect.lock")
+        assertTrue(lock.delete())
+        assertTrue(lock.mkdir())
+        assertFalse(routes.forget(1UL))
+        assertEquals(a, routes.autoConnectTarget())
+        assertTrue(lock.delete())
+        assertTrue(routes.forget(1UL))
+        assertNull(routes.autoConnectTarget())
+        temp.root.resolve("rusttier-boot-autoconnect").writeText("damaged")
+        assertFalse(routes.forget(1UL))
+        assertNull(routes.autoConnectTarget())
     }
 
     private fun approval(network: ULong = 1UL, revision: ULong, via: String = "10.20.0.2"): HostedBootRoute {

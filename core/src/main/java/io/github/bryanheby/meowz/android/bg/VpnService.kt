@@ -74,8 +74,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                 ContextCompat.startForegroundService(context, Intent(context, VpnService::class.java)
                     .setAction(ACTION_BOOT)
                     .putExtra(EXTRA_BOOT_PROXY, proxy)
-                    .putExtra(EXTRA_BOOT_RUST_TIER, hostedRt))
-                true
+                    .putExtra(EXTRA_BOOT_RUST_TIER, hostedRt)) != null
             } catch (_: IllegalStateException) { false } catch (_: SecurityException) { false }
         }
 
@@ -86,8 +85,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
 
         private fun submit(context: Context, action: String, network: String? = null, reviewId: String? = null): Boolean = try {
             ContextCompat.startForegroundService(context, Intent(context, VpnService::class.java)
-                .setAction(action).putExtra(EXTRA_NETWORK, network).putExtra(EXTRA_REVIEW_ID, reviewId))
-            true
+                .setAction(action).putExtra(EXTRA_NETWORK, network).putExtra(EXTRA_REVIEW_ID, reviewId)) != null
         } catch (_: IllegalStateException) { false } catch (_: SecurityException) { false }
 
         /** `android.os.Process.INVALID_UID`, a constant that only exists from API 29. */
@@ -397,7 +395,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     private suspend fun resumeHostedBoot() {
         if (!bootResumeRequested || hostedPermissionRevoked.get()) return
         val approval = withContext(Dispatchers.IO) {
-            if (bootRoutes.isAutoConnectReady()) bootRoutes.lastConfirmed() else null
+            bootRoutes.autoConnectTarget()
         }
         // UI can cancel or change the pending RT request while storage is read.
         if (!bootResumeRequested || hostedPermissionRevoked.get()) return
@@ -545,7 +543,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                 if (!refreshLan && installed != null && installed.owner === owner && installed.offer.key == offer.key) return@withLock
                 if (reconcileModes(request, HostedRoutes(owner, offer), refreshHostedLan = refreshLan) == null &&
                     active?.routes?.owner === owner && active?.routes?.offer?.key == offer.key
-                ) HostedBootRoute.read(owner.networkId, offer)?.let(bootRoutes::save)
+                ) HostedBootRoute.read(owner.networkId, offer)?.let { bootRoutes.save(it, refreshOnly = true) }
             }
         }
     }
@@ -600,7 +598,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         if (active?.routes?.owner === owner) {
             if (hostedReconnect === recovery) {
                 hostedReconnect = null
-                bootRoutes.save(fresh)
+                bootRoutes.save(fresh, refreshOnly = true)
             }
             return true
         }
@@ -1756,14 +1754,24 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         fun failure(code: String) = JSONObject().put("ok", false).put("error", code).toString()
         fun confirmed() = JSONObject().put("ok", true).put("generation", modes.request.generation).toString()
         if (data.state == io.github.bryanheby.meowz.android.vpn.ServiceState.Stopping) return failure("retirement_unconfirmed")
+        val generation = modes.request.generation
+        val preferences = MeowzRustTierPortSettings.preferences
+        val (boot, ports) = withContext(Dispatchers.IO) { bootRoutes.snapshot() to preferences.load() }
+        if (modes.request.generation != generation || retiringInstallation != null) return failure("review_expired")
+        if (boot.issue != null || ports.issue != null) return failure("preference_changed")
+        suspend fun forget(): String {
+            val removed = withContext(Dispatchers.IO) {
+                bootRoutes.forget(network, boot) && preferences.forgetNetwork(network.toLong(), ports)
+            }
+            if (!removed) return failure("preference_changed")
+            if (modes.request.desired.rustTier == network || preview?.networkId == network ||
+                active?.routes?.owner?.networkId == network) return failure("review_expired")
+            return confirmed()
+        }
         val owner = listOfNotNull(active?.routes?.owner, preview).firstOrNull { it.networkId == network }
         val requested = modes.request.desired.rustTier == network
         if (owner == null && !requested && modes.actual.rustTier != network) {
-            if (!withContext(Dispatchers.IO) { MeowzRustTierPortSettings.preferences.forgetNetwork(network.toLong()) }) {
-                return failure("preference_changed")
-            }
-            bootRoutes.forget(network)
-            return confirmed()
+            return forget()
         }
         // A recovery waiting for a physical network has no native owner to fence.
         // Only allow the ownerless UI command to remove that exact pending profile.
@@ -1785,11 +1793,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             modes.actual.rustTier == network || owner?.isStopped() == false ||
             (preserveProxy && !modes.actual.proxy)
         ) return failure("retirement_unconfirmed")
-        if (!withContext(Dispatchers.IO) { MeowzRustTierPortSettings.preferences.forgetNetwork(network.toLong()) }) {
-            return failure("preference_changed")
-        }
-        bootRoutes.forget(network)
-        return confirmed()
+        return forget()
     }
 
     private suspend fun cancelHostedReview(network: ULong, reviewId: String): String {
@@ -1849,7 +1853,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             if (problem == null && active?.routes?.owner === owner && modes.current(request) &&
                 modes.ownsReview(id, owner.networkId)
             ) {
-                HostedBootRoute.read(owner.networkId, offer)?.let(bootRoutes::save)
+                HostedBootRoute.read(owner.networkId, offer)?.let { bootRoutes.save(it) }
                 JSONObject().put("ok", true).put("installationSequence", modes.installationSequence).toString()
             } else failure(problem?.code ?: "review_expired")
         }

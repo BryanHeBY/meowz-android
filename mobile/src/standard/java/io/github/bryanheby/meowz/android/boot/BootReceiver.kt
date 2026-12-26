@@ -42,9 +42,9 @@ open class BootReceiver : BroadcastReceiver() {
             try {
                 start(app)
             } catch (e: Exception) {
-                // Nothing reaches the user from here but the log; a crash in
-                // :vpn at boot would not either.
                 Timber.w(e, "BootReceiver: start on boot failed")
+                runCatching { notifyConnect(app, BootTargets(false, false), configureRustTier = false) }
+                    .onFailure { Timber.w("BootReceiver: could not display startup failure") }
             } finally {
                 pending.finish()
             }
@@ -60,7 +60,7 @@ open class BootReceiver : BroadcastReceiver() {
         android.util.Log.i("MeowzBoot", "proxyEnabled=$wantsProxy proxyReady=${targets.proxy} " +
             "rustTierEnabled=$wantsRustTier rustTierReady=${targets.rustTier}")
         if (targets.any) {
-            val accepted = android.net.VpnService.prepare(context) == null
+            val accepted = runCatching { android.net.VpnService.prepare(context) == null }.getOrDefault(false)
             val started = when (bootStart(targets.any, accepted)) {
                 BootStart.Connect -> VpnService.startOnBoot(context, targets.proxy, targets.rustTier)
                 BootStart.AskToConnect, BootStart.Skip -> false
@@ -89,7 +89,7 @@ open class BootReceiver : BroadcastReceiver() {
         val connect = PendingIntent.getActivity(
             context,
             0,
-            (if (configureRustTier) Intent(context, MainActivity::class.java)
+            (if (configureRustTier || !targets.any) Intent(context, MainActivity::class.java)
             else Intent(context, TileConnectActivity::class.java)
                 .putExtra(TileConnectActivity.BOOT_START, true)
                 .putExtra(TileConnectActivity.BOOT_PROXY, targets.proxy)
