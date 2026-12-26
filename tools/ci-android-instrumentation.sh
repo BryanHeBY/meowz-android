@@ -13,13 +13,18 @@ standard="$app.ConfigurationOverrideNavigationTest,$proxies.AdaptiveProxyScreenT
 ksu="$app.KsuConnectionAcceptanceTest"
 
 # Keep each runner's class filter and fixture flags local to its own invocation.
-bash tools/gradle-ci.sh "${args[@]}" :core:connectedDebugAndroidTest
+# An assertion in Standard must not suppress KSU's independent result (or vice versa).
+failed=0
+bash tools/gradle-ci.sh "${args[@]}" :core:connectedDebugAndroidTest || failed=1
 bash tools/gradle-ci.sh "${args[@]}" :mobile:connectedStandardDebugAndroidTest \
     "-Pandroid.testInstrumentationRunnerArguments.class=$standard" \
-    -Pandroid.testInstrumentationRunnerArguments.isolatedSelectorFixture=true
+    -Pandroid.testInstrumentationRunnerArguments.isolatedSelectorFixture=true || failed=1
 bash tools/gradle-ci.sh "${args[@]}" :mobile:connectedKsuDebugAndroidTest \
     "-Pandroid.testInstrumentationRunnerArguments.class=$ksu" \
-    -Pandroid.testInstrumentationRunnerArguments.ksuFixture=missing
+    -Pandroid.testInstrumentationRunnerArguments.ksuFixture=missing || failed=1
+if (( failed )); then
+    exit 1
+fi
 
 # A green Gradle task alone can mean that the runner selected zero tests or
 # that a fixture assumption skipped the only test. Require actual results.

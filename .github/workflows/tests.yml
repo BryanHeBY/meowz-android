@@ -236,6 +236,7 @@ jobs:
           name: android-test-report
           path: |
             core/build/reports/androidTests/
+            core/build/outputs/androidTest-results/connected/**/TEST-*.xml
             mobile/build/reports/androidTests/
             mobile/build/outputs/androidTest-results/
           if-no-files-found: ignore
