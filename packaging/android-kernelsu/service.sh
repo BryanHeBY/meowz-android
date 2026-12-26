@@ -14,8 +14,16 @@ while [ "$(getprop sys.boot_completed)" != "1" ]; do
     sleep 2 9>&-
 done
 
-chown 0:0 "$DATA_DIR" "$DATA_DIR/logs"
-chmod 0700 "$DATA_DIR" "$DATA_DIR/logs"
+reported_stages=
+while [ ! -f "$MODDIR/disable" ] && [ ! -f "$MODDIR/remove" ]; do
+    stage=data_chown
+    if chown 0:0 "$DATA_DIR" "$DATA_DIR/logs" 2>/dev/null; then
+        stage=data_chmod
+        chmod 0700 "$DATA_DIR" "$DATA_DIR/logs" 2>/dev/null && break
+    fi
+    report_pending 2>>"$DAEMON_LOG"
+    sleep 1 9>&-
+done
 
 backoff=5
 while [ ! -f "$MODDIR/disable" ] && [ ! -f "$MODDIR/remove" ]; do
@@ -26,10 +34,11 @@ while [ ! -f "$MODDIR/disable" ] && [ ! -f "$MODDIR/remove" ]; do
         --socket "$SOCK_PATH" \
         9>&- >>"$DAEMON_LOG" 2>&1 &
     daemon_pid=$!
-    if ! write_pid_file "$daemon_pid" "$DAEMON_PID_FILE"; then
+    if write_pid_file "$daemon_pid" "$DAEMON_PID_FILE"; then
+        wait_and_label_socket "$daemon_pid" "$start" >>"$DAEMON_LOG" 2>&1
+    else
         kill "$daemon_pid" 2>/dev/null || true
     fi
-    wait_and_label_socket "$daemon_pid" >>"$DAEMON_LOG" 2>&1 || true
     started_at=$(date +%s)
     wait "$daemon_pid"
     status=$?

@@ -30,50 +30,82 @@ resolve_app_uid() {
     printf '%s\n' "$uid"
 }
 
-apply_selinux_label() {
-    target=$1
-    command -v chcon >/dev/null 2>&1 || return 0
-    chcon "$SELINUX_SOCK_CTX" "$target" >/dev/null 2>&1 || true
+# Report each stage at most once per startup. Do not log ping payloads,
+# package contents or the unbounded stderr of commands that keep failing.
+report_pending() {
+    case " $reported_stages " in
+        *" $stage "*) return ;;
+    esac
+    reported_stages="$reported_stages $stage"
+    printf 'meowz-ksu: still waiting (stage=%s)\n' "$stage" >&2
 }
 
-ensure_socket_dir() {
-    app_uid=$1
-    if [ -L "$SOCK_DIR" ]; then
-        printf 'meowz-ksu: refusing symlink socket directory %s\n' "$SOCK_DIR" >&2
-        return 1
-    fi
-    mkdir -p "$SOCK_DIR"
+same_daemon() {
+    pid_file_alive "$DAEMON_PID_FILE" && [ "$pid" = "$1" ] && [ "$start" = "$2" ]
+}
+
+socket_identity() {
+    [ -d "$SOCK_DIR" ] && [ ! -L "$SOCK_DIR" ] &&
+        [ -S "$SOCK_PATH" ] && [ ! -L "$SOCK_PATH" ] &&
+        stat -c '%d:%i' "$SOCK_DIR" "$SOCK_PATH"
+}
+
+check_socket_owner() {
+    stage=socket_changed
+    same_daemon "$1" "$2" && [ "$(socket_identity)" = "$3" ]
+}
+
+set_socket_access() {
+    stage="$1_chown"
+    chown "0:$4" "$2" || return 1
+    stage="$1_chmod"
+    chmod "$3" "$2" || return 1
+    stage="$1_chcon"
+    chcon "$SELINUX_SOCK_CTX" "$2"
+}
+
+try_label_socket() {
+    stage=socket_pending
+    identity=$(socket_identity) && [ -n "$identity" ] || return 1
+    # Bound the probe even if the daemon is wedged. Do not pass the
+    # supervisor's lock descriptor to the CLI or its timeout wrapper.
+    stage=ping_command
+    reply=$(timeout -s KILL 2 "$CLI_BIN" --socket "$SOCK_PATH" ping 9>&-) || return 1
+    stage=ping_reply
+    printf '%s\n' "$reply" | grep -Eq '"ok"[[:space:]]*:[[:space:]]*true[[:space:]]*[,}]' || return 1
+    printf '%s\n' "$reply" | grep -Eq '"pid"[[:space:]]*:[[:space:]]*'"$1"'[[:space:]]*[,}]' || return 1
+
+    # The socket must already exist for the ping. Never recreate a vanished
+    # directory, or label a replacement using the previous child's reply.
+    app_uid=$(resolve_app_uid || true)
     if [ -n "$app_uid" ]; then
-        chown "0:$app_uid" "$SOCK_DIR"
-        chmod 0750 "$SOCK_DIR"
+        dir_mode=0750
+        sock_mode=0660
     else
-        chown 0:0 "$SOCK_DIR"
-        chmod 0700 "$SOCK_DIR"
+        dir_mode=0700
+        sock_mode=0600
     fi
-    apply_selinux_label "$SOCK_DIR"
+    check_socket_owner "$1" "$2" "$identity" || return 1
+    set_socket_access directory "$SOCK_DIR" "$dir_mode" "${app_uid:-0}" || return 1
+    check_socket_owner "$1" "$2" "$identity" || return 1
+    set_socket_access socket "$SOCK_PATH" "$sock_mode" "${app_uid:-0}" || return 1
+    check_socket_owner "$1" "$2" "$identity"
 }
 
 wait_and_label_socket() {
-    daemon_pid=$1
+    reported_stages=
     tries=0
-    while [ "$tries" -lt 50 ]; do
-        kill -0 "$daemon_pid" >/dev/null 2>&1 || return 1
-        if [ -S "$SOCK_PATH" ] && "$CLI_BIN" --socket "$SOCK_PATH" ping 2>/dev/null |
-            grep -Eq '"pid"[[:space:]]*:[[:space:]]*'"$daemon_pid"'[,}]'; then
-            app_uid=$(resolve_app_uid || true)
-            ensure_socket_dir "$app_uid" || return 1
-            if [ -n "$app_uid" ]; then
-                chown "0:$app_uid" "$SOCK_PATH"
-                chmod 0660 "$SOCK_PATH"
-            else
-                chown 0:0 "$SOCK_PATH"
-                chmod 0600 "$SOCK_PATH"
-            fi
-            apply_selinux_label "$SOCK_PATH"
-            return 0
+    while same_daemon "$1" "$2"; do
+        try_label_socket "$1" "$2" 2>/dev/null && return 0
+        # Recovery may delay socket creation beyond the initial five seconds.
+        # Failed pings and permission operations retry slowly from the outset.
+        if [ "$stage" = socket_pending ] && [ "$tries" -lt 50 ]; then
+            sleep 0.1 9>&- 2>/dev/null || sleep 1 9>&-
+            tries=$((tries + 1))
+        else
+            report_pending
+            sleep 1 9>&-
         fi
-        sleep 0.1 2>/dev/null || sleep 1
-        tries=$((tries + 1))
     done
     return 1
 }
@@ -90,6 +122,7 @@ process_start() {
 }
 
 write_pid_file() {
+    # Keep the captured start time in $start for the readiness check.
     start=$(process_start "$1")
     [ -n "$start" ] || return 1
     printf '%s %s\n' "$1" "$start" > "$2.tmp" && mv -f "$2.tmp" "$2"
