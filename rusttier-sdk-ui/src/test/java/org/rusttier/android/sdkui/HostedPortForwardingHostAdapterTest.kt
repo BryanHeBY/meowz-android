@@ -37,10 +37,15 @@ class HostedPortForwardingHostAdapterTest {
         var lastEntrance: String? = null
         var failEnableWith: String? = null
         var failDisableWith: String? = null
+        var beforeDisable: (() -> Unit)? = null
         override val runtimeState = MutableStateFlow(
             HostedPortForwardingRuntimeSnapshot(
                 supported = true,
                 activeNetworkId = "fedcba9876543210",
+                installation = 22L,
+                runId = "run-a",
+                ownerAttachment = 17L,
+                preferenceRevision = 0L,
                 availableEntrances = listOf("10.244.4.10", "10.244.4.11"),
                 boundInterfaceName = "tun0",
                 boundEntranceAddress = "10.244.4.10",
@@ -57,9 +62,11 @@ class HostedPortForwardingHostAdapterTest {
             lastEnabledGen = configurationGeneration
             lastEntrance = entrance
             val current = prefStore.load()
+            if (current.revision != expectedPreferenceRevision) return "preference_changed"
             val saved = prefStore.enable(current, networkId, configurationGeneration, entrance)
             check(saved is HostedPortPreferenceStore.WriteResult.Saved)
             runtimeState.value = runtimeState.value.copy(
+                preferenceRevision = saved.snapshot.revision,
                 readback = HostedPortControlReadback(HostedPortControlState.Applied, 1L, null),
                 activeConfigurationGeneration = configurationGeneration,
                 boundEntranceAddress = entrance,
@@ -69,13 +76,15 @@ class HostedPortForwardingHostAdapterTest {
 
         override suspend fun disablePersistent(expectedPreferenceRevision: Long): String? {
             disableCalls++
+            beforeDisable?.invoke()
             val current = prefStore.load()
+            if (current.revision != expectedPreferenceRevision) return "preference_changed"
             val saved = prefStore.disable(current)
             check(saved is HostedPortPreferenceStore.WriteResult.Saved)
             failDisableWith?.let { return it }
             runtimeState.value = runtimeState.value.copy(
+                preferenceRevision = saved.snapshot.revision,
                 readback = HostedPortControlReadback(HostedPortControlState.Withdrawn, 1L, null),
-                activeConfigurationGeneration = null,
             )
             return null
         }
@@ -250,17 +259,21 @@ class HostedPortForwardingHostAdapterTest {
         val draftStore = RustTierPortDraftStore.inStorage(dir)
         val prefStore = HostedPortPreferenceStore.inStorage(dir)
         val bridge = FakeBridge(prefStore)
-        val adapter = HostedPortForwardingHostAdapter(
+        val ledger = dir.resolve("receipt")
+        fun open() = HostedPortForwardingHostAdapter(
             draftStore = draftStore,
             preferenceStore = prefStore,
             bridge = bridge,
             ioDispatcher = StandardTestDispatcher(testScheduler),
             scope = backgroundScope,
+            withdrawalFile = ledger,
         )
+        val adapter = open()
 
         val rule = PortForwardRule(PortForwardProtocol.Tcp, 31022, null, "127.0.0.1", 22022)
         val enabled = adapter.saveConfig(PortForwardConfig(enabled = true, rules = listOf(rule))).getOrThrow()
 
+        val live = bridge.runtimeState.value
         // Disconnect and simulate offline disable returning withdrawal_unconfirmed.
         bridge.runtimeState.value = HostedPortForwardingRuntimeSnapshot(supported = true)
         bridge.failDisableWith = "withdrawal_unconfirmed"
@@ -268,12 +281,91 @@ class HostedPortForwardingHostAdapterTest {
         assertTrue(result.isFailure)
         assertEquals(PortForwardPhase.Stopping, adapter.loadSummary().effectivePhase)
 
-        // Confirmed withdrawal transitions cleanly to Off.
-        bridge.runtimeState.value = HostedPortForwardingRuntimeSnapshot(
-            supported = true,
+        val reopened = open()
+        assertEquals(PortForwardPhase.Stopping, reopened.summaryFlow.value.effectivePhase)
+        val withdrawn = live.copy(
+            preferenceRevision = prefStore.load().revision,
             readback = HostedPortControlReadback(HostedPortControlState.Withdrawn, 1L, null),
         )
-        assertEquals(PortForwardPhase.Off, adapter.loadSummary().effectivePhase)
+        for (stale in listOf(
+            live,
+            withdrawn.copy(readback = HostedPortControlReadback()),
+            withdrawn.copy(readback = HostedPortControlReadback(HostedPortControlState.Withdrawn, 2L, null)),
+            withdrawn.copy(preferenceRevision = live.preferenceRevision),
+            withdrawn.copy(installation = 23L),
+            withdrawn.copy(ownerAttachment = 18L),
+            withdrawn.copy(runId = "run-b"),
+            withdrawn.copy(activeConfigurationGeneration = 2L),
+            withdrawn.copy(activeNetworkId = "fedcba9876543211"),
+        )) {
+            bridge.runtimeState.value = stale
+            assertEquals(PortForwardPhase.Stopping, reopened.loadSummary().effectivePhase)
+            assertFalse(reopened.summaryFlow.value.active.active)
+        }
+        bridge.runtimeState.value = withdrawn
+        assertEquals(PortForwardPhase.Off, reopened.loadSummary().effectivePhase)
+        bridge.runtimeState.value = live
+        assertEquals(PortForwardPhase.Off, open().loadSummary().effectivePhase)
+    }
+
+    @Test
+    fun newSelectionDuringOfflineDisableSurvivesAndIsNotMarkedStopping() = runTest {
+        val dir = tempFolder.newFolder("adapter-race")
+        val store = HostedPortPreferenceStore.inStorage(dir)
+        val bridge = FakeBridge(store)
+        val adapter = HostedPortForwardingHostAdapter(
+            RustTierPortDraftStore.inStorage(dir), store, bridge, StandardTestDispatcher(testScheduler),
+            backgroundScope, withdrawalFile = dir.resolve("receipt"),
+        )
+        val rule = PortForwardRule(PortForwardProtocol.Tcp, 31022, targetPort = 22022)
+        val enabled = adapter.saveConfig(PortForwardConfig(enabled = true, rules = listOf(rule))).getOrThrow()
+        val old = bridge.runtimeState.value
+        bridge.runtimeState.value = HostedPortForwardingRuntimeSnapshot()
+        bridge.beforeDisable = {
+            val preference = store.load()
+            val desired = preference.desired!!
+            store.enable(preference, desired.network, desired.configurationGeneration, "10.244.4.11")
+        }
+        assertTrue(adapter.saveConfig(enabled.config.copy(enabled = false)).isFailure)
+        assertEquals(1, bridge.disableCalls)
+        bridge.runtimeState.value = old.copy(
+            readback = HostedPortControlReadback(HostedPortControlState.Withdrawn, 1L, null),
+        )
+        val saved = adapter.loadSummary()
+        assertTrue(saved.config.enabled)
+        assertEquals("10.244.4.11", saved.config.entranceAddress)
+        assertEquals(PortForwardPhase.Waiting, saved.effectivePhase)
+    }
+
+    @Test
+    fun oldDisableAndApplyCannotReplaceANewerPreference() = runTest {
+        val dir = tempFolder.newFolder("adapter-revision")
+        val draftStore = RustTierPortDraftStore.inStorage(dir)
+        val prefStore = HostedPortPreferenceStore.inStorage(dir)
+        val bridge = FakeBridge(prefStore)
+        val adapter = HostedPortForwardingHostAdapter(
+            draftStore, prefStore, bridge, StandardTestDispatcher(testScheduler), backgroundScope,
+        )
+        val rule = PortForwardRule(PortForwardProtocol.Tcp, 31022, targetPort = 22022)
+        val old = adapter.saveConfig(PortForwardConfig(enabled = true, rules = listOf(rule))).getOrThrow()
+        val preference = prefStore.load()
+        val selected = preference.desired!!
+        prefStore.enable(preference, selected.network, selected.configurationGeneration, "10.244.4.11")
+        val stale = old.config.copy(enabled = false, rules = listOf(rule.copy(label = "stale")))
+        assertTrue(adapter.saveConfig(stale).isFailure)
+        assertEquals(0, bridge.disableCalls)
+        assertEquals("10.244.4.11", prefStore.load().desired?.entrance)
+        assertEquals("", draftStore.load().rules.single().label)
+        val waiting = adapter.loadSummary()
+        assertEquals(PortForwardPhase.Waiting, waiting.effectivePhase)
+        assertFalse(waiting.active.active)
+        assertEquals(0, waiting.active.activeListeners)
+        assertTrue(waiting.active.boundEndpoints.isEmpty())
+        prefStore.disable(prefStore.load())
+        assertTrue(adapter.reapply().isFailure)
+        assertTrue(adapter.saveConfig(waiting.config).isFailure)
+        assertEquals(1, bridge.enableCalls)
+        assertNull(prefStore.load().desired)
     }
 
     @Test
