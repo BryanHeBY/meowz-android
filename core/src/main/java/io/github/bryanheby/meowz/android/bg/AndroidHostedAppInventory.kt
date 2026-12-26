@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 internal fun hostedAppInventory(context: Context): HostedAppInventory {
     val manager = context.packageManager
     return HostedAppInventory(
+        userUid = android.os.Process.myUid(),
         packageIdentity = { name ->
             try {
                 val info = manager.getPackageInfo(name, 0)

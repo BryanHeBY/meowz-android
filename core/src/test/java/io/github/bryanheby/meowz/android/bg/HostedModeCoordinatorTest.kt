@@ -173,4 +173,32 @@ class HostedModeCoordinatorTest {
         assertTrue(coordinator.installed(rt, rt.desired, recovery = false))
         assertNull(coordinator.rustTierFailure)
     }
+
+    @Test fun closeEitherSideWhenTheSoleRemainingUidDisappears() {
+        for (closeProxy in listOf(true, false)) {
+            val modes = HostedModeCoordinator()
+            modes.requestProxy(true)
+            val both = modes.requestRustTier(id)
+            assertTrue(modes.installed(both, both.desired))
+            val close = if (closeProxy) modes.requestProxy(false) else modes.requestRustTier(null)
+            val allow = VpnAppCapture("allow", setOf("qa.a"))
+            fun inventory(uid: Int?) = hostedInventoryCapture(
+                allow.takeUnless { closeProxy }, allow.takeIf { closeProxy },
+                HostedAppInventory({ uid?.let { HostedPackageIdentity(it, null) } }, { setOf("qa.a") }),
+            )
+            val retained = if (closeProxy) Channel.RustTier else Channel.Proxy
+            assertNull(inventory(123).emptyScope())
+            assertNull(inventory(124).emptyScope())
+            val failure = requireNotNull(inventory(null).emptyScope())
+            assertEquals(retained, failure.channel)
+            assertTrue(modes.mustWithdrawBoth(close, failure.channel))
+            assertFalse(modes.mustWithdrawBoth(close, if (closeProxy) Channel.Proxy else Channel.RustTier))
+            assertTrue(modes.installed(close, Mode()))
+            modes.reject(close, failure)
+            assertEquals(Mode(), modes.actual)
+            assertEquals(Mode(), modes.request.desired)
+            assertEquals(failure.code, if (closeProxy) modes.rustTierFailure else modes.proxyFailure)
+            assertFalse(modes.mustWithdrawBoth(close, retained))
+        }
+    }
 }

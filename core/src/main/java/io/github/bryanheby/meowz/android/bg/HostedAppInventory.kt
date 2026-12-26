@@ -16,6 +16,7 @@ internal class HostedAppInventory(
     private val excludedPackages: Set<String> = emptySet(),
     private val missingReason: (String) -> HostedAppCaptureIssue = { HostedAppCaptureIssue.MissingOrInvisible },
     private val visibleInstalledPackages: () -> Map<String, Int> = { emptyMap() },
+    val userUid: Int = 0,
 ) {
     fun packageRecord(name: String): HostedPackageIdentity? = packageIdentity(name)?.takeIf { it.uid >= 0 }
 
@@ -61,7 +62,23 @@ internal data class HostedInventoryCapture(
     val platform: VpnAppCapture,
     val proxyIssues: Map<String, HostedAppCaptureIssue>,
     val rustTierIssues: Map<String, HostedAppCaptureIssue>,
+    private val userUid: Int,
+    private val bindings: Map<String, HostedUidGroup?>,
 ) {
+    /** Unknown platform bindings are never evidence of equivalent scopes. */
+    fun sameBindings(other: HostedInventoryCapture): Boolean =
+        this == other && bindings.values.none { it == null }
+
+    fun emptyScope(): HostedModeCoordinator.Failure? = when {
+        proxy?.capturesNone == true -> HostedModeCoordinator.Failure(
+            HostedModeCoordinator.Channel.Proxy, "vpn_proxy_app_rules_empty",
+        )
+        rustTier?.capturesNone == true -> HostedModeCoordinator.Failure(
+            HostedModeCoordinator.Channel.RustTier, "rusttier_app_rules_empty",
+        )
+        else -> null
+    }
+
     val needsOrdinaryDirect: Boolean
         get() = proxy != null && proxy.union(rustTier ?: VpnAppCapture.None) != proxy
 
@@ -128,10 +145,13 @@ internal fun hostedInventoryCapture(
     val (installedProxy, proxyIssues) = resolve(proxy)
     val (installedRustTier, rustTierIssues) = resolve(rustTier)
     val union = (installedProxy ?: VpnAppCapture.None).union(installedRustTier ?: VpnAppCapture.None)
-    val platformNames = union.packages.mapTo(mutableSetOf()) { name ->
-        inventory.packageRecord(name)?.let { group(it.uid) }?.takeIf { name in it.packages }?.representative ?: name
+    // The union may be All even when each lane depends on a different UID.
+    val bindings = (installedProxy?.packages.orEmpty() + installedRustTier?.packages.orEmpty()).associateWith { name ->
+        inventory.packageRecord(name)?.let { group(it.uid) }?.takeIf { name in it.packages }
     }
+    val platformNames = union.packages.mapTo(mutableSetOf()) { name -> bindings[name]?.representative ?: name }
     return HostedInventoryCapture(
         installedProxy, installedRustTier, VpnAppCapture.normalised(union.mode, platformNames), proxyIssues, rustTierIssues,
+        inventory.userUid, bindings,
     )
 }

@@ -80,6 +80,16 @@ internal class HostedModeCoordinator {
         return Mode(actual.proxy && proxyReady, actual.rustTier.takeIf { rustTierReady })
     }
 
+    /** Never retain a dual installation just because the survivor no longer has a safe scope. */
+    fun mustWithdrawBoth(candidate: Request, unsafe: Channel): Boolean {
+        if (!current(candidate) || !actual.proxy || actual.rustTier == null) return false
+        return when (unsafe) {
+            Channel.Proxy -> candidate.desired == Mode(proxy = true)
+            Channel.RustTier -> candidate.desired == Mode(rustTier = actual.rustTier)
+            Channel.System -> false
+        }
+    }
+
     fun phase(candidate: Request, value: Phase) {
         if (current(candidate)) phase = value
     }

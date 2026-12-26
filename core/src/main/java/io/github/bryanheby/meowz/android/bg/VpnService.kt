@@ -861,12 +861,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             }
         }
         val appCapture = hostedInventoryCapture(appPolicy.proxy, appPolicy.rustTier, hostedAppInventory(this))
-        if (appCapture.proxy?.capturesNone == true) {
-            throw HostedFailure(HostedModeCoordinator.Channel.Proxy, "vpn_proxy_app_rules_empty")
-        }
-        if (appCapture.rustTier?.capturesNone == true) {
-            throw HostedFailure(HostedModeCoordinator.Channel.RustTier, "rusttier_app_rules_empty")
-        }
+        appCapture.emptyScope()?.let { throw HostedFailure(it.channel, it.code) }
         if (appCapture.needsOrdinaryDirect && (!HostedOrdinaryLane.available ||
                 (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isLockdownEnabled) ||
                 routes?.owner?.reviewUnderlayCurrent() != true)) throw HostedFailure(
@@ -963,7 +958,8 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         recovery: Boolean = false,
     ): Boolean {
         val observed = installed?.mode ?: HostedModeCoordinator.Mode()
-        if (installed != null && hostedPermissionRevoked.get()) return false
+        if (installed != null && (hostedPermissionRevoked.get() || prepare(this) != null ||
+                !hasInstalledReader(installed) || !installed.fd.fileDescriptor.valid())) return false
         if (!modes.installed(request, observed, recovery)) return false
         if (!runningHostedLanRefresh) cancelHostedLanRefresh()
         active = installed
@@ -1249,6 +1245,14 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         stillCurrent: () -> Boolean = { true },
     ): HostedInstallation {
         val routes = target.routes
+        val policy = target.appPolicy
+        // Builder accepts package names. Confirm the UID snapshot still matches
+        // after establishment and before handing the descriptor to a reader.
+        val resolved = hostedInventoryCapture(policy.proxy, policy.rustTier, hostedAppInventory(this))
+        if (target.appCapture != resolved) throw HostedFailure(
+            if (target.mode.proxy) HostedModeCoordinator.Channel.Proxy else HostedModeCoordinator.Channel.RustTier,
+            "vpn_app_capture_unavailable",
+        )
         if (routes == null) {
             val installation = HostedInstallation(
                 target.mode, target.plan, descriptor, null, null, target.physical, target.physicalLan,
@@ -1313,17 +1317,15 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     private suspend fun restoreInstallation(
         previous: HostedInstallation,
         descriptorRetained: Boolean,
-        failedRequest: HostedModeCoordinator.Request,
         retainedOwner: HostedVpnOwner?,
     ) {
         val recoveryRequest = modes.request
-        val superseded = !modes.current(failedRequest)
         val latest = recoveryRequest.desired
         val routes = previous.routes?.takeIf {
-            verifiedRoute(it) && (!superseded || latest.rustTier == it.owner.networkId)
+            verifiedRoute(it) && latest.rustTier == it.owner.networkId
         }
         val targetMode = previous.mode.copy(
-            proxy = previous.mode.proxy && (!superseded || latest.proxy),
+            proxy = previous.mode.proxy && latest.proxy,
             rustTier = routes?.owner?.networkId,
         )
         if (previous.routes != null && routes == null) {
@@ -1347,9 +1349,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             return
         }
         val fallback = makeHostedTarget(targetMode, routes, previous.plan, restoring = previous)
-        val fd = if (descriptorRetained && routes == previous.routes && targetMode == previous.mode &&
-            previous.physicalLan == fallback.physicalLan
-        ) previous.fd else {
+        val fd = if (descriptorRetained && canKeepHostedTun(previous, fallback)) previous.fd else {
             closeTun(previous.fd)
             fallback.builder.establish() ?: error("VPN authorization changed")
         }
@@ -1376,12 +1376,13 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     /** A new RT packet lease can use the existing Android interface if the
      * signed addresses, routes, and actual Android capture stay the same. */
     private fun canKeepHostedTun(previous: HostedInstallation, target: HostedTarget): Boolean {
-        val old = previous.routes ?: return false
-        val next = target.routes ?: return false
-        if (old.owner !== next.owner || previous.mode != target.mode ||
-            previous.plan.envelope != target.plan.envelope || previous.appCapture != target.appCapture
-        ) return false
-        return old.offer.plan == next.offer.plan && previous.physicalLan == target.physicalLan
+        val old = previous.routes
+        val next = target.routes
+        return previous.fd === conn && previous.fd.fileDescriptor.valid() &&
+            old?.owner === next?.owner && previous.mode == target.mode &&
+            previous.plan.envelope == target.plan.envelope && previous.appCapture.sameBindings(target.appCapture) &&
+            old?.offer?.plan == next?.offer?.plan && previous.physicalLan == target.physicalLan &&
+            (old != null || previous.physical != null || Build.VERSION.SDK_INT < 33)
     }
 
     /** All eight edges use this one reader retirement, attach, and recovery path. */
@@ -1480,7 +1481,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                     val retryOwner = pendingRoute?.owner?.takeIf {
                         modes.current(request) && failure.awaitingRouteOffer(pendingRoute)
                     }
-                    restoreInstallation(before, replacement == null, request, retryOwner)
+                    restoreInstallation(before, replacement == null, retryOwner)
                 } else {
                     closeTun(before?.fd)
                     publishInstallation(null)
@@ -1638,6 +1639,23 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                     ?: reject(withoutRustTier, cause)
             }
             val emptyScope = cause.code == "vpn_proxy_app_rules_empty" || cause.code == "rusttier_app_rules_empty"
+            if ((emptyScope || cause.code == "vpn_app_capture_unavailable") &&
+                modes.mustWithdrawBoth(request, cause.channel)
+            ) {
+                // Keep neither lane if the sole survivor cannot be installed.
+                // The withdrawal must finish before reporting the survivor's failure.
+                handOff(request, null)?.let { return reject(request, it) }
+                if (!retireUnusedEngine()) return reject(request, HostedFailure(
+                    HostedModeCoordinator.Channel.System, "retirement_unconfirmed",
+                ))
+                if (!modes.current(request)) return HostedFailure(HostedModeCoordinator.Channel.System, "superseded")
+                val result = reject(request, cause)
+                val message = getString(if (cause.channel == HostedModeCoordinator.Channel.Proxy)
+                    io.github.bryanheby.meowz.android.core.R.string.vpn_stopped_proxy_unavailable
+                else io.github.bryanheby.meowz.android.core.R.string.vpn_stopped_rt_unavailable)
+                stopRunner(msg = message)
+                return result
+            }
             val rejected = reject(request, cause, retryableReview = approved != null && !emptyScope)
             val remaining = modes.request
             // A rejected empty scope must not prevent the other pending request

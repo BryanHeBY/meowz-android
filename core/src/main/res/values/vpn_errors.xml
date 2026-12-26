@@ -1,3 +1,5 @@
 <resources>
     <string name="vpn_proxy_app_rules_invalid">Could not read the MeowZ app rules. Review them before reconnecting.</string>
+    <string name="vpn_stopped_proxy_unavailable">Both connections stopped. MeowZ could not verify the remaining app selection.</string>
+    <string name="vpn_stopped_rt_unavailable">Both connections stopped. RustTier could not verify the remaining app selection.</string>
 </resources>

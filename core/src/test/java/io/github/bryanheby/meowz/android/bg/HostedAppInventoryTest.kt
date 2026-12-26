@@ -29,11 +29,12 @@ class HostedAppInventoryTest {
             d to HostedPackageIdentity(10004, null),
             own to HostedPackageIdentity(10005, null),
         ),
+        user: Int = 10,
         packages: (Int) -> Set<String>? = { uid -> records.filterValues { it.uid == uid }.keys },
         missingReason: (String) -> HostedAppCaptureIssue = { HostedAppCaptureIssue.MissingOrInvisible },
         visibleInstalledPackages: () -> Map<String, Int> = { records.mapValues { it.value.uid } },
     ) = HostedAppInventory(records::get, packages, excludedPackages = setOf(own), missingReason = missingReason,
-        visibleInstalledPackages = visibleInstalledPackages)
+        visibleInstalledPackages = visibleInstalledPackages, userUid = user)
 
     @Test fun `missing names do not invalidate 54 saved selections or mutate either rule`() {
         val saved = allow(a, d, *Array(52) { "$missing$it" })
@@ -199,5 +200,23 @@ class HostedAppInventoryTest {
         val after = hostedInventoryCapture(saved, null, inventory)
         assertEquals(exclude(missing), after.platform)
         assertTrue(after.proxyIssues.isEmpty())
+    }
+
+    @Test fun descriptorReuseIncludesTheUserUidBindingsAndPlatformGroupMembership() {
+        val policy = allow(a, d)
+        fun plan(aUid: Int, visibleD: Boolean, user: Int = 11) = hostedInventoryCapture(
+            policy, null, inventory(records = buildMap {
+                put(a, HostedPackageIdentity(aUid, null))
+                if (visibleD) put(d, HostedPackageIdentity(10004, null))
+            }, user = user),
+        )
+        val initial = plan(10001, false)
+        val later = plan(10001, true)
+        assertTrue(initial.sameBindings(plan(10001, false)))
+        assertFalse(initial.sameBindings(later))
+        assertFalse(later.sameBindings(plan(10007, true)))
+        assertFalse(later.sameBindings(plan(10001, true, user = 12)))
+        val unverified = hostedInventoryCapture(exclude(a), null, inventory(packages = { null }))
+        assertFalse(unverified.sameBindings(unverified))
     }
 }
