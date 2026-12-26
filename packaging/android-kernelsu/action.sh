@@ -20,7 +20,17 @@ until status_out=$("$CLI_BIN" --socket "$SOCK_PATH" status 2>&1); do
 done
 echo "$status_out"
 
-case "$status_out" in
+# Only the status header and cleanup marker are control fields. A later
+# last_error line may include arbitrary text from a failed configuration.
+status_header=$(printf '%s\n' "$status_out" | sed -n '1p')
+cleanup_marker=$(printf '%s\n' "$status_out" | sed -n '2p')
+case "$cleanup_marker" in
+    cleanup_pending=*)
+        echo "Retrying pending MeowZ cleanup..."
+        exec "$CLI_BIN" --socket "$SOCK_PATH" stop
+        ;;
+esac
+case "$status_header" in
     *"state=Connected"*|*"state=connected"*)
         echo "Stopping MeowZ engine..."
         "$CLI_BIN" --socket "$SOCK_PATH" stop

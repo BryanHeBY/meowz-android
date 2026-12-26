@@ -46,6 +46,21 @@ class SupervisorTest(unittest.TestCase):
         self.assertEqual(record.read_text(), "important")
         self.assertEqual((self.data / "launches").read_text(), "cli\n")
 
+    def test_action_retries_cleanup_before_start_and_ignores_error_text(self):
+        start = Path(f"/proc/{os.getpid()}/stat").read_text().split()[21]
+        (self.logs / "supervisor.pid").write_text(f"{os.getpid()} {start}\n")
+        (self.data / "cli").write_text(
+            '#!/bin/sh\n'
+            'case "$3" in status) cat "$DATA_DIR/status" ;; *) echo "$3" >> "$DATA_DIR/actions" ;; esac\n'
+        )
+        status = self.data / "status"
+        status.write_text('daemon=1 engine=1 state=Stopped rev=0\ncleanup_pending=["tun"]\n')
+        self.assertEqual(self.run_module("action.sh").returncode, 0)
+        self.assertEqual((self.data / "actions").read_text(), "stop\n")
+        status.write_text("daemon=1 engine=1 state=Stopped rev=0\nlast_error=state=Connected\n")
+        self.assertEqual(self.run_module("action.sh").returncode, 0)
+        self.assertEqual((self.data / "actions").read_text(), "stop\nstart\n")
+
     def test_delay_keeps_pid_and_blocks_offline_cleanup(self):
         child = subprocess.Popen(["sh", "-c", "trap '' TERM; echo ready; exec /bin/sleep 30"],
                                  stdout=subprocess.PIPE, text=True)
