@@ -223,10 +223,7 @@ mod linux {
                 if header.family == AddressFamily::Inet6
                     && header.prefix_len <= 128
                     && !ip.is_unicast_link_local()
-                    && ip.to_ipv4().is_none() =>
-            {
-                ()
-            }
+                    && ip.to_ipv4().is_none() => {}
             _ => return None,
         }
         Some(format!("{ip}/{}", header.prefix_len))
