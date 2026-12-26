@@ -119,9 +119,10 @@ struct PackagesSnapshot {
     uid_to_pkg: HashMap<u32, String>,
 }
 
+#[derive(Clone)]
 pub struct PackageUidCache {
     path: std::path::PathBuf,
-    inner: Mutex<PackagesSnapshot>,
+    inner: Arc<Mutex<PackagesSnapshot>>,
 }
 
 impl PackageUidCache {
@@ -132,7 +133,7 @@ impl PackageUidCache {
     pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
         Self {
             path: path.into(),
-            inner: Mutex::new(PackagesSnapshot::default()),
+            inner: Arc::new(Mutex::new(PackagesSnapshot::default())),
         }
     }
 
@@ -159,7 +160,7 @@ impl PackageUidCache {
     pub fn uid_for_package(&self, package: &str) -> Option<u32> {
         let mut snap = self.inner.lock();
         self.refresh_if_needed(&mut snap, false).ok()?;
-        snap.pkg_to_uid.get(package).copied()
+        snap.pkg_to_uid.get(package).map(|uid| uid % 100_000)
     }
 
     pub fn package_for_uid(&self, uid: u32) -> Option<String> {
@@ -167,6 +168,44 @@ impl PackageUidCache {
         let mut snap = self.inner.lock();
         self.refresh_if_needed(&mut snap, false).ok()?;
         snap.uid_to_pkg.get(&app_id).cloned()
+    }
+
+    // Android packages.list normally stores the user-0 uid. Expand only
+    // exclusions to known secondary users. Never opt a second user into
+    // capture just because that user has the same appId.
+    fn excluded_uids(&self, uids: &HashSet<u32>) -> Result<HashSet<u32>> {
+        let mut result = uids.clone();
+        let users = self.path.with_file_name("users");
+        let entries = match std::fs::read_dir(users) {
+            Err(err)
+                if err.kind() == io::ErrorKind::NotFound
+                    && self.path != Path::new(PACKAGES_LIST_PATH) =>
+            {
+                return Ok(result)
+            }
+            other => other?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let Some(user) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            for uid in uids {
+                let full = user
+                    .checked_mul(100_000)
+                    .and_then(|v| v.checked_add(uid % 100_000))
+                    .ok_or_else(|| anyhow::anyhow!("Invalid Android user ID"))?;
+                result.insert(full);
+            }
+        }
+        Ok(result)
     }
 
     pub fn resolve_packages(&self, packages: &[String]) -> Result<HashSet<u32>> {
@@ -199,10 +238,11 @@ fn parse_packages_list(contents: &str) -> Result<(HashMap<String, u32>, HashMap<
         let (Some(pkg), Some(uid_str)) = (parts.next(), parts.next()) else {
             bail!("Malformed packages.list row");
         };
-        let app_id = uid_str.parse::<u32>()? % 100_000;
+        let uid = uid_str.parse::<u32>()?;
+        let app_id = uid % 100_000;
         if pkg_to_uid
-            .insert(pkg.to_owned(), app_id)
-            .is_some_and(|old| old != app_id)
+            .insert(pkg.to_owned(), uid)
+            .is_some_and(|old| old != uid)
         {
             bail!("Ambiguous package UID in packages.list");
         }
@@ -506,33 +546,42 @@ pub fn build_per_app_policy(
     }
     let resolved_uids: Arc<HashSet<u32>> = Arc::new(packages.resolve_packages(&per_app.packages)?);
     let pkg_set: Arc<HashSet<String>> = Arc::new(per_app.packages.iter().cloned().collect());
-    let mut sorted: Vec<u32> = resolved_uids.iter().copied().collect();
+    let bypass = per_app.mode.eq_ignore_ascii_case("bypass");
+    let mut sorted: Vec<u32> = if bypass {
+        packages
+            .excluded_uids(&resolved_uids)?
+            .into_iter()
+            .collect()
+    } else {
+        resolved_uids.iter().copied().collect()
+    };
     sorted.sort_unstable();
     let ranges: Vec<(u32, u32)> = sorted.into_iter().map(|u| (u, u)).collect();
 
-    if per_app.mode.eq_ignore_ascii_case("bypass") {
-        let uids = Arc::clone(&resolved_uids);
-        let pkgs = Arc::clone(&pkg_set);
+    if bypass {
+        let app_ids: HashSet<u32> = resolved_uids.iter().map(|uid| uid % 100_000).collect();
         let predicate: DirectBypassPredicate = Arc::new(move |meta| {
-            if let Some(uid) = meta.uid {
-                if uids.contains(&(uid % 100_000)) {
-                    return true;
-                }
-            }
-            !meta.process.is_empty() && pkgs.contains(meta.process.as_str())
+            meta.uid
+                .is_some_and(|uid| app_ids.contains(&(uid % 100_000)))
+                || (!meta.process.is_empty() && pkg_set.contains(meta.process.as_str()))
         });
         Ok((UidFilter::Exclude(ranges), Some(predicate)))
     } else {
-        let uids = Arc::clone(&resolved_uids);
-        let pkgs = Arc::clone(&pkg_set);
+        let cache = packages.clone();
         let predicate: DirectBypassPredicate = Arc::new(move |meta| {
-            if let Some(uid) = meta.uid {
-                return !uids.contains(&(uid % 100_000));
+            let Some(uid) = meta.uid else {
+                return true;
+            };
+            if !resolved_uids.contains(&uid) {
+                return true;
             }
-            if !meta.process.is_empty() {
-                return !pkgs.contains(meta.process.as_str());
-            }
-            true // unknown owners cannot opt into an allow list
+            // Revalidate positive matches before using the installed UID.
+            // This also covers UID recycling before the next lifecycle tick.
+            let mut snap = cache.inner.lock();
+            cache.refresh_if_needed(&mut snap, false).is_err()
+                || !pkg_set
+                    .iter()
+                    .any(|pkg| snap.pkg_to_uid.get(pkg) == Some(&uid))
         });
         Ok((UidFilter::Allow(ranges), Some(predicate)))
     }
@@ -2934,6 +2983,41 @@ mod tests {
             std::fs::remove_file(&path).unwrap();
             assert!(build_per_app_policy(&policy, &cache).is_err());
         }
+    }
+
+    #[test]
+    fn reinstall_and_second_user_cannot_expand_an_existing_allow_list() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("users/10")).unwrap();
+        let path = dir.path().join("packages.list");
+        std::fs::write(&path, "app.a 10123").unwrap();
+        let cache = PackageUidCache::new(&path);
+        let mut policy = KsuPerAppDto {
+            mode: "proxy".into(),
+            packages: vec!["app.a".into()],
+        };
+        let (filter, predicate) = build_per_app_policy(&policy, &cache).unwrap();
+        assert_eq!(filter, UidFilter::Allow(vec![(10123, 10123)]));
+        let pred = predicate.unwrap();
+        let mut meta = meowz_common::Metadata {
+            uid: Some(10123),
+            ..Default::default()
+        };
+        assert!(!pred(&meta));
+        meta.uid = Some(1010123);
+        assert!(pred(&meta));
+        policy.mode = "bypass".into();
+        let (filter, bypass) = build_per_app_policy(&policy, &cache).unwrap();
+        assert_eq!(
+            filter,
+            UidFilter::Exclude(vec![(10123, 10123), (1010123, 1010123)])
+        );
+        assert!(bypass.unwrap()(&meta));
+        std::fs::write(&path, "app.a 10124\nother 10123").unwrap();
+        meta.uid = Some(10123);
+        assert!(pred(&meta));
+        meta.uid = Some(10124);
+        assert!(pred(&meta));
     }
 
     #[test]
