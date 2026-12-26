@@ -8,181 +8,160 @@ import io.github.bryanheby.meowz.android.contract.MeowzConfigValidator
 import io.github.bryanheby.meowz.android.contract.MeowzProfileStore
 import io.github.bryanheby.meowz.android.ui.nav.Dest
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.mapLatest
-import kotlinx.coroutines.flow.onStart
-import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
 import androidx.navigation.toRoute
+import io.github.bryanheby.meowz.android.contract.ProfileRecord
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
-@OptIn(FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-class YamlEditorViewModel(
-    savedStateHandle: SavedStateHandle,
-    private val profiles: MeowzProfileStore,
-    private val validator: MeowzConfigValidator,
-    private val analytics: Analytics,
+/** Kept in the ViewModel across recreation. Never parcel a multi-megabyte document into saved state. */
+class YamlDocument(var text: String) {
+    internal var selection: Selection? = null
+    internal data class Selection(val line: Int, val column: Int, val endLine: Int, val endColumn: Int)
+}
+
+class YamlEditorViewModel internal constructor(
+    private val load: suspend () -> ProfileRecord?,
+    private val validate: suspend (String) -> String?,
+    private val write: suspend (ProfileRecord, String) -> ProfileRecord,
+    private val restore: suspend (ProfileRecord) -> ProfileRecord,
+    private val copyProfile: suspend (String) -> ProfileRecord?,
+    private val analytics: Analytics? = null,
 ) : ViewModel() {
-
-    private val profileId: Long = savedStateHandle.toRoute<Dest.YamlEditor>().profileId
-
-    private val _profileName = MutableStateFlow("")
-    val profileName: StateFlow<String> = _profileName.asStateFlow()
-
-    private val _readOnly = MutableStateFlow(false)
-
-    /**
-     * A subscription's config is only viewed: it belongs to its provider and
-     * every download replaces it, so the user edits a copy instead.
-     */
-    val readOnly: StateFlow<Boolean> = _readOnly.asStateFlow()
-
-    private val _initialText = MutableStateFlow<String?>(null)
-
-    /** Null until the profile has been read; the editor waits for it. */
-    val initialText: StateFlow<String?> = _initialText.asStateFlow()
-
-    private val _canRevert = MutableStateFlow(false)
-    val canRevert: StateFlow<Boolean> = _canRevert.asStateFlow()
-
-    private val _dirty = MutableStateFlow(false)
-    val dirty: StateFlow<Boolean> = _dirty.asStateFlow()
-
-    private val edits = MutableSharedFlow<String>(
-        replay = 1,
-        extraBufferCapacity = 1,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    constructor(
+        savedStateHandle: SavedStateHandle,
+        profiles: MeowzProfileStore,
+        validator: MeowzConfigValidator,
+        analytics: Analytics,
+    ) : this(
+        load = { profiles.getById(savedStateHandle.toRoute<Dest.YamlEditor>().profileId) },
+        validate = { validator.validate(it) },
+        write = profiles::updateYaml,
+        restore = profiles::revertYaml,
+        copyProfile = { profiles.duplicate(savedStateHandle.toRoute<Dest.YamlEditor>().profileId, it) },
+        analytics = analytics,
     )
 
-    /**
-     * Null means valid. `mapLatest` cancels an in-flight validation when the
-     * user keeps typing, so a slow result can never overwrite a newer one.
-     */
-    private val saveError = MutableStateFlow<String?>(null)
-    private var saving = false
+    private val _profileName = MutableStateFlow("")
+    val profileName = _profileName.asStateFlow()
+    private val _readOnly = MutableStateFlow(true)
+    val readOnly = _readOnly.asStateFlow()
+    private val _document = MutableStateFlow<YamlDocument?>(null)
+    val document = _document.asStateFlow()
+    private val _canRevert = MutableStateFlow(false)
+    val canRevert = _canRevert.asStateFlow()
+    private val _dirty = MutableStateFlow(false)
+    val dirty = _dirty.asStateFlow()
+    private val _error = MutableStateFlow<String?>(null)
+    val error = _error.asStateFlow()
+    private var baseline: ProfileRecord? = null
+    private var preview: Job? = null
     private var editRevision = 0L
-    val error: StateFlow<String?> = combine(
-        edits.debounce(VALIDATION_DEBOUNCE_MS).mapLatest { text -> validator.validate(text) }.onStart { emit(null) },
-        saveError,
-    ) { preview, submitted -> submitted ?: preview }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    private var busy = false
 
-    init {
-        viewModelScope.launch {
-            try {
-                val profile = profiles.getById(profileId)
-                _profileName.value = profile?.name.orEmpty()
-                // Before the text: the editor view is created once, when the text
-                // arrives, and takes its editability from that first composition.
-                _readOnly.value = profile?.url.orEmpty().isNotEmpty()
-                _initialText.value = profile?.yamlContent.orEmpty()
-                _canRevert.value = !profile?.yamlBackup.isNullOrEmpty() &&
-                    profile?.yamlBackup != profile?.yamlContent
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                saveError.value = error.message?.takeIf(String::isNotBlank) ?: error::class.java.simpleName
-                _initialText.value = ""
-            }
+    init { retryLoad() }
+
+    fun retryLoad() {
+        if (baseline != null) return
+        operation("Could not open this profile.") {
+            val profile = load() ?: throw java.io.IOException()
+            _profileName.value = profile.name
+            _readOnly.value = profile.url.isNotEmpty()
+            setBaseline(profile)
+            _document.value = YamlDocument(profile.yamlContent)
         }
+    }
+
+    private fun setBaseline(profile: ProfileRecord) {
+        baseline = profile
+        _canRevert.value = profile.yamlBackup.isNotEmpty() && profile.yamlBackup != profile.yamlContent
     }
 
     fun onEdit(text: String) {
-        editRevision++
-        saveError.value = null
-        _dirty.value = text != _initialText.value
-        edits.tryEmit(text)
+        val profile = baseline ?: return
+        if (_readOnly.value) return
+        _document.value?.text = text
+        val revision = ++editRevision
+        _dirty.value = text != profile.yamlContent
+        _error.value = null
+        preview?.cancel()
+        preview = viewModelScope.launch {
+            delay(300)
+            val failure = try {
+                validate(text)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                "Could not validate the config. Save to retry."
+            }
+            if (editRevision == revision) _error.value = failure
+        }
     }
 
-    fun save(text: String, onDone: () -> Unit) {
-        // The screen offers no Save then, and the DAO would ignore it anyway.
-        if (_readOnly.value || saving) return
-        saving = true
+    fun save(onDone: () -> Unit) {
+        val profile = baseline ?: return
+        if (_readOnly.value || !_dirty.value || busy) return
+        val text = _document.value?.text ?: return
         val revision = editRevision
-        viewModelScope.launch {
-            try {
-                val failure = validator.validate(text)
-                if (revision != editRevision) return@launch
-                if (failure != null) {
-                    saveError.value = failure
-                    return@launch
-                }
-                profiles.updateYaml(profileId, text)
-                analytics.profileYamlEdit()
-                val backup = runCatching { profiles.getById(profileId)?.yamlBackup }.getOrNull()
-                _canRevert.value = !backup.isNullOrEmpty() && backup != text
-                _initialText.value = text
-                if (revision == editRevision) {
-                    _dirty.value = false
-                    onDone()
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                saveError.value = error.message?.takeIf(String::isNotBlank) ?: error::class.java.simpleName
-            } finally {
-                saving = false
+        preview?.cancel()
+        operation("Could not save this revision. The profile may have changed.") {
+            val failure = validate(text)
+            if (revision != editRevision) return@operation
+            if (failure != null) {
+                _error.value = failure
+                return@operation
             }
+            setBaseline(write(profile, text))
+            _dirty.value = _document.value?.text != text
+            analytics?.profileYamlEdit()
+            if (revision == editRevision) onDone()
         }
     }
 
-    fun revert(onDone: (String) -> Unit) {
-        if (saving) return
-        saving = true
-        viewModelScope.launch {
-            try {
-                val reverted = profiles.revertYaml(profileId)
-                analytics.profileYamlRevert()
-                _initialText.value = reverted
+    fun revert(onDone: () -> Unit) {
+        val profile = baseline ?: return
+        if (!_canRevert.value || busy) return
+        val revision = editRevision
+        preview?.cancel()
+        operation("Could not restore this revision. The profile may have changed.") {
+            val reverted = restore(profile)
+            setBaseline(reverted)
+            analytics?.profileYamlRevert()
+            if (editRevision == revision) {
+                _document.value = YamlDocument(reverted.yamlContent)
                 _dirty.value = false
-                _canRevert.value = false
-                onDone(reverted)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                saveError.value = error.message?.takeIf(String::isNotBlank) ?: error::class.java.simpleName
-            } finally {
-                saving = false
+                onDone()
+            } else {
+                _dirty.value = _document.value?.text != reverted.yamlContent
             }
         }
     }
 
-    /** Set once a copy is on its way, so a second tap can't make another. */
-    private var duplicating = false
-
-    /**
-     * Copies this profile's config into a new local profile named [name] and
-     * hands its id to [onDone], which opens it for editing.
-     */
     fun duplicate(name: String, onDone: (Long) -> Unit) {
-        if (duplicating) return
-        duplicating = true
+        if (baseline == null) return
+        operation("Could not copy this profile.") {
+            val copy = copyProfile(name) ?: throw java.io.IOException()
+            analytics?.profileDuplicate()
+            onDone(copy.id)
+        }
+    }
+
+    private fun operation(failure: String, block: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        _error.value = null
         viewModelScope.launch {
             try {
-                val copy = profiles.duplicate(profileId, name)
-                if (copy == null) {
-                    return@launch
-                }
-                analytics.profileDuplicate()
-                onDone(copy.id)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                saveError.value = error.message?.takeIf(String::isNotBlank) ?: error::class.java.simpleName
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _error.value = failure
             } finally {
-                duplicating = false
+                busy = false
             }
         }
-    }
-
-    private companion object {
-        const val VALIDATION_DEBOUNCE_MS = 300L
     }
 }

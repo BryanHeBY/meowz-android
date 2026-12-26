@@ -137,16 +137,15 @@ interface ProfileDao {
      * copy instead. The guard is in the statement so it holds whatever the
      * caller checked.
      */
-    @Query("UPDATE clash_profile SET yaml_content = :yaml WHERE id = :id AND url = ''")
-    fun updateYamlContent(id: Long, yaml: String)
+    @Query("UPDATE clash_profile SET yaml_content = :yaml, revision = revision + 1 " +
+        "WHERE id = :id AND url = '' AND revision = :revision")
+    fun updateYamlContent(id: Long, yaml: String, revision: Long): Int
 
-    /**
-     * Restores the last download. Unguarded: it only ever brings back the
-     * provider's config, which is how a subscription edited before configs
-     * became read-only gets its auto-update back.
-     */
-    @Query("UPDATE clash_profile SET yaml_content = yaml_backup WHERE id = :id")
-    fun revertYamlContent(id: Long)
+    /** A legacy edited subscription can still be restored, but only to its own non-empty backup. */
+    @Query("UPDATE clash_profile SET yaml_content = yaml_backup, revision = revision + 1, " +
+        "activation = CASE WHEN url = '' THEN 'Unknown' ELSE 'Downloaded' END, rejected_revision = 0 " +
+        "WHERE id = :id AND revision = :revision AND yaml_backup <> ''")
+    fun revertYamlContent(id: Long, revision: Long): Int
 
     @Query(
         "UPDATE clash_profile SET auto_update = :enabled, update_interval_hours = :intervalHours WHERE id = :id",

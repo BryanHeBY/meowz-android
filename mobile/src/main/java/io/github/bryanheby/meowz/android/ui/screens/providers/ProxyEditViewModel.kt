@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.navigation.toRoute
 import io.github.bryanheby.meowz.android.contract.MeowzConfigValidator
 import io.github.bryanheby.meowz.android.contract.MeowzProfileStore
+import io.github.bryanheby.meowz.android.contract.ProfileRecord
+import kotlinx.coroutines.CancellationException
 import io.github.bryanheby.meowz.android.ui.nav.Dest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,30 +49,48 @@ data class ProxyEditUiState(
 }
 
 /** Edits one proxy in a local profile. Subscription profiles remain read-only. */
-class ProxyEditViewModel(
-    savedStateHandle: SavedStateHandle,
-    private val profiles: MeowzProfileStore,
-    private val validator: MeowzConfigValidator,
+class ProxyEditViewModel internal constructor(
+    private val route: Dest.ProxyEdit,
+    private val load: suspend (Long) -> ProfileRecord?,
+    private val validate: suspend (String) -> String?,
+    private val write: suspend (ProfileRecord, String) -> ProfileRecord,
 ) : ViewModel() {
+    constructor(
+        savedStateHandle: SavedStateHandle,
+        profiles: MeowzProfileStore,
+        validator: MeowzConfigValidator,
+    ) : this(
+        savedStateHandle.toRoute<Dest.ProxyEdit>(), profiles::getById, { validator.validate(it) }, profiles::updateYaml,
+    )
 
-    private val route = savedStateHandle.toRoute<Dest.ProxyEdit>()
-    private val _state = MutableStateFlow(ProxyEditUiState(name = route.name))
+    private var baseline: ProfileRecord? = null
+    private val _state = MutableStateFlow(ProxyEditUiState(name = route.name, loading = false))
     val uiState: StateFlow<ProxyEditUiState> = _state.asStateFlow()
 
-    init {
+    init { retryLoad() }
+
+    fun retryLoad() {
+        if (baseline != null || _state.value.loading) return
+        _state.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
-            val profile = profiles.getById(route.profileId)
-            val parsed = profile?.takeIf { it.url.isBlank() }?.let { parseProxyEntry(it.yamlContent, route.name) }
-            if (parsed == null) {
-                _state.update { it.copy(loading = false, error = "Proxy entry is unavailable") }
-            } else {
+            try {
+                val profile = load(route.profileId)?.takeIf { it.url.isEmpty() }
+                val parsed = profile?.let { parseProxyEntry(it.yamlContent, route.name) }
+                if (parsed == null) {
+                    _state.update { it.copy(error = "Proxy entry is unavailable") }
+                    return@launch
+                }
+                baseline = profile
                 _state.value = ProxyEditUiState(
-                    name = route.name,
-                    type = parsed.type,
-                    fields = parsed.fields,
-                    initialFields = parsed.fields,
+                    name = route.name, type = parsed.type, fields = parsed.fields, initialFields = parsed.fields,
                     loading = false,
                 )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _state.update { it.copy(error = "Could not open this proxy.") }
+            } finally {
+                _state.update { it.copy(loading = false) }
             }
         }
     }
@@ -80,31 +100,32 @@ class ProxyEditViewModel(
     }
 
     fun save(onDone: () -> Unit) {
+        val profile = baseline ?: return
         val current = _state.value
-        if (current.loading || current.saving || !current.dirty) {
-            if (!current.loading && !current.saving && !current.dirty) onDone()
-            return
-        }
+        if (current.loading || current.saving || !current.dirty) return
         _state.update { it.copy(saving = true, error = null) }
         viewModelScope.launch {
-            val profile = profiles.getById(route.profileId)
-            if (profile == null || profile.url.isNotBlank()) {
-                _state.update { it.copy(saving = false, error = "Only local profiles can be edited") }
-                return@launch
+            try {
+                val updated = applyProxyEdit(profile.yamlContent, current)
+                if (updated == null) {
+                    _state.update { it.copy(error = "Proxy entry is unavailable") }
+                    return@launch
+                }
+                val validationError = validate(updated)
+                if (validationError != null) {
+                    _state.update { it.copy(error = validationError) }
+                    return@launch
+                }
+                baseline = write(profile, updated)
+                _state.update { it.copy(initialFields = it.fields, removedKeys = emptySet()) }
+                onDone()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _state.update { it.copy(error = "Could not save this revision. The profile may have changed.") }
+            } finally {
+                _state.update { it.copy(saving = false) }
             }
-            val updated = applyProxyEdit(profile.yamlContent, current)
-            if (updated == null) {
-                _state.update { it.copy(saving = false, error = "Proxy entry is unavailable") }
-                return@launch
-            }
-            val validationError = validator.validate(updated)
-            if (validationError != null) {
-                _state.update { it.copy(saving = false, error = validationError) }
-                return@launch
-            }
-            profiles.updateYaml(route.profileId, updated)
-            _state.update { it.copy(saving = false, initialFields = it.fields, removedKeys = emptySet()) }
-            onDone()
         }
     }
 }

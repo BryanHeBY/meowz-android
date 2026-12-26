@@ -47,7 +47,7 @@ class ProfileDaoYamlTest {
             )
         )
 
-        dao.updateYamlContent(id, "edited: true\n")
+        dao.updateYamlContent(id, "edited: true\n", 1)
 
         val after = dao.getById(id)!!
         assertEquals("edited: true\n", after.yamlContent)
@@ -66,7 +66,7 @@ class ProfileDaoYamlTest {
             )
         )
 
-        dao.updateYamlContent(id, "edited: true\n")
+        dao.updateYamlContent(id, "edited: true\n", 1)
 
         // The provider's config is read-only; the user edits a copy.
         assertEquals("fetched: true\n", dao.getById(id)!!.yamlContent)
@@ -82,7 +82,7 @@ class ProfileDaoYamlTest {
             )
         )
 
-        dao.revertYamlContent(id)
+        dao.revertYamlContent(id, 1)
 
         val after = dao.getById(id)!!
         assertEquals("pristine: true\n", after.yamlContent)
@@ -100,7 +100,7 @@ class ProfileDaoYamlTest {
             )
         )
 
-        dao.revertYamlContent(id)
+        dao.revertYamlContent(id, 1)
 
         val after = dao.getById(id)!!
         assertEquals("same: true\n", after.yamlContent)
@@ -112,11 +112,32 @@ class ProfileDaoYamlTest {
         val id1 = dao.insert(ClashProfile(name = "a", yamlContent = "x: 1\n", yamlBackup = "x: 1\n"))
         val id2 = dao.insert(ClashProfile(name = "b", yamlContent = "y: 2\n", yamlBackup = "y: 2\n"))
 
-        dao.updateYamlContent(id1, "x: 99\n")
+        dao.updateYamlContent(id1, "x: 99\n", 1)
 
         assertEquals("x: 99\n", dao.getById(id1)!!.yamlContent)
         assertEquals("y: 2\n", dao.getById(id2)!!.yamlContent)
         assertEquals("y: 2\n", dao.getById(id2)!!.yamlBackup)
+    }
+
+    @Test
+    fun writesRequireAnExistingEditableRevisionAndRevertsRequireItsBackup() {
+        val id = dao.insert(ClashProfile(yamlContent = "original", yamlBackup = "backup"))
+        val loaded = dao.getById(id)!!
+        assertEquals(1, dao.updateYamlContent(id, "parallel", loaded.revision))
+        assertEquals(0, dao.updateYamlContent(id, "stale", loaded.revision))
+        assertEquals(0, dao.revertYamlContent(id, loaded.revision))
+        val newer = dao.getById(id)!!
+        assertEquals("parallel", newer.yamlContent)
+        assertEquals(1, dao.revertYamlContent(id, newer.revision))
+        assertEquals("backup", dao.getById(id)!!.yamlContent)
+        dao.delete(newer)
+        assertEquals(0, dao.updateYamlContent(id, "lost", newer.revision + 1))
+        assertEquals(0, dao.revertYamlContent(id, newer.revision + 1))
+        val missingBackup = dao.insert(ClashProfile(yamlContent = "keep"))
+        assertEquals(0, dao.revertYamlContent(missingBackup, 1))
+        val sub = dao.insert(ClashProfile(url = "https://example.invalid", yamlContent = "old", yamlBackup = "new"))
+        assertEquals(0, dao.updateYamlContent(sub, "forbidden", 1))
+        assertEquals(1, dao.revertYamlContent(sub, 1))
     }
 
     @Test

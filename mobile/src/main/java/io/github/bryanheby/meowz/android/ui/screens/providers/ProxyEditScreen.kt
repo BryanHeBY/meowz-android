@@ -30,6 +30,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.res.stringResource
+import io.github.bryanheby.meowz.android.R
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +56,7 @@ fun ProxyEditScreen(
     contentPadding: PaddingValues,
     onChange: (String, String) -> Unit,
     modifier: Modifier = Modifier,
+    onRetry: () -> Unit = {},
 ) {
     when {
         state.loading -> Box(
@@ -82,6 +86,9 @@ fun ProxyEditScreen(
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.testTag("proxy_edit_error"),
                     )
+                    if (state.initialFields.isEmpty()) {
+                        TextButton(onClick = onRetry) { Text(stringResource(R.string.common_retry)) }
+                    }
                 }
             }
             item {

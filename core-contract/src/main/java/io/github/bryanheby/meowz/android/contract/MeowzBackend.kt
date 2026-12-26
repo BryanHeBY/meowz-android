@@ -80,8 +80,9 @@ interface MeowzProfileStore {
     suspend fun setAutoUpdate(id: Long, enabled: Boolean, intervalHours: Int)
     suspend fun delete(id: Long)
     suspend fun refresh(id: Long, onlyIfUnedited: Boolean = false): SubscriptionRefresh
-    suspend fun updateYaml(id: Long, yaml: String)
-    suspend fun revertYaml(id: Long): String
+    /** Return the committed record. A deleted or changed revision is an error on both paths. */
+    suspend fun updateYaml(expected: ProfileRecord, yaml: String): ProfileRecord
+    suspend fun revertYaml(expected: ProfileRecord): ProfileRecord
     suspend fun saveSelectedProxy(id: Long, proxyName: String, isCurrent: () -> Boolean)
 }
 

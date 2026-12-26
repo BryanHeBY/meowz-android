@@ -1,6 +1,8 @@
 package io.github.bryanheby.meowz.android.repo
 
 import io.github.bryanheby.meowz.android.contract.ProfileActivation
+import io.github.bryanheby.meowz.android.contract.ProfileRecord
+import io.github.bryanheby.meowz.android.database.toRecord
 import io.github.bryanheby.meowz.android.core.MeowzAndroidCore
 import io.github.bryanheby.meowz.android.database.ClashProfile
 import io.github.bryanheby.meowz.android.database.PrivateDatabase
@@ -122,20 +124,25 @@ class ProfileRepository(
         }
     }
 
-    /**
-     * Saves the YAML editor's text. Local profiles only: a subscription's
-     * config belongs to its provider, so the app never writes it and the DAO
-     * ignores the call; edit a copy ([duplicate]) instead.
-     */
-    suspend fun updateYaml(id: Long, yaml: String) = withContext(Dispatchers.IO) {
-        reloader.applying { dao.updateYamlContent(id, yaml) }
-    }
+    suspend fun updateYaml(expected: ProfileRecord, yaml: String): ProfileRecord =
+        commitYaml(expected, yaml) { dao.updateYamlContent(expected.id, yaml, expected.revision) }
 
-    /** Restores the last downloaded YAML and returns it. */
-    suspend fun revertYaml(id: Long): String = withContext(Dispatchers.IO) {
-        reloader.applying { dao.revertYamlContent(id) }
-        dao.getById(id)?.yamlContent.orEmpty()
-    }
+    suspend fun revertYaml(expected: ProfileRecord): ProfileRecord =
+        commitYaml(expected, expected.yamlBackup) { dao.revertYamlContent(expected.id, expected.revision) }
+
+    private suspend fun commitYaml(expected: ProfileRecord, yaml: String, write: () -> Int): ProfileRecord =
+        withContext(Dispatchers.IO) {
+            reloader.applying {
+                PrivateDatabase.withProfileTransaction {
+                    val current = dao.getById(expected.id)
+                    if (current == null || current.url != expected.url || current.yamlContent != expected.yamlContent ||
+                        current.yamlBackup != expected.yamlBackup || write() != 1
+                    ) throw IOException("Profile changed or unavailable. Reopen it before saving.")
+                    dao.getById(expected.id)?.takeIf { it.yamlContent == yaml }?.toRecord()
+                        ?: throw IOException("Could not verify the saved profile.")
+                }
+            }
+        }
 
     suspend fun recordAppliedSubscription(profile: ClashProfile): Boolean = withContext(Dispatchers.IO) {
         profile.url.isEmpty() || dao.recordAppliedYaml(profile.id, profile.yamlContent) == 1

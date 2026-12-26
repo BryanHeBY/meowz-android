@@ -127,7 +127,6 @@ import io.github.bryanheby.meowz.android.ui.screens.utility.UtilityScreen
 import io.github.bryanheby.meowz.android.ui.screens.yaml.YamlEditorActions
 import io.github.bryanheby.meowz.android.ui.screens.yaml.YamlEditorScreen
 import io.github.bryanheby.meowz.android.ui.screens.yaml.YamlEditorViewModel
-import io.github.bryanheby.meowz.android.ui.screens.yaml.rememberSoraEditorHandle
 import io.github.bryanheby.meowz.android.ui.theme.meowzAndroid
 import io.github.bryanheby.meowz.android.ui.util.openUrl
 import io.github.bryanheby.meowz.android.ui.util.readText
@@ -1085,32 +1084,36 @@ private fun YamlEditorRoute(
     onBack: () -> Unit,
 ) {
     val viewModel: YamlEditorViewModel = viewModel(factory = AppGraph.viewModelFactory)
-    val initialText by viewModel.initialText.collectAsStateWithLifecycle()
+    val document by viewModel.document.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
     val dirty by viewModel.dirty.collectAsStateWithLifecycle()
     val canRevert by viewModel.canRevert.collectAsStateWithLifecycle()
     val readOnly by viewModel.readOnly.collectAsStateWithLifecycle()
     val name by viewModel.profileName.collectAsStateWithLifecycle()
-    val handle = rememberSoraEditorHandle()
     val scope = rememberCoroutineScope()
     val revertedMessage = stringResource(R.string.yaml_reverted)
     val savedMessage = stringResource(R.string.yaml_saved)
     val nameOfCopy = copyName(stringResource(R.string.subs_copy_name, name))
     val duplicatedFmt = stringResource(R.string.subs_duplicated)
-    var confirmRevert by remember { mutableStateOf(false) }
+    var confirmRevert by rememberSaveable { mutableStateOf(false) }
+    var confirmDiscard by rememberSaveable { mutableStateOf(false) }
 
+    fun requestBack() {
+        if (viewModel.dirty.value) confirmDiscard = true else onBack()
+    }
+    BackHandler(enabled = dirty, onBack = ::requestBack)
     MeowzAndroidScaffold(
         title = name,
-        navigationIcon = { BackButton(onBack) },
+        navigationIcon = { BackButton(::requestBack) },
         actions = {
             YamlEditorActions(
                 dirty = dirty,
-                valid = error == null,
+                valid = document != null,
                 canRevert = canRevert,
                 readOnly = readOnly,
                 onRevert = { confirmRevert = true },
                 onSave = {
-                    viewModel.save(handle.text()) {
+                    viewModel.save {
                         scope.launch { snackbarHost.showSnackbar(savedMessage) }
                     }
                 },
@@ -1118,17 +1121,16 @@ private fun YamlEditorRoute(
         },
     ) { padding ->
         YamlEditorScreen(
-            initialText = initialText,
+            document = document,
             error = error,
-            dirty = dirty,
-            canRevert = canRevert,
+            confirmDiscard = confirmDiscard,
+            onDismissDiscard = { confirmDiscard = false },
             readOnly = readOnly,
             contentPadding = padding,
             onEdit = viewModel::onEdit,
-            onRequestSave = { viewModel.save(it) {} },
+            onRetry = viewModel::retryLoad,
             onRequestRevert = {
-                viewModel.revert { reverted ->
-                    handle.setText(reverted)
+                viewModel.revert {
                     scope.launch { snackbarHost.showSnackbar(revertedMessage) }
                 }
             },
@@ -1140,7 +1142,6 @@ private fun YamlEditorRoute(
             confirmRevert = confirmRevert,
             onDismissRevert = { confirmRevert = false },
             onNavigateBack = onBack,
-            handle = handle,
         )
     }
     SnackbarHost(snackbarHost)
@@ -1304,6 +1305,7 @@ private fun ProxyEditRoute(onBack: () -> Unit) {
             state = state,
             contentPadding = padding,
             onChange = viewModel::update,
+            onRetry = viewModel::retryLoad,
         )
     }
 

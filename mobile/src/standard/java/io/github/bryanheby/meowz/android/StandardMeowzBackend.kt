@@ -202,9 +202,9 @@ internal class StandardMeowzBackend(
         override suspend fun refresh(id: Long, onlyIfUnedited: Boolean): SubscriptionRefresh =
             profileRepo.refresh(id, onlyIfUnedited)
 
-        override suspend fun updateYaml(id: Long, yaml: String) = profileRepo.updateYaml(id, yaml)
+        override suspend fun updateYaml(expected: ProfileRecord, yaml: String) = profileRepo.updateYaml(expected, yaml)
 
-        override suspend fun revertYaml(id: Long): String = profileRepo.revertYaml(id)
+        override suspend fun revertYaml(expected: ProfileRecord) = profileRepo.revertYaml(expected)
 
         override suspend fun saveSelectedProxy(id: Long, proxyName: String, isCurrent: () -> Boolean) =
             profileRepo.saveSelectedProxy(id, proxyName, isCurrent)

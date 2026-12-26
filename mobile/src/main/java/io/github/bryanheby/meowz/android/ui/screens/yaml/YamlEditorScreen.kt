@@ -1,6 +1,5 @@
 package io.github.bryanheby.meowz.android.ui.screens.yaml
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,10 +24,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -39,63 +34,56 @@ import io.github.bryanheby.meowz.android.ui.theme.meowzAndroid
 
 @Composable
 fun YamlEditorScreen(
-    initialText: String?,
+    document: YamlDocument?,
     error: String?,
-    dirty: Boolean,
-    canRevert: Boolean,
+    confirmDiscard: Boolean,
+    onDismissDiscard: () -> Unit,
     readOnly: Boolean,
     contentPadding: PaddingValues,
     onEdit: (String) -> Unit,
-    onRequestSave: (String) -> Unit,
+    onRetry: () -> Unit,
     onRequestRevert: () -> Unit,
     onDuplicate: () -> Unit,
     confirmRevert: Boolean,
     onDismissRevert: () -> Unit,
     onNavigateBack: () -> Unit,
-    handle: SoraEditorHandle,
     modifier: Modifier = Modifier,
 ) {
-    var confirmDiscard by remember { mutableStateOf(false) }
-
-    // Composes cleanly with predictive back: while clean, the handler is
-    // disabled and the system animation runs as usual.
-    BackHandler(enabled = dirty) { confirmDiscard = true }
-
     Column(
         modifier = modifier
             .fillMaxSize()
             .padding(top = contentPadding.calculateTopPadding()),
     ) {
-        if (readOnly) ReadOnlyBanner(onDuplicate = onDuplicate)
+        if (readOnly && document != null) ReadOnlyBanner(onDuplicate = onDuplicate)
         Box(modifier = Modifier.weight(1f).imePadding()) {
-            if (initialText == null) {
+            if (document == null) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                    if (error == null) CircularProgressIndicator()
+                    else TextButton(onClick = onRetry) { Text(stringResource(R.string.common_retry)) }
                 }
             } else {
                 SoraYamlEditor(
-                    initialText = initialText,
-                    handle = handle,
+                    document = document,
                     editable = !readOnly,
-                    onContentChanged = { onEdit(handle.text()) },
+                    onContentChanged = onEdit,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
         }
-        StatusBar(error = error)
+        if (document != null || error != null) StatusBar(error = error)
     }
 
     if (confirmDiscard) {
         AlertDialog(
-            onDismissRequest = { confirmDiscard = false },
+            onDismissRequest = onDismissDiscard,
             title = { Text(stringResource(R.string.yaml_discard_changes)) },
             confirmButton = {
-                TextButton(onClick = { confirmDiscard = false; onNavigateBack() }) {
+                TextButton(onClick = { onDismissDiscard(); onNavigateBack() }) {
                     Text(stringResource(R.string.common_discard))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDiscard = false }) {
+                TextButton(onClick = onDismissDiscard) {
                     Text(stringResource(R.string.common_cancel))
                 }
             },
@@ -211,7 +199,7 @@ private fun StatusBar(error: String?) {
             text = if (valid) {
                 stringResource(R.string.yaml_valid)
             } else {
-                stringResource(R.string.yaml_config_invalid, error.orEmpty())
+                error.orEmpty()
             },
             style = MaterialTheme.typography.bodySmall,
             color = if (valid) colors.connected else colors.danger,
