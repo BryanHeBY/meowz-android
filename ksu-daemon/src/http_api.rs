@@ -149,11 +149,8 @@ fn store_error_response(err: StoreError) -> Response {
         StoreError::InvalidInput(message) => {
             error_response(StatusCode::BAD_REQUEST, "invalid_input", message)
         }
-        StoreError::Io(err) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "io_error",
-            format!("{err:#}"),
-        ),
+        // Selecting or editing a running profile may also replace listeners.
+        StoreError::Io(err) => runtime_error_response("io_error", err),
     }
 }
 
@@ -409,7 +406,9 @@ async fn refresh_profile(
         .await
     {
         Ok(response) => Json(response).into_response(),
-        Err(StoreError::Io(_)) => {
+        // Only typed listener conflicts can pass through the subscription
+        // redaction boundary. Never use the free-form error as an API body.
+        Err(StoreError::Io(err)) if !err.is::<PortConflictError>() => {
             let status = ctx.engine.status();
             let message = match status.runtime.last_error_code.as_deref() {
                 Some("profile_restored") => "Subscription failed, previous profile restarted",
@@ -866,5 +865,44 @@ async fn delegate_clash(State(ctx): State<AppContext>, req: Request) -> Response
     match router.oneshot(req).await {
         Ok(resp) => resp.into_response(),
         Err(infallible) => match infallible {},
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn runtime_and_active_profile_writes_return_the_same_safe_conflict_body() {
+        let conflict = || {
+            anyhow::Error::new(PortConflictError {
+                port: 7893,
+                proto: "TCP",
+                role: "tproxy",
+                bind_addr: "[::1]:7893".parse().unwrap(),
+            })
+            .context("SECRET subscription metadata")
+        };
+        for response in [
+            runtime_error_response("start_failed", conflict()),
+            runtime_error_response("restart_failed", conflict()),
+            runtime_error_response("reload_failed", conflict()),
+            store_error_response(StoreError::from(conflict())),
+        ] {
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let json: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(json["error"], "port_in_use");
+            assert_eq!(json["code"], "port_in_use");
+            assert!(json["message"].as_str().unwrap().contains("[::1]:7893"));
+            assert!(!json.to_string().contains("SECRET"));
+        }
+        let other = StoreError::from(anyhow::anyhow!("port_in_use"));
+        assert_eq!(
+            store_error_response(other).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
     }
 }

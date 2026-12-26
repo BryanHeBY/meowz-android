@@ -105,6 +105,38 @@ impl RuntimeSnapshot {
         }
     }
 
+    /// The snapshot describes the *outcome of recovery*. The caller still needs
+    /// the typed bind error to return 409, even if recovery succeeded. Only the
+    /// conflict metadata is safe to carry out of either startup attempt.
+    fn replacement_failure(
+        &mut self,
+        candidate: anyhow::Error,
+        restore_failure: Option<anyhow::Error>,
+    ) -> anyhow::Error {
+        let (message, code) = if restore_failure.is_none() {
+            (
+                "Candidate failed, previous profile restarted",
+                "profile_restored",
+            )
+        } else {
+            (
+                "Candidate failed, previous profile could not restart",
+                "profile_restore_failed",
+            )
+        };
+        self.last_error = Some(message.into());
+        self.last_error_code = Some(code.into());
+        let conflict = candidate.downcast_ref::<PortConflictError>().or_else(|| {
+            restore_failure
+                .as_ref()?
+                .downcast_ref::<PortConflictError>()
+        });
+        match conflict {
+            Some(conflict) => anyhow::Error::new(conflict.clone()),
+            None => anyhow!(message),
+        }
+    }
+
     fn to_dto(&self) -> KsuRuntimeDto {
         KsuRuntimeDto {
             state: self.state,
@@ -771,23 +803,11 @@ impl EngineManager {
                 };
                 // The previous document and selection remain authoritative
                 // until the new engine has started and its index has committed.
-                let restored = self.start_candidate_locked(previous, None).await.is_ok();
-                let message = if restored {
-                    "Candidate failed, previous profile restarted"
-                } else {
-                    "Candidate failed, previous profile could not restart"
-                };
-                let mut snap = self.runtime_state.write();
-                snap.last_error = Some(message.into());
-                snap.last_error_code = Some(
-                    if restored {
-                        "profile_restored"
-                    } else {
-                        "profile_restore_failed"
-                    }
-                    .into(),
-                );
-                Err(anyhow!(message))
+                let restore_failure = self.start_candidate_locked(previous, None).await.err();
+                Err(self
+                    .runtime_state
+                    .write()
+                    .replacement_failure(err, restore_failure))
             }
         }
     }
@@ -886,12 +906,9 @@ impl EngineManager {
                 Ok(profile)
             }
             Err(err) => {
-                let message = if profile.url.trim().is_empty() {
-                    format!("{err:#}")
-                } else {
-                    "Subscription profile failed during startup".into()
-                };
-                let error_code = if err.downcast_ref::<PortConflictError>().is_some() {
+                let err = public_start_error(err, !profile.url.trim().is_empty());
+                let message = format!("{err:#}");
+                let error_code = if err.is::<PortConflictError>() {
                     "port_in_use"
                 } else {
                     "start_failed"
@@ -909,13 +926,7 @@ impl EngineManager {
                     snap.last_error = Some(message);
                     snap.last_error_code = Some(error_code.into());
                 }
-                if !profile.url.trim().is_empty()
-                    && err.downcast_ref::<PortConflictError>().is_none()
-                {
-                    Err(anyhow!("Subscription profile failed during startup"))
-                } else {
-                    Err(err)
-                }
+                Err(err)
             }
         }
     }
@@ -1172,8 +1183,9 @@ impl EngineManager {
                     if use_v6 {
                         let addr_v6 =
                             SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), settings.tproxy_port);
-                        match bind_tcp_with_options(addr_v6, true, true, Some(&protect_fn)) {
-                            Ok(tcp_v6) => {
+                        let tcp_v6 = bind_tcp_with_options(addr_v6, true, true, Some(&protect_fn));
+                        match optional_v6_tcp(tcp_v6, addr_v6)? {
+                            Some(tcp_v6) => {
                                 let listener_v6 = TProxyListener::new(
                                     tunnel.clone(),
                                     addr_v6,
@@ -1192,10 +1204,7 @@ impl EngineManager {
                                 .map_err(|e| map_prepare_err(e, addr_v6, "UDP", "tproxy"))?;
                                 v6_pair = Some((listener_v6, tcp_v6));
                             }
-                            Err(err) => {
-                                warn!("IPv6 TPROXY listener unavailable: {err}");
-                                use_v6 = false;
-                            }
+                            None => use_v6 = false,
                         }
                     }
 
@@ -2167,6 +2176,31 @@ fn spawn_scoped_tproxy(
     });
 }
 
+fn public_start_error(err: anyhow::Error, subscription: bool) -> anyhow::Error {
+    // The caller, settings.applyError and logs must not expose subscription
+    // content through context attached to an otherwise safe bind failure.
+    match err.downcast::<PortConflictError>() {
+        Ok(conflict) => conflict.into(),
+        Err(_) if subscription => anyhow!("Subscription profile failed during startup"),
+        Err(err) => err,
+    }
+}
+
+fn optional_v6_tcp<T>(bind: std::io::Result<T>, addr: SocketAddr) -> Result<Option<T>> {
+    match bind {
+        Ok(listener) => Ok(Some(listener)),
+        // The probe releases its socket. If another owner binds before us,
+        // use the same rollback path as IPv4 instead of claiming success.
+        Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+            Err(map_bind_err(err, addr, "TCP", "tproxy"))
+        }
+        Err(err) => {
+            warn!("IPv6 TPROXY listener unavailable: {err}");
+            Ok(None)
+        }
+    }
+}
+
 fn map_bind_err(
     err: std::io::Error,
     addr: SocketAddr,
@@ -2192,10 +2226,12 @@ fn map_prepare_err(
     proto: &'static str,
     role: &'static str,
 ) -> anyhow::Error {
-    if err
-        .downcast_ref::<std::io::Error>()
-        .is_some_and(|e| e.kind() == std::io::ErrorKind::AddrInUse)
-    {
+    let root: &(dyn std::error::Error + 'static) = err.as_ref();
+    if std::iter::successors(Some(root), |cause| cause.source()).any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::AddrInUse)
+    }) {
         PortConflictError {
             port: addr.port(),
             proto,
@@ -2249,6 +2285,79 @@ fn spawn_scoped_mixed_listener(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_ipv6_tcp_collision_is_fatal_but_unavailable_ipv6_can_fall_back() {
+        use std::io::ErrorKind;
+
+        let addr = SocketAddr::from((Ipv6Addr::LOCALHOST, 7893));
+        assert_eq!(optional_v6_tcp(Ok(42), addr).unwrap(), Some(42));
+        assert!(
+            optional_v6_tcp::<()>(Err(ErrorKind::AddrNotAvailable.into()), addr)
+                .unwrap()
+                .is_none()
+        );
+        let err = optional_v6_tcp::<()>(Err(ErrorKind::AddrInUse.into()), addr).unwrap_err();
+        let conflict = err.downcast_ref::<PortConflictError>().unwrap();
+        assert_eq!(conflict.bind_addr, addr);
+        assert_eq!((conflict.proto, conflict.role), ("TCP", "tproxy"));
+    }
+
+    #[test]
+    fn udp_conflicts_need_typed_evidence_even_with_listener_context() {
+        let addr = SocketAddr::from((Ipv6Addr::LOCALHOST, 7893));
+        let plain = Box::new(std::io::Error::from(std::io::ErrorKind::AddrInUse));
+        assert!(map_prepare_err(plain, addr, "UDP", "tproxy").is::<PortConflictError>());
+        let wrapped = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::AddrInUse))
+            .context("transparent UDP bind")
+            .into_boxed_dyn_error();
+        let err = map_prepare_err(wrapped, addr, "UDP", "tproxy");
+        assert_eq!(
+            err.downcast_ref::<PortConflictError>().unwrap().proto,
+            "UDP"
+        );
+        assert!(
+            !map_prepare_err("address already in use".into(), addr, "UDP", "tproxy")
+                .is::<PortConflictError>()
+        );
+    }
+
+    #[test]
+    fn subscription_and_recovery_keep_the_port_cause_separate_from_recovery_state() {
+        let conflict = |port| {
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+            map_bind_err(std::io::ErrorKind::AddrInUse.into(), addr, "TCP", "mixed")
+                .context("SECRET candidate")
+        };
+        let mut snap = RuntimeSnapshot::from_settings(&KsuSettingsDto::default());
+        let cold = public_start_error(conflict(7890), true);
+        assert_eq!(cold.downcast_ref::<PortConflictError>().unwrap().port, 7890);
+        assert!(!format!("{cold:#}").contains("SECRET"));
+        for (restore_failure, code) in [
+            (None, "profile_restored"),
+            (Some(anyhow!("SECRET recovery")), "profile_restore_failed"),
+            (Some(conflict(7891)), "profile_restore_failed"),
+        ] {
+            let err = snap.replacement_failure(conflict(7890), restore_failure);
+            assert_eq!(err.downcast_ref::<PortConflictError>().unwrap().port, 7890);
+            assert_eq!(snap.last_error_code.as_deref(), Some(code));
+            assert!(!format!("{err:#}").contains("SECRET"));
+            assert!(!snap.last_error.as_ref().unwrap().contains("SECRET"));
+        }
+        let err = snap.replacement_failure(anyhow!("SECRET startup"), Some(conflict(7891)));
+        assert_eq!(err.downcast_ref::<PortConflictError>().unwrap().port, 7891);
+        assert_eq!(
+            snap.last_error_code.as_deref(),
+            Some("profile_restore_failed")
+        );
+        for err in [
+            public_start_error(anyhow!("SECRET subscription"), true),
+            snap.replacement_failure(anyhow!("SECRET startup"), Some(anyhow!("SECRET recovery"))),
+        ] {
+            assert!(!err.is::<PortConflictError>());
+            assert!(!format!("{err:#}").contains("SECRET"));
+        }
+    }
 
     #[test]
     fn failed_firewall_update_does_not_advance_installed_uids_or_skip_same_value_retry() {
