@@ -82,7 +82,9 @@ class AdaptiveProxyScreenTest {
                             },
                         )
                     } else ProxyGroupsScreen(
-                        state, PaddingValues(14.dp), { state = state.copy(expandedGroup = it) },
+                        state, PaddingValues(14.dp), { groupName ->
+                            state = state.copy(expandedGroup = groupName.takeUnless { it == state.expandedGroup })
+                        },
                         { _, _ -> error("adaptive selection attempted") },
                         onTestGroup = { latency = it },
                         onRetry = {},
@@ -142,7 +144,7 @@ class AdaptiveProxyScreenTest {
         screenshot("adaptive-android-completed-scrolled.png")
         compose.onNodeWithTag("adaptive_probe_close").performClick()
         compose.onNodeWithTag("adaptive_probe_site").assertDoesNotExist()
-        compose.onNodeWithText(group.name).performClick()
+        // Opening the deep test expands the group and dismissal keeps it open.
         compose.onNodeWithText("2470 ms").assertIsDisplayed()
         compose.onNodeWithText("TCP 67%").assertExists()
         compose.onNodeWithText("UDP 85%").assertExists()
