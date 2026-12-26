@@ -6,6 +6,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -134,15 +135,23 @@ fun RustTierAppScreen(
         pendingConsent = null
         if (result.resultCode == Activity.RESULT_OK && ids != null) {
             startVpn(ids.toSet())
+        } else if (ids != null) {
+            Toast.makeText(context, R.string.rusttier_vpn_consent_cancelled, Toast.LENGTH_LONG).show()
         }
     }
     val configure: (Set<String>) -> Unit = { ids ->
-        val request = host.prepareVpnConsent(context, ids)
-        if (request == null) {
-            startVpn(ids)
-        } else {
-            pendingConsent = ArrayList(ids)
-            consent.launch(request)
+        try {
+            val request = host.prepareVpnConsent(context, ids)
+            if (request == null) {
+                startVpn(ids)
+            } else {
+                pendingConsent = ArrayList(ids)
+                consent.launch(request)
+            }
+        } catch (failure: RuntimeException) {
+            if (failure !is android.content.ActivityNotFoundException && failure !is SecurityException) throw failure
+            pendingConsent = null
+            Toast.makeText(context, R.string.rusttier_vpn_consent_failed, Toast.LENGTH_LONG).show()
         }
     }
 

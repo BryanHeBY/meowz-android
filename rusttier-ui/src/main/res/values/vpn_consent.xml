@@ -1,0 +1,4 @@
+<resources>
+    <string name="rusttier_vpn_consent_cancelled">VPN approval cancelled. No new network was started.</string>
+    <string name="rusttier_vpn_consent_failed">Could not open the VPN approval screen. Check the system VPN settings.</string>
+</resources>

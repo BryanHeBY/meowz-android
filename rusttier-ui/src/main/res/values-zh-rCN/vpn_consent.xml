@@ -1,0 +1,4 @@
+<resources>
+    <string name="rusttier_vpn_consent_cancelled">已取消 VPN 授权，未启动新网络。</string>
+    <string name="rusttier_vpn_consent_failed">无法打开 VPN 授权页面，请检查系统 VPN 设置。</string>
+</resources>

@@ -56,7 +56,6 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import org.json.JSONArray
 import org.json.JSONObject
-import org.rusttier.android.HostedBootAutoConnectStore
 import org.rusttier.android.HostedPortControlReadback
 import org.rusttier.android.HostedPortControlState
 import org.rusttier.android.perapp.AtomicPerAppStore
@@ -127,7 +126,7 @@ internal class MeowzRustTierPerAppHost(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : RustTierPerAppHost {
     private val supported = Build.VERSION.SDK_INT >= 33
-    private val policyState = MutableStateFlow(PerAppPolicy())
+    private val policyState = MutableStateFlow<PerAppPolicy?>(null)
     private val summaryState = MutableStateFlow(PerAppRuntimeSummary(supported = supported))
     override val summaryFlow: StateFlow<PerAppRuntimeSummary> = summaryState.asStateFlow()
     override val pruneUninstalledOnOpen: Boolean = false
@@ -137,8 +136,8 @@ internal class MeowzRustTierPerAppHost(
         scope.launch {
             refresh()
             combine(policyState, hostedMode) { policy, hosted ->
-                buildSummary(policy, hosted)
-            }.collect { summaryState.value = it }
+                policy?.let { buildSummary(it, hosted) }
+            }.collect { if (it != null) summaryState.value = it }
         }
     }
 
@@ -150,6 +149,7 @@ internal class MeowzRustTierPerAppHost(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
+            policyState.value = null
             summaryState.value = summaryState.value.copy(
                 lastError = error.message?.takeIf(String::isNotBlank) ?: error::class.java.simpleName,
             )
@@ -334,6 +334,8 @@ class MeowzRustTierHost(
                 }
                 val current = preferenceStore.load()
                 current.issue?.let { return@withContext preferenceIssueCode(it) }
+                // A stale UI must not turn off a newer preference just because Binder failed.
+                if (current.revision != expectedPreferenceRevision) return@withContext "preference_changed"
                 when (val saved = preferenceStore.disable(current)) {
                     is org.rusttier.android.HostedPortPreferenceStore.WriteResult.Saved -> "withdrawal_unconfirmed"
                     is org.rusttier.android.HostedPortPreferenceStore.WriteResult.Changed ->
@@ -632,42 +634,42 @@ class MeowzRustTierHost(
         switchJob?.cancel()
         if (ids.isEmpty()) {
             pendingNetworkId.set(null)
-            _connection.value = ConnectionState()
             if (!VpnService.leaveRustTier(appContext)) {
                 _uiMessages.tryEmit(appContext.getString(R.string.home_vpn_stop_refused))
             }
             return
         }
         val targetId = ids.singleOrNull() ?: return
+        val before = vpn.hostedMode.value
         val currentActive = latestReceipt.get()?.reviewNetwork
-            ?.takeIf { vpn.hostedMode.value?.actualRustTier == true }
         val reviewId = UUID.randomUUID().toString()
         pendingNetworkId.set(targetId)
-        _connection.value = offlineConnection()
-        if (currentActive != null && currentActive != targetId) {
-            switchJob = scope.launch {
+        fun refused(message: Int) {
+            if (pendingNetworkId.compareAndSet(targetId, null)) {
+                _connection.value = latestReceipt.get()?.let {
+                    decodeConnection(it.connection, peerNameStore.view.value.peerAliases)
+                } ?: ConnectionState()
+                _uiMessages.tryEmit(appContext.getString(message))
+            }
+        }
+        switchJob = scope.launch {
+            if (before != null && (before.actualRustTier || before.desiredRustTier) && currentActive != targetId) {
                 if (!VpnService.leaveRustTier(appContext)) {
-                    pendingNetworkId.set(null)
-                    _connection.value = ConnectionState()
-                    _uiMessages.tryEmit(appContext.getString(R.string.home_vpn_stop_refused))
+                    refused(R.string.home_vpn_stop_refused)
                     return@launch
                 }
-                withTimeoutOrNull(5_000L) {
-                    vpn.hostedMode.first { it?.actualRustTier != true && it?.desiredRustTier != true }
+                val stopped = withTimeoutOrNull(5_000L) {
+                    vpn.hostedMode.first { it.confirmsRustTierExit(before.generation) }
                 }
-                if (pendingNetworkId.get() == targetId) {
-                    if (!VpnService.startRustTier(appContext, targetId, reviewId)) {
-                        pendingNetworkId.set(null)
-                        _connection.value = ConnectionState()
-                        _uiMessages.tryEmit(appContext.getString(R.string.home_start_refused))
-                    }
+                if (stopped == null || vpn.hostedMode.value != stopped) {
+                    refused(R.string.home_vpn_stop_refused)
+                    return@launch
                 }
             }
-        } else {
+            if (pendingNetworkId.get() != targetId) return@launch
+            _connection.value = offlineConnection()
             if (!VpnService.startRustTier(appContext, targetId, reviewId)) {
-                pendingNetworkId.set(null)
-                _connection.value = ConnectionState()
-                _uiMessages.tryEmit(appContext.getString(R.string.home_start_refused))
+                refused(R.string.home_start_refused)
             }
         }
     }
@@ -691,9 +693,10 @@ class MeowzRustTierHost(
             )
             response != null && runCatching { JSONObject(response).optBoolean("ok") }.getOrDefault(false)
         } else {
-            val prefCleared = preferenceStore.forgetNetwork(network.toLong())
-            if (prefCleared) forgetBootTarget(network)
-            prefCleared
+            val boot = bootStore.load()
+            val preferences = preferenceStore.load()
+            preferenceStore.forgetNetwork(network.toLong(), preferences) &&
+                bootStore.forgetNetwork(network.toLong(), boot)
         }
         if (removed) {
             profileStore.remove(id)
@@ -703,19 +706,6 @@ class MeowzRustTierHost(
             }
         }
         removed
-    }
-
-    private fun forgetBootTarget(network: ULong) {
-        val networkHex = network.toString(16).padStart(16, '0')
-        repeat(3) {
-            val current = bootStore.load()
-            if (current.issue != null || current.target?.networkId != networkHex) return
-            when (bootStore.clearTarget(current)) {
-                is HostedBootAutoConnectStore.WriteResult.Saved -> return
-                is HostedBootAutoConnectStore.WriteResult.Changed -> Unit
-                else -> return
-            }
-        }
     }
 
     override fun refreshPeers(): Boolean = moonStore.refresh()
