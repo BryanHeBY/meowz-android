@@ -11,7 +11,7 @@ enum class FaultKind {
 }
 
 enum class ProxyQueueRetirement(val code: Int) {
-    UnderlayChanged(1), ArmRejected(2), WakeStopped(3), ReadRejected(4),
+    UnderlayChanged(1), ArmRejected(2), WakeStopped(3), ReadRejected(4), SubmitRejected(5),
 }
 
 enum class ProxyQueueRecoveryEvent(val code: Int) {

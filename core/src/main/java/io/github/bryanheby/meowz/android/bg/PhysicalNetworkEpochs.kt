@@ -76,9 +76,9 @@ internal class PhysicalNetworkEpochs<N : Any>(
         // An egress transition is only ready once both native generations
         // have advanced. Do not let a new packet queue see half a transition.
         if (network != null && !first) egressResetPending = true
+        if (network != null) selected = true
         publish(network)
         if (network == null) return UnderlayChange.Lost
-        selected = true
         return if (first) UnderlayChange.Initial else UnderlayChange.Egress
     }
 
@@ -116,10 +116,15 @@ internal class PhysicalNetworkEpochs<N : Any>(
         availability.value = null
         val revision = ++dnsEpoch
         val accepted = publishRevision(revision, network != null)
+        // A synchronous callback can reenter this monitor and publish a newer
+        // network (or retire this run). Never overwrite its epochs on return.
+        if (revision != dnsEpoch) return
         if (network != null && accepted) {
             // A refused publication preserves the pending reset for the next
             // accepted notice, even if its LinkProperties are identical.
-            if (!egressResetPending || onEgressChanged(network, revision)) {
+            val reset = !egressResetPending || onEgressChanged(network, revision)
+            if (revision != dnsEpoch) return
+            if (reset) {
                 egressResetPending = false
                 proxyEgressEpoch = egressEpoch
                 publishedEgressPath = EgressPath(network, egressEpoch, owner)

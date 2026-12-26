@@ -412,4 +412,19 @@ class PhysicalNetworkEpochsTest {
         assertEquals(0L, observed.proxyEgressEpoch)
         assertNull(observed.currentEgressPath())
     }
+
+    @Test fun latePublicationCannotResurrectARetiredOrReplacedPath() {
+        lateinit var paths: PhysicalNetworkEpochs<String>
+        paths = PhysicalNetworkEpochs(publishRevision = { revision, _ ->
+            if (revision == 1L) paths.select("cell")
+            true
+        })
+        paths.select("wifi")
+        assertEquals("cell", paths.current?.network)
+        assertEquals("cell", paths.currentEgressPath()?.network)
+        assertEquals(paths.dnsEpoch, paths.current?.dnsEpoch)
+        paths.retire()
+        assertNull(paths.current)
+        assertNull(paths.currentEgressPath())
+    }
 }

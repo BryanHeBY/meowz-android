@@ -50,7 +50,7 @@ internal class MeowzHostedPacketActor(
         internal val adoption = HostedProxyQueueAdoption()
         @Volatile var wakeOwnedByActor = false
             internal set
-        fun isCurrent() = currentUnderlayRevision() == underlayRevision
+        fun isCurrent() = underlayRevision > 0L && currentUnderlayRevision() == underlayRevision
         suspend fun awaitAdoption(timeoutMs: Long): Boolean? = adoption.await(timeoutMs)
         fun adoptionResult(): Boolean? = adoption.result
     }
@@ -235,7 +235,7 @@ internal class MeowzHostedPacketActor(
         var proxyEvent = proxyPoll()
         var pollEvents = proxyEvent?.let { tunEvents + it } ?: tunEvents
         fun discardProxy(reason: ProxyQueueRetirement) {
-            // A new DNS or physical generation invalidates the Core queue.
+            // A lost or changed egress invalidates the Core queue.
             // Drop queued proxy frames while the shared TUN keeps draining RT.
             val old = synchronized(state) {
                 val queue = proxyQueue ?: return
@@ -318,7 +318,10 @@ internal class MeowzHostedPacketActor(
             proxyEvent?.takeIf { it.ready(OsConstants.POLLIN) }?.let {
                 nonblocking { Os.read(it.fd, wakeBytes, 0, 8) }
             }
-            if (proxyCanRetry) proxyIngress.retry(::submitProxy)
+            if (proxyCanRetry) {
+                proxyIngress.retry(::submitProxy)
+                if (proxyIngress.rejected) discardProxy(ProxyQueueRetirement.SubmitRejected)
+            }
             if (tunEvent.ready(OsConstants.POLLOUT)) {
                 if (ordinary != null && (ordinaryReady || pendingOrdinaryFrame != null)) {
                     val frame = pendingOrdinaryFrame ?: ordinary.receive()
@@ -359,6 +362,7 @@ internal class MeowzHostedPacketActor(
             if (tunEvent.ready(OsConstants.POLLIN)) {
                 val count = nonblocking { Os.read(tun.fileDescriptor, frame, 0, frame.size) }
                 if (count > 0) forward(frame.copyOf(count), service, proxyIngress)
+                if (proxyIngress.rejected) discardProxy(ProxyQueueRetirement.SubmitRejected)
             }
         }
     }

@@ -51,4 +51,20 @@ class HostedProxyIngressTest {
         ingress.offer(byteArrayOf(2)) { assertEquals(2.toByte(), it[0]); 1 }
         assertFalse(ingress.waiting)
     }
+
+    @Test fun negativeSubmitAndRetryFenceOnlyTheFailedQueue() {
+        for (retry in listOf(false, true)) {
+            val ingress = HostedProxyIngress()
+            ingress.offer(byteArrayOf(1)) { if (retry) 0 else -1 }
+            if (retry) ingress.retry { -1 }
+            assertTrue(ingress.rejected)
+            assertFalse(ingress.waiting)
+            ingress.offer(byteArrayOf(2)) { error("a retired queue cannot accept another packet") }
+            assertEquals(HostedPacketEgress.RustTier, hostedPacketEgress(true, true) { true })
+            assertEquals(HostedPacketEgress.Discard, hostedPacketEgress(true, true) { false })
+            ingress.clear()
+            assertFalse(ingress.rejected)
+            ingress.offer(byteArrayOf(3)) { assertEquals(3.toByte(), it[0]); 1 }
+        }
+    }
 }

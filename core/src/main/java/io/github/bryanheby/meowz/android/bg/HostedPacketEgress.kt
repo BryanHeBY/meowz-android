@@ -18,8 +18,11 @@ internal inline fun hostedPacketRoute(
     // A managed gateway may preserve a client's source address. The relay's
     // reply can therefore be addressed to a physical LAN without belonging to it.
     if (consumeMappedReply()) return null
-    if (claimed.any { it.contains(destination) }) return HostedPacketRoute.Managed
-    if (physicalDirect.any { it.contains(destination) }) return null
+    // Match Android's longest-prefix planner even during overlapping LAN refreshes.
+    var managed = -1
+    for (route in claimed) if (route.length > managed && route.contains(destination)) managed = route.length
+    if (physicalDirect.any { it.length >= managed && it.contains(destination) }) return null
+    if (managed >= 0) return HostedPacketRoute.Managed
     return HostedPacketRoute.Unclaimed
 }
 

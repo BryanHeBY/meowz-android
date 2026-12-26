@@ -59,6 +59,16 @@ class HostedPacketEgressTest {
         assertEquals(0, lane.replies)
     }
 
+    @Test fun directLanWinsAnEqualOrLongerPrefixAndNeverFallsThroughToOrdinaryEgress() {
+        val packet = relayReply(sourcePort = 41001)
+        val lan = setOf(prefix("10.10.10.0/24"))
+        for (rt in listOf("10.0.0.0/8", "10.10.10.0/24")) {
+            assertNull(hostedPacketRoute(packet, setOf(prefix(rt)), lan) { false })
+        }
+        assertEquals(HostedPacketRoute.Managed,
+            hostedPacketRoute(packet, setOf(prefix("10.0.0.0/8"), prefix("10.10.10.27/32")), lan) { false })
+    }
+
     @Test fun rejectedOrRetiredMappedRepliesNeverFallThrough() {
         val lane = MappingLane(reject = true)
         val packet = relayReply()

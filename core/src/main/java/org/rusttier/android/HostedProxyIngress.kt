@@ -8,15 +8,25 @@ package org.rusttier.android
 internal class HostedProxyIngress {
     private var pending: ByteArray? = null
     val waiting: Boolean get() = pending != null
+    var rejected: Boolean = false
+        private set
 
     fun offer(packet: ByteArray, submit: (ByteArray) -> Int) {
-        if (pending == null && submit(packet) == 0) pending = packet
+        if (pending != null || rejected) return
+        val result = submit(packet)
+        if (result == 0) pending = packet
+        if (result < 0) rejected = true
     }
 
     fun retry(submit: (ByteArray) -> Int) {
-        pending = pending?.takeIf { submit(it) == 0 }
+        val packet = pending ?: return
+        pending = null
+        offer(packet, submit)
     }
 
     /** A packet retained for the old queue cannot be submitted under the new generation. */
-    fun clear() { pending = null }
+    fun clear() {
+        pending = null
+        rejected = false
+    }
 }

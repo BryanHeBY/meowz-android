@@ -5,6 +5,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
+import io.github.bryanheby.meowz.android.bg.underlayLinks
 import org.json.JSONArray
 import java.net.Inet4Address
 import java.util.concurrent.atomic.AtomicBoolean
@@ -33,6 +34,8 @@ internal class MeowzHostedUnderlay(
     private fun bindCurrent(fd: Int, binding: Long, observe: ((Stage) -> Unit)?): String? {
         val physical = currentNetwork() ?: return rejected(Stage.LinkUnavailable, observe)
         if (binding <= 0 || !isCurrent(physical)) return rejected(Stage.OwnerChanged, observe)
+        val egress = connections.getLinkProperties(physical)?.underlayLinks()?.egress
+            ?: return rejected(Stage.LinkUnavailable, observe)
         val protected = runCatching { service.protect(fd) }.getOrDefault(false)
         if (observe != null) HostedMoonSocketStages.recordProtect(protected)
         if (!protected) return rejected(Stage.ProtectRejected, observe)
@@ -47,6 +50,7 @@ internal class MeowzHostedUnderlay(
         if (!bound) return rejected(Stage.BindFailed, observe)
         observe?.invoke(Stage.Bound)
         val links = connections.getLinkProperties(physical) ?: return rejected(Stage.LinkUnavailable, observe)
+        if (links.underlayLinks().egress != egress) return rejected(Stage.OwnerChanged, observe)
         val addresses = links.linkAddresses
             .map { it.address }.filterIsInstance<Inet4Address>()
             .filterNot { it.isLoopbackAddress || it.isLinkLocalAddress || it.isAnyLocalAddress || it.isMulticastAddress }

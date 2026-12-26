@@ -1036,7 +1036,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     private fun currentProxyRecovery(recovery: HostedProxyQueueRecovery, engine: MeowzAndroidInstance): Boolean =
         hostedProxyRecovery === recovery && data.engineInstance === engine &&
             active?.let { it.mode.proxy && (it.queueGeneration ?: ownedAttachment) == recovery.attachment } == true &&
-            modes.request.desired.proxy && !hostedPermissionRevoked.get() &&
+            modes.request.desired.proxy && !hostedPermissionRevoked.get() && prepare(this) == null &&
             data.state in listOf(io.github.bryanheby.meowz.android.vpn.ServiceState.Connecting, io.github.bryanheby.meowz.android.vpn.ServiceState.Connected)
 
     /** The engine and the host receive independently ordered Android
@@ -1281,7 +1281,9 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         try {
             queue = queueGeneration?.let {
                 withContext(Dispatchers.IO) {
-                    checkNotNull(data.engineInstance).hostedProxyQueue(
+                    val engine = checkNotNull(data.engineInstance)
+                    checkNotNull(engine.awaitRustTierPhysicalPath(2_000))
+                    engine.hostedProxyQueue(
                         target.plan.nativeConfig(proxyForwarding = true, hostedMtu = routes.offer.plan.mtu), it,
                     )
                 }
