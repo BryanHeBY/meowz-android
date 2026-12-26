@@ -2286,8 +2286,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         val (owner, sequence) = tunChanges.withLock {
             val installed = active?.routes ?: return@withLock null
             val sequence = modes.installationSequence ?: return@withLock null
-            if (diagnostic && (command.optJSONObject("args")?.opt("ownerInstallationSequence") as? Number)?.toLong() != sequence)
-                return@withLock null
+            if (!HostedPeerMoonManagement.matchesInstallation(command, diagnostic, sequence)) return@withLock null
             val owner = installed.owner.takeIf {
                 it.generation == attachment && attachment == selection && selection == physical &&
                     modes.actual.rustTier == it.networkId &&

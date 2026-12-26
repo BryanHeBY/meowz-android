@@ -38,49 +38,89 @@ internal class HostedPeerMoonManagement(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val requests = Mutex()
-    private val callbacks = HostedManagementReplies<JSONObject>()
-    private val editResults = linkedMapOf<String, Any>() // Only the request lane mutates this map.
     private var polling: Job? = null
     private var lastPoll = 0L
-    @Volatile private var observing = false
-    @Volatile private var peers: String? = null
-    @Volatile private var moonEvent: String? = null
-    @Volatile private var moonSequence = 0L
-    @Volatile var ready = false
-        private set
-    @Volatile private var installationSequence: Long? = null
-    @Volatile private var moonAuthority: MoonAuthority? = null
+    @Volatile private var current: Installation? = null
+    val ready: Boolean get() = current?.ready == true
+    private val moonAuthority: MoonAuthority? get() = current?.authority
     private val moonRequest = AtomicReference<MoonRequest?>(null)
 
+    // A parked reader can be replaced without changing the owner or even the SDK lease.
+    // Retiring this object also detaches any delayed replies, edit tokens and list events.
+    internal class Installation(val sequence: Long) {
+        val callbacks = HostedManagementReplies<JSONObject>()
+        val editResults = linkedMapOf<String, Any>() // Only the request lane mutates this map.
+        @Volatile var authority: MoonAuthority? = null
+        @Volatile var ready = false
+        @Volatile var page: PeerPage? = null
+            private set
+        @Volatile var moonEvent: Pair<Long, String>? = null
+            private set
+
+        fun observePeers(visible: Boolean) {
+            if (!visible) page = null else if (page == null) page = PeerPage()
+        }
+
+        fun recordMoons(encoded: String) {
+            val previous = moonEvent
+            if (previous?.second != encoded) moonEvent = ((previous?.first ?: 0L) + 1L) to encoded
+        }
+    }
+
+    internal class PeerPage {
+        @Volatile private var result = Result("loading", null)
+        private data class Result(val state: String, val rows: String?)
+
+        fun complete(rows: String?) {
+            result = when (rows) {
+                null -> Result("unavailable", null)
+                "[]" -> Result("empty", rows)
+                else -> Result("observed", rows)
+            }
+        }
+
+        fun decorate(connection: JSONObject) {
+            val snapshot = result
+            connection.put("peers", snapshot.rows?.let(::JSONArray) ?: JSONArray())
+                .put("peersObserved", snapshot.rows != null)
+                .put("hostedPeerState", snapshot.state)
+        }
+    }
+
+    private fun active(reader: Installation) = current === reader && installed()
+
+    @Synchronized
     fun observe(available: Boolean, visible: Boolean, installation: Long?) {
-        val currentInstallation = installation.takeIf { available }
-        if (installationSequence != currentInstallation) {
+        val sequence = installation?.takeIf { it > 0 && available && installed() }
+        if (current?.sequence != sequence) {
             invalidateMoonDiagnostics()
-            installationSequence = currentInstallation
+            current = sequence?.let(::Installation)
         }
-        observing = available && visible
-        if (!observing) peers = null
-        if (!available) {
-            ready = false
-            return
-        }
+        val reader = current ?: return
+        reader.observePeers(visible)
         val now = SystemClock.elapsedRealtime()
         if (polling?.isActive == true || now - lastPoll < 1_000L) return
         lastPoll = now
         polling = scope.launch {
             requests.withLock {
-                val runtime = session()?.takeIf { installed() } ?: return@withLock
-                val lease = runtime.management() as? HostedManagement.Ready
-                ready = lease != null && installed()
-                if (lease == null || !ready) return@withLock
-                if (observing) readPeers(runtime, lease)
-                if (moonRequest.get() == null) readMoons(runtime, lease)
-                val current = installationSequence
-                if (current != null && moonAuthority?.epoch != lease.epoch) {
-                    val answer = request(runtime, lease, send = { runtime.moonDiagnostics(lease) }).payload
-                    if (installed() && installationSequence == current && answer?.opt("kind") == "moon_diagnostics" &&
+                if (!active(reader)) return@withLock
+                val runtime = session()
+                val lease = runtime?.management() as? HostedManagement.Ready
+                if (runtime == null || lease == null || !active(reader)) {
+                    reader.ready = false
+                    reader.page?.complete(null)
+                    reader.authority = null
+                    return@withLock
+                }
+                reader.ready = true
+                reader.page?.let { readPeers(reader, it, runtime, lease) }
+                if (moonRequest.get() == null) readMoonsWithPayload(reader, runtime, lease)
+                if (active(reader) && reader.authority?.epoch != lease.epoch) {
+                    reader.authority = null
+                    val answer = request(reader, runtime, lease) { runtime.moonDiagnostics(lease) }.payload
+                    if (active(reader) && answer?.opt("kind") == "moon_diagnostics" &&
                         answer.opt("state") == "supported" && answer.opt("version") == 1
-                    ) moonAuthority = MoonAuthority(current, lease.epoch,
+                    ) reader.authority = MoonAuthority(reader.sequence, lease.epoch,
                         phaseReceipts = answer.opt("phaseReceipts") == 1, probeReceipts = answer.opt("probeReceipts") == 1,
                         terminalReceipts = answer.opt("terminalReceipts") == 1,
                         parallelPeerRefresh = answer.opt("concurrentReads") == 1,
@@ -91,46 +131,43 @@ internal class HostedPeerMoonManagement(
     }
 
     fun decorate(connection: JSONObject, available: Boolean) {
-        val observed = peers.takeIf { available && ready && observing }
-        connection.put("peers", observed?.let(::JSONArray) ?: JSONArray())
-        connection.put("peersObserved", observed != null)
-        connection.put("hostedMoonProgress", activeProgress().takeIf { available && ready })
-        connection.put("hostedPeerState", when {
-            !available || !ready -> "unavailable"
-            observed == null -> "loading"
-            observed == "[]" -> "empty"
-            else -> "observed"
-        })
+        val reader = current?.takeIf { available && active(it) }
+        val page = reader?.page
+        if (page != null) page.decorate(connection)
+        else connection.put("peers", JSONArray()).put("peersObserved", false).put("hostedPeerState", "unavailable")
+        connection.put("hostedMoonProgress", activeProgress().takeIf { reader?.ready == true })
     }
 
-    fun events(generation: Long): JSONArray = synchronized(this) {
-        val payload = moonEvent ?: return@synchronized JSONArray()
-        JSONArray().put(JSONObject().put("eventSeq", moonSequence).put("kind", "moons")
+    fun events(generation: Long): JSONArray {
+        val (sequence, payload) = current?.takeIf(::active)?.moonEvent ?: return JSONArray()
+        return JSONArray().put(JSONObject().put("eventSeq", sequence).put("kind", "moons")
             .put("ownerAttachment", generation).put("ownerSelectionGeneration", generation)
             .put("ownerPhysicalEpoch", generation).put("payload", JSONObject(payload)))
     }
 
     fun publish(encoded: String) {
-        if (!installed() || encoded.length > 128 * 1024) return
+        val reader = current?.takeIf(::active) ?: return
+        if (encoded.length > 128 * 1024) return
         val reply = runCatching { JSONObject(encoded) }.getOrNull() ?: return
         val epoch = reply.optString("epoch").toLongOrNull() ?: return
         val token = reply.optString("token").toLongOrNull() ?: return
-        callbacks.publish(epoch, token, reply.optString("kind"), reply)
+        reader.callbacks.publish(epoch, token, reply.optString("kind"), reply)
     }
 
     fun retire() {
-        observing = false
-        ready = false
-        peers = null
         invalidateMoonDiagnostics()
         scope.cancel()
     }
 
+    @Synchronized
     fun invalidateMoonDiagnostics() {
-        installationSequence = null
-        callbacks.invalidate()
-        val retired = moonAuthority
-        moonAuthority = null
+        val reader = current
+        current = null
+        polling?.cancel()
+        polling = null
+        lastPoll = 0L
+        reader?.callbacks?.invalidate()
+        val retired = reader?.authority
         moonRequest.getAndSet(null)?.job?.cancel()
         trackedMoon.set(null)
         if (retired?.phaseReceipts == true) {
@@ -142,18 +179,23 @@ internal class HostedPeerMoonManagement(
     fun supportsMoonDiagnostics(installation: Long): Boolean =
         installed() && moonAuthority?.installation == installation
 
-    suspend fun command(op: String, args: Any?, installation: Long, network: String): String = withContext(Dispatchers.IO) {
-        when (op) {
-            "refreshPeers" -> if (moonRequest.get() != null && moonAuthority?.parallelPeerRefresh != true)
-                failure("busy")
-            else withTimeoutOrNull(12_000L) { dispatch(op, args) } ?: failure("timeout")
-            "runHostedMoonDiagnostic" -> runMoonDiagnostic(args, installation, network)
-            "cancelHostedMoonDiagnostic" -> cancelMoonDiagnostic(args, installation)
-            else -> dispatch(op, args)
+    suspend fun command(op: String, args: Any?, installation: Long, network: String): String {
+        val reader = current?.takeIf { it.sequence == installation && active(it) } ?: return failure("stale_owner")
+        val page = reader.page
+        return withContext(Dispatchers.IO) {
+            if (!active(reader)) return@withContext failure("stale_owner")
+            when (op) {
+                "refreshPeers" -> if (moonRequest.get() != null && reader.authority?.parallelPeerRefresh != true)
+                    failure("busy")
+                else withTimeoutOrNull(12_000L) { dispatch(reader, page, op, args) } ?: failure("timeout")
+                "runHostedMoonDiagnostic" -> runMoonDiagnostic(args, installation, network)
+                "cancelHostedMoonDiagnostic" -> cancelMoonDiagnostic(args, installation)
+                else -> dispatch(reader, page, op, args)
+            }
         }
     }
 
-    private data class MoonAuthority(
+    internal data class MoonAuthority(
         val installation: Long, val epoch: Long, val phaseReceipts: Boolean, val probeReceipts: Boolean,
         val terminalReceipts: Boolean, val parallelPeerRefresh: Boolean, val liveProgress: Boolean,
     )
@@ -354,75 +396,62 @@ internal class HostedPeerMoonManagement(
         }
     }
 
-    private suspend fun dispatch(op: String, args: Any?): String = requests.withLock {
-        val runtime = session()?.takeIf { installed() } ?: return@withLock failure("stale_owner")
-        val lease = runtime.management() as? HostedManagement.Ready ?: return@withLock failure("missing_owner")
+    private suspend fun dispatch(reader: Installation, page: PeerPage?, op: String, args: Any?): String = requests.withLock {
+        val runtime = session()?.takeIf { active(reader) } ?: return@withLock failure("stale_owner")
+        val lease = runtime.management() as? HostedManagement.Ready ?: run {
+            if (op == "refreshPeers") page?.complete(null)
+            return@withLock failure("missing_owner")
+        }
         when (op) {
             "refreshPeers" -> {
                 val id = (args as? JSONObject)?.opt("requestId") as? String
                 if (id == null || !TOKEN.matches(id)) return@withLock failure("invalid_request")
-                val failed = readPeers(runtime, lease)
+                if (page == null || reader.page !== page) return@withLock failure("stale_owner")
+                val failed = readPeers(reader, page, runtime, lease)
                 if (failed != null) failure(failed)
-                else if (!observing || !installed()) failure("stale_owner")
+                else if (reader.page !== page || !active(reader)) failure("stale_owner")
                 else success(JSONObject().put("requestId", id))
             }
             "viewMoons" -> if (moonRequest.get() != null) failure("busy")
                 else {
-                    val (encoded, err) = readMoonsWithPayload(runtime, lease)
-                    if (err != null) failure(err)
-                    else success(encoded?.let(::JSONObject) ?: JSONObject())
+                    val (encoded, err) = readMoonsWithPayload(reader, runtime, lease)
+                    if (encoded == null) failure(err ?: "backend_error")
+                    else success(JSONObject(encoded))
                 }
             "updateMoons" -> if (moonRequest.get() != null) failure("busy")
-                else updateMoons(runtime, lease, args)
+                else updateMoons(reader, runtime, lease, args)
             else -> failure("unsupported")
         }
     }
 
-    private suspend fun readPeers(runtime: RustTierHostedSession, lease: HostedManagement.Ready): String? {
-        if (!observing) return "stale_owner"
-        val result = request(runtime, lease) { runtime.observePeers(lease) }
-        val reply = result.payload ?: return result.error
-        if (!observing || !installed()) return "stale_owner"
-        if (reply.optString("state") !in setOf("observed", "empty")) return "backend_error"
-        val observed = reply.optJSONArray("peers") ?: return "backend_error"
-        val rows = JSONArray()
-        for (index in 0 until observed.length()) {
-            val peer = observed.optJSONObject(index) ?: return "backend_error"
-            val id = peer.optString("id").takeIf(PEER::matches) ?: return "backend_error"
-            val role = peer.optString("role").takeIf { it in setOf("Leaf", "Moon", "Planet") } ?: return "backend_error"
-            val paths = peer.optJSONArray("paths") ?: return "backend_error"
-            val direct = (0 until paths.length()).any {
-                val path = paths.optJSONObject(it)
-                path?.optBoolean("preferred") == true && !path.optBoolean("expired", true)
-            }
-            rows.put(JSONObject().put("id", id).put("role", role).put("direct", direct)
-                .put("latency", peer.optInt("latencyMs", -1).takeIf { it >= 0 } ?: JSONObject.NULL))
+    private suspend fun readPeers(
+        reader: Installation, page: PeerPage, runtime: RustTierHostedSession, lease: HostedManagement.Ready,
+    ): String? {
+        if (reader.page !== page) return "stale_owner"
+        var rows: String? = null
+        try {
+            val result = request(reader, runtime, lease) { runtime.observePeers(lease) }
+            if (reader.page !== page || !active(reader)) return "stale_owner"
+            val reply = result.payload ?: return result.error
+            rows = peerRows(reply) ?: return "backend_error"
+            return null
+        } finally {
+            // Keep failure distinct from a genuine empty list, even on timeout or malformed data.
+            page.complete(rows)
         }
-        val snapshot = rows.toString().takeIf { installed() && observing } ?: return "stale_owner"
-        peers = snapshot
-        return null
     }
 
-    private suspend fun readMoons(runtime: RustTierHostedSession, lease: HostedManagement.Ready): String? =
-        readMoonsWithPayload(runtime, lease).second
-
     private suspend fun readMoonsWithPayload(
-        runtime: RustTierHostedSession,
-        lease: HostedManagement.Ready,
+        reader: Installation, runtime: RustTierHostedSession, lease: HostedManagement.Ready,
     ): Pair<String?, String?> {
-        val result = request(runtime, lease) { runtime.readMoons(lease) }
+        val result = request(reader, runtime, lease) { runtime.readMoons(lease) }
         val reply = result.payload ?: return null to result.error
-        if (!installed()) return null to "stale_owner"
+        if (!active(reader)) return null to "stale_owner"
         if (reply.optString("state") != "moons") return null to "backend_error"
         val entries = reply.optJSONArray("entries") ?: return null to "backend_error"
-        val encoded = JSONObject().put("entries", entries).put("results", JSONObject(editResults)).toString()
-        synchronized(this) {
-            if (moonEvent != encoded) {
-                moonEvent = encoded
-                moonSequence++
-            }
-        }
-        return encoded to null
+        val encoded = JSONObject().put("entries", entries).put("results", JSONObject(reader.editResults)).toString()
+        reader.recordMoons(encoded)
+        return if (active(reader)) encoded to null else null to "stale_owner"
     }
 
     private data class Edit(val token: String, val world: String, val remove: Boolean, val seed: String?, val name: String?)
@@ -442,15 +471,19 @@ internal class HostedPeerMoonManagement(
         }.takeIf { edits -> edits.map { it.token }.distinct().size == edits.size }
     }
 
-    private suspend fun updateMoons(runtime: RustTierHostedSession, lease: HostedManagement.Ready, args: Any?): String {
+    private suspend fun updateMoons(
+        reader: Installation, runtime: RustTierHostedSession, lease: HostedManagement.Ready, args: Any?,
+    ): String {
         val edits = parseEdits(args) ?: return failure("invalid_request")
+        val editResults = reader.editResults
         for (edit in edits) {
-            if (editResults[edit.token] == JSONObject.NULL) continue
-            val result = request(runtime, lease) {
+            if (!active(reader)) return failure("stale_owner")
+            if (editResults[edit.token] === JSONObject.NULL) continue
+            val result = request(reader, runtime, lease) {
                 if (edit.remove) runtime.deorbit(lease, edit.world)
                 else runtime.applyMoon(lease, edit.world, edit.seed, edit.name, null)
             }
-            if (!installed()) return failure("stale_owner")
+            if (!active(reader) || result.error == "stale_owner") return failure("stale_owner")
             val reply = result.payload
             editResults[edit.token] = when {
                 reply?.optString("state") == "applied" -> JSONObject.NULL
@@ -459,33 +492,43 @@ internal class HostedPeerMoonManagement(
             }
             if (editResults.size > 32) editResults.remove(editResults.keys.first())
         }
-        readMoons(runtime, lease)
-        if (!installed()) return failure("stale_owner")
+        // The write acknowledgement alone cannot confirm the resulting list.
+        val (snapshot, error) = readMoonsWithPayload(reader, runtime, lease)
+        if (!active(reader)) return failure("stale_owner")
+        if (snapshot == null) return failure(error ?: "backend_error")
         val results = JSONObject()
         edits.forEach { edit -> editResults[edit.token]?.let { results.put(edit.token, it) } }
-        return success(JSONObject().put("editResults", results))
+        return success(JSONObject(snapshot).put("editResults", results))
     }
 
     private data class Read(val payload: JSONObject? = null, val error: String = "backend_error", val ticket: Long? = null)
 
     private suspend fun request(
-        runtime: RustTierHostedSession, lease: HostedManagement.Ready, timeoutMs: Long = 3_000, send: () -> Long?,
+        reader: Installation, runtime: RustTierHostedSession, lease: HostedManagement.Ready,
+        timeoutMs: Long = 3_000, send: () -> Long?,
     ): Read {
-        if (!installed() || (runtime.management() as? HostedManagement.Ready)?.epoch != lease.epoch)
-            return Read(error = "stale_owner")
+        fun validLease() = active(reader) && session() === runtime &&
+            (runtime.management() as? HostedManagement.Ready)?.epoch == lease.epoch
+        if (!validLease()) return Read(error = "stale_owner")
+        val callbacks = reader.callbacks
         val pending = callbacks.begin(lease.epoch)
         var token: Long? = null
         var awaited: CompletableDeferred<JSONObject?>? = null
         var hasTerminal = false
         try {
-            token = send() ?: return Read(error = "busy")
-            val reply = callbacks.attach(pending, token) ?: return Read(error = "stale_owner")
+            // Serialize only SDK enqueue with retirement, never the callback wait.
+            val ticket = synchronized(this) {
+                if (!active(reader)) return Read(error = "stale_owner")
+                send()
+            } ?: return Read(error = "busy")
+            token = ticket
+            if (!active(reader)) return Read(error = "stale_owner")
+            val reply = callbacks.attach(pending, ticket) ?: return Read(error = "stale_owner")
             awaited = reply
             return withTimeoutOrNull(timeoutMs) {
                 val result = reply.await() ?: return@withTimeoutOrNull Read(error = "stale_owner")
                 hasTerminal = true
-                if (installed() && (runtime.management() as? HostedManagement.Ready)?.epoch == lease.epoch)
-                    Read(result, ticket = token) else Read(error = "stale_owner")
+                if (validLease()) Read(result, ticket = ticket) else Read(error = "stale_owner")
             } ?: Read(error = "timeout")
         } finally {
             callbacks.finish(pending, token, awaited)
@@ -505,6 +548,37 @@ internal class HostedPeerMoonManagement(
         val operations = listOf("ObservePeers", "RefreshPeers", "ViewMoons", "UpdateMoons")
         fun failure(code: String) = JSONObject().put("ok", false).put("error", code).toString()
         private fun success(value: Any = JSONObject.NULL) = JSONObject().put("ok", true).put("value", value).toString()
+
+        internal fun matchesInstallation(command: JSONObject, diagnostic: Boolean, sequence: Long): Boolean {
+            val envelope = if (diagnostic) command.optJSONObject("args") ?: return false else command
+            val expected = when (val number = envelope.opt("ownerInstallationSequence")) {
+                is Int -> number.toLong()
+                is Long -> number
+                else -> return false
+            }
+            return sequence > 0 && expected == sequence
+        }
+
+        internal fun peerRows(reply: JSONObject): String? {
+            val state = reply.optString("state")
+            if (state != "observed" && state != "empty") return null
+            val observed = reply.optJSONArray("peers") ?: return null
+            if (state == "empty" && observed.length() != 0) return null
+            val rows = JSONArray()
+            for (index in 0 until observed.length()) {
+                val peer = observed.optJSONObject(index) ?: return null
+                val id = peer.optString("id").takeIf(PEER::matches) ?: return null
+                val role = peer.optString("role").takeIf { it in setOf("Leaf", "Moon", "Planet") } ?: return null
+                val paths = peer.optJSONArray("paths") ?: return null
+                val direct = (0 until paths.length()).any {
+                    val path = paths.optJSONObject(it)
+                    path?.optBoolean("preferred") == true && !path.optBoolean("expired", true)
+                }
+                rows.put(JSONObject().put("id", id).put("role", role).put("direct", direct)
+                    .put("latency", peer.optInt("latencyMs", -1).takeIf { it >= 0 } ?: JSONObject.NULL))
+            }
+            return rows.toString()
+        }
 
         internal fun parseMoonDurationMs(args: JSONObject): Int? {
             if (!args.has("durationMs") || args.isNull("durationMs")) return 1_000
