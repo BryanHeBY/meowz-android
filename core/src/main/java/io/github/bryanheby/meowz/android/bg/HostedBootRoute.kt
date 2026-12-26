@@ -72,7 +72,7 @@ internal class HostedBootRoutes(private val store: HostedBootAutoConnectStore) {
 
     fun save(approval: HostedBootRoute, refreshOnly: Boolean = false): Boolean {
         val networkHex = approval.network.toString(16).padStart(16, '0')
-        val revision = approval.revision.takeIf { it > 0UL && it <= Long.MAX_VALUE.toULong() }?.toLong() ?: return false
+        val revision = approval.revision.toLong().takeIf { it > 0L } ?: return false
         val current = store.load()
         if (current.issue != null || (refreshOnly && confirmed(current)?.permits(approval) != true)) return false
         return store.recordConfirmedTarget(current, networkHex, revision, approval.digest) is

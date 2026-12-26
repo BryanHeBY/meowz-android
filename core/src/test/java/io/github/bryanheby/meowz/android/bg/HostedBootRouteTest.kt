@@ -75,6 +75,16 @@ class HostedBootRouteTest {
         assertNull(routes.lastConfirmed())
     }
 
+    @Test fun onlyPositiveSignedRevisionsCanBePersisted() {
+        val routes = HostedBootRoutes(HostedBootAutoConnectStore.inStorage(temp.root))
+        val largest = approval(revision = 8UL).copy(revision = 0x7fff_ffff_ffff_ffffUL)
+        assertTrue(routes.save(largest))
+        assertFalse(routes.save(largest.copy(revision = 0UL)))
+        assertFalse(routes.save(largest.copy(revision = 0x8000_0000_0000_0000UL)))
+        assertFalse(routes.save(largest.copy(revision = ULong.MAX_VALUE)))
+        assertEquals(largest, routes.lastConfirmed())
+    }
+
     @Test fun failedForgetLeavesTheTargetVisibleForRetry() {
         val store = HostedBootAutoConnectStore.inStorage(temp.root)
         val routes = HostedBootRoutes(store)
