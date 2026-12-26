@@ -1038,7 +1038,7 @@ private fun PerAppProxyRoute(snackbarHost: SnackbarHostState, onBack: () -> Unit
         title = stringResource(R.string.perapp_title),
         navigationIcon = { BackButton(onBack) },
         actions = {
-            AppPickerMenu(
+            if (state.editable) AppPickerMenu(
                 state = state,
                 onBulkSelection = viewModel::onBulkSelection,
                 onToggleSystemApps = viewModel::onToggleSystemApps,
@@ -1053,7 +1053,7 @@ private fun PerAppProxyRoute(snackbarHost: SnackbarHostState, onBack: () -> Unit
             )
             IconButton(
                 onClick = { viewModel.save(onBack) },
-                enabled = !state.loading,
+                enabled = state.editable,
             ) {
                 Icon(Icons.Filled.Check, contentDescription = stringResource(R.string.common_save))
             }
@@ -1065,6 +1065,8 @@ private fun PerAppProxyRoute(snackbarHost: SnackbarHostState, onBack: () -> Unit
             onQueryChange = viewModel::onQueryChange,
             onModeChange = viewModel::onModeChange,
             onToggleApp = viewModel::onToggleApp,
+            onRetry = viewModel::retryLoad,
+            onRebuild = viewModel::rebuildRules,
             iconLoader = viewModel::icon,
         )
     }
