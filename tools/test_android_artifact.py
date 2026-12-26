@@ -57,9 +57,24 @@ class AndroidArtifactTest(unittest.TestCase):
             self.stage()
         self.assertFalse(self.args.output.exists())
 
-    def test_trial_bridge_and_native_runtime_have_separate_identities(self):
+    @patch("prepare_rusttier_sdk.prepare")
+    def test_trial_bridge_and_native_runtime_have_separate_identities(self, prepare):
+        sdk = artifact.properties(artifact.ROOT / "gradle/rusttier-sdk.properties")
+        source = b"example source from the SDK sources jar"
+        version = sdk["sdkVersion"]
+        with tempfile.TemporaryDirectory() as directory:
+            prepare.return_value = Path(directory)
+            jar = Path(directory) / "org/rusttier/rusttier-android-sdk" / version / f"rusttier-android-sdk-{version}-sources.jar"
+            jar.parent.mkdir(parents=True)
+            with ZipFile(jar, "w") as archive:
+                archive.writestr("org/rusttier/android/RustTierHostedSession.kt", source)
+            refs = artifact.properties(artifact.ROOT / "gradle/android-upstreams.properties")
+            refs["rusttierReferenceBridge"] = artifact.sha(source)
+            with patch.object(artifact, "properties", return_value=refs | sdk):
+                self.check_bridge(refs | sdk)
+
+    def check_bridge(self, refs):
         bridge = artifact.trial_bridge_identity()
-        refs = artifact.properties(artifact.ROOT / "gradle/android-upstreams.properties")
         self.assertEqual(bridge["comparisonCommit"], refs["rusttierMain"])
         self.assertEqual(bridge["comparisonSdkTree"], refs["rusttierAndroidSdkTree"])
         self.assertEqual(bridge["hostedSessionSha256"], refs["rusttierReferenceBridge"])

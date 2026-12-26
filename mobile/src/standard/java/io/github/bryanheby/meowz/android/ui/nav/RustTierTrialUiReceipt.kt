@@ -7,6 +7,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.longOrNull
 import org.rusttier.android.HostedPortControlState
+import org.rusttier.android.PortMappingDraft
+import org.rusttier.android.sdkui.HostedPortRuntimeOwner
 
 internal enum class HostedUiOperation {
     ObservePeers,
@@ -112,6 +114,11 @@ internal data class RustTierTrialUiOwnerKey(
 )
 
 internal data class HostedPortSettingsReceipt(
+    val runtime: HostedPortRuntimeOwner,
+    val preferenceRevision: Long,
+    val activeListeners: Int,
+    val retirementConfirmed: Boolean,
+    val entrance: String?,
     val configurationGeneration: Long?,
     val authorizationGeneration: Long?,
     val state: HostedPortControlState,
@@ -152,8 +159,8 @@ internal class RustTierTrialUiReceipt private constructor(
     companion object {
         // Matches HostedVpnOwner.PRODUCT_TREE / RUSTTIER_ARCHIVE in :core.
         val expectedSdk = HostedSdkIdentity(
-            revision = "f2dde6f67b01aca791e158cc4c812e25ad500904",
-            sourceArchiveSha256 = "82a6308c586395e4934478e82222b57091f8d7e73bdcdb3646143497addc1fad",
+            revision = "f9cba944f5d4f2dbe3269704ac1e9334487f7752",
+            sourceArchiveSha256 = "094e0a3d9044bbf2ca6e7004b687d66571d92b16e4625a048df48f075a500155",
         )
         private val supportedKinds = setOf("connection", "moons", "moonProbe", "peerSpeed")
         private val exactStatusKeys = setOf("nodeId", "profiles", "peers")
@@ -219,16 +226,31 @@ internal class RustTierTrialUiReceipt private constructor(
             if (flag("controllerScopeReady") != true) return null
             val installed = number("ownerInstallationSequence")?.takeIf { it > 0L } ?: return null
             val port = get("hostedServicePort") as? JsonObject ?: return null
-            if (port.number("version") != 1L || port.flag("installationObserved") != true) return null
+            if (port.number("version") != 2L || port.flag("installationObserved") != true) return null
             val observation = port["observation"] as? JsonObject ?: return null
             if (observation.ownerKey() != owner || observation.number("ownerInstallationSequence") != installed) return null
+            val run = observation.text("runtimeInstance")?.takeIf { it.isNotBlank() } ?: return null
+            val listener = number("ownerListenerGeneration")?.takeIf { it > 0L } ?: return null
+            if (observation.number("listenerGeneration") != listener) return null
+            val revision = observation.number("preferenceRevision")?.takeIf { it >= 0L } ?: return null
+            val count = port.number("activeListeners")?.takeIf { it in 0L..PortMappingDraft.MAX_TOTAL_PORTS.toLong() }
+                ?.toInt() ?: return null
+            val retired = port.flag("retirementConfirmed") ?: return null
             val configuration = observation.number("configurationGeneration")?.takeIf { it >= 0L }
             val authorization = observation.number("authorizationGeneration")?.takeIf { it > 0L }
             val state = HostedPortControlState.entries.firstOrNull { it.name == port.text("state") } ?: return null
+            if ((state == HostedPortControlState.Applied) != (count > 0)) return null
+            if (retired && state != HostedPortControlState.Withdrawn && state != HostedPortControlState.Disabled) return null
+            if (state == HostedPortControlState.Withdrawn && !retired) return null
             if (state != HostedPortControlState.Disabled && (configuration == null || configuration == 0L || authorization == null)) {
                 return null
             }
             return HostedPortSettingsReceipt(
+                runtime = HostedPortRuntimeOwner(run, owner.attachment, listener),
+                preferenceRevision = revision,
+                activeListeners = count,
+                retirementConfirmed = retired,
+                entrance = port.text("entrance"),
                 configurationGeneration = configuration,
                 authorizationGeneration = authorization,
                 state = state,

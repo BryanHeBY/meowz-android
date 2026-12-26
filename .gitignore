@@ -44,6 +44,12 @@ ui_dump*.xml
 fastlane/report.xml
 
 # Local QA & tool artifacts
+# Local upstream checkouts are not build inputs. Gradle uses the pinned
+# architecture-specific SDK ZIP, staged outside the source sets.
+/rusttier-sdk/
+/rusttier-sdk-ui/
+/rusttier-ui/
+/rusttier-perapp/
 .codex-attachments/
 local-qa/
 core/src/main/jniLibs/

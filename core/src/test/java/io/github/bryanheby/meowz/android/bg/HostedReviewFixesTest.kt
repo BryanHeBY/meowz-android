@@ -1,5 +1,6 @@
 package io.github.bryanheby.meowz.android.bg
 
+import java.io.IOException
 import java.nio.file.Files
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -9,7 +10,7 @@ import org.junit.Test
 import org.rusttier.android.perapp.AtomicPerAppStore
 import org.rusttier.android.perapp.PerAppMode
 import org.rusttier.android.perapp.PerAppPolicy
-import org.rusttier.android.perapp.PerAppPolicyException
+import org.rusttier.android.perapp.PolicyRead
 
 class HostedReviewFixesTest {
     @Test
@@ -30,7 +31,7 @@ class HostedReviewFixesTest {
                 ) {
                     try {
                         store.load()
-                    } catch (_: PerAppPolicyException) {
+                    } catch (_: IOException) {
                         throw IllegalStateException("rusttier_app_rules_invalid")
                     }
                 }
@@ -40,8 +41,7 @@ class HostedReviewFixesTest {
 
             // Unknown mode must also reject instead of widening to All.
             file.writeText("""{"mode":"everything","packages":["com.only.one"]}""", Charsets.UTF_8)
-            val unknownMode = runCatching { store.load() }.exceptionOrNull()
-            assertTrue(unknownMode is PerAppPolicyException)
+            assertEquals(PolicyRead.Corrupt, store.read())
 
             // When an RT policy is already installed, transition retains it without touching the corrupt file.
             val installed = HostedAppPolicy(

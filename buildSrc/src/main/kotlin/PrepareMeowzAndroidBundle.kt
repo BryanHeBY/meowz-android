@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import java.io.File
 import java.io.OutputStream
 import java.nio.file.Files
@@ -25,6 +26,7 @@ abstract class PrepareMeowzAndroidBundle : DefaultTask() {
     @get:Input abstract val releaseTag: Property<String>
     @get:Input abstract val archiveSha256: Property<String>
     @get:Input abstract val arm64Preview: Property<Boolean>
+    @get:Input @get:Optional abstract val kernelCommit: Property<String>
 
     @get:InputFile
     @get:Optional
@@ -49,16 +51,22 @@ abstract class PrepareMeowzAndroidBundle : DefaultTask() {
             if (preview) listOf("include/meowz_scoped_dns_ffi.h") else emptyList()
         val work = Files.createTempDirectory(temporaryDir.toPath(), "bundle-").toFile()
         try {
-            val archive = local ?: work.resolve(asset).also { download(tag, asset, it) }
-            val digest = MessageDigest.getInstance("SHA-256")
-            DigestInputStream(archive.inputStream(), digest).use { it.transferTo(OutputStream.nullOutputStream()) }
-            val actual = HexFormat.of().formatHex(digest.digest())
+            val archive = when {
+                local == null -> work.resolve(asset).also { download(tag, asset, it) }
+                preview -> local.copyTo(work.resolve(asset))
+                else -> local
+            }
+            val actual = sha256(archive)
             check(actual == archiveSha256.get()) {
                 "$asset failed SHA-256 verification. Expected ${archiveSha256.get()}, got $actual."
             }
 
             val extracted = work.resolve("extracted")
             ZipFile(archive).use { zip ->
+                if (preview) {
+                    val entries = zip.entries().asSequence().filterNot { it.isDirectory }.map { it.name }.toList()
+                    check(entries.sorted() == required.sorted()) { "Unexpected MeowZ ARM64 preview entries" }
+                }
                 for (path in required) {
                     val entry = zip.getEntry(path)?.takeUnless { it.isDirectory }
                         ?: throw GradleException("$asset is missing $path")
@@ -69,6 +77,16 @@ abstract class PrepareMeowzAndroidBundle : DefaultTask() {
                     }
                 }
             }
+            if (preview) {
+                val commit = kernelCommit.get()
+                val manifest = JsonSlurper().parse(extracted.resolve("manifest.json")) as Map<*, *>
+                check(commit.matches(Regex("[0-9a-f]{40}")) && manifest["kernel_commit"] == commit &&
+                    manifest["kernel_version"] == tag.removePrefix("v") && manifest["variant"] == "full" &&
+                    manifest["abis"] == libraries && manifest["libraries"] == mapOf(
+                        "arm64-v8a" to sha256(extracted.resolve("jniLibs/arm64-v8a/libmeowz_ffi.so")),
+                    )
+                ) { "MeowZ ARM64 preview identity or library digest does not match the pin" }
+            }
             fileSystem.sync {
                 from(extracted)
                 into(bundleDirectory)
@@ -76,6 +94,12 @@ abstract class PrepareMeowzAndroidBundle : DefaultTask() {
         } finally {
             work.deleteRecursively()
         }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        DigestInputStream(file.inputStream(), digest).use { it.transferTo(OutputStream.nullOutputStream()) }
+        return HexFormat.of().formatHex(digest.digest())
     }
 
     private fun download(tag: String, asset: String, destination: File) {

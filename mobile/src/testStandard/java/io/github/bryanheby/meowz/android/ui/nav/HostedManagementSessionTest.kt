@@ -6,6 +6,18 @@ import org.junit.Test
 class HostedManagementSessionTest {
     private val owner = RustTierTrialUiOwnerKey(1, 2, 3)
 
+    @Test fun peerReceiptCompletesImmediatelyWhileMoonReadsCanStillBeBusy() {
+        val session = HostedManagementSession(owner, 9, "a")
+        val success = RustTierTrialUiCommandWire.decode("""{"ok":true,"value":{"requestId":"one"}}""")
+        assertTrue(session.beginRefresh("one"))
+        assertEquals(HostedPeerRefreshResult.Success, session.completePeerRefresh("one", success))
+        assertTrue(session.beginRefresh("two"))
+        assertNull(session.completePeerRefresh("one", RustTierTrialCommandResult.Failure("busy")))
+        assertTrue(session.awaiting("two"))
+        assertEquals(HostedPeerRefreshResult.Failure, session.completePeerRefresh("two", success))
+        assertTrue(session.beginRefresh("three"))
+    }
+
     @Test fun refreshIsBoundToTheInstanceInstallationAndAction() {
         val old = HostedManagementSession(owner, 9, "a")
         assertTrue(old.matches(owner, 9, "a"))

@@ -21,6 +21,7 @@ import io.github.bryanheby.meowz.android.core.BuildConfig
 import io.github.bryanheby.meowz.android.preference.MeowzRustTierPortSettings
 import io.github.bryanheby.meowz.android.preference.forgetNetwork
 import io.github.bryanheby.meowz.android.repo.appPolicyFingerprint
+import io.github.bryanheby.meowz.android.repo.migrateLegacyRustTierRules
 import io.github.bryanheby.meowz.android.vpn.VpnStateRepository
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -41,11 +42,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -55,20 +57,22 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
-import org.json.JSONArray
 import org.json.JSONObject
 import org.rusttier.android.HostedPortControlReadback
-import org.rusttier.android.HostedPortControlState
-import org.rusttier.android.perapp.AtomicPerAppStore
+import org.rusttier.android.HostedPortForwardingControl
+import org.rusttier.android.RustTierHostedSession
 import org.rusttier.android.perapp.PerAppPolicy
+import org.rusttier.android.perapp.PolicyRead
 import org.rusttier.android.sdkui.HostedPortForwardingHostAdapter
 import org.rusttier.android.sdkui.HostedPortForwardingRuntimeBridge
 import org.rusttier.android.sdkui.HostedPortForwardingRuntimeSnapshot
+import org.rusttier.android.sdkui.HostedPortRuntimeOwner
 import org.rusttier.android.sdkui.HostedStartOnBootHostAdapter
 import org.rusttier.android.ui.ConnectionState
 import org.rusttier.android.ui.LocalMoonStore
 import org.rusttier.android.ui.LocalPeerNameStore
 import org.rusttier.android.ui.LocalProfileStore
+import org.rusttier.android.ui.MoonEditFailure
 import org.rusttier.android.ui.MoonEndpointRow
 import org.rusttier.android.ui.MoonEntry
 import org.rusttier.android.ui.MoonProbeState
@@ -76,6 +80,8 @@ import org.rusttier.android.ui.MoonSpeedPath
 import org.rusttier.android.ui.Peer
 import org.rusttier.android.ui.PeerIp
 import org.rusttier.android.ui.PeerNameSettings
+import org.rusttier.android.ui.PeerObservation
+import org.rusttier.android.ui.PeerObservationStatus
 import org.rusttier.android.ui.PeerSpeedState
 import org.rusttier.android.ui.PerAppRuntimeSummary
 import org.rusttier.android.ui.PerAppSelectionInspection
@@ -92,6 +98,23 @@ import org.rusttier.android.ui.SpeedLive
 import org.rusttier.android.ui.SpeedMeasurement
 import org.rusttier.android.ui.SpeedSupport
 import org.rusttier.android.ui.SpeedSupportTarget
+
+// No state field on legacy snapshots. Let the SDK interpret peersObserved in that case.
+internal fun hostedPeerObservation(state: String?, readAt: Long?, observed: Boolean, empty: Boolean): PeerObservation? {
+    val status = when {
+        state == null -> return null
+        state == "loading" -> PeerObservationStatus.Loading
+        state == "empty" && observed && empty -> PeerObservationStatus.Empty
+        state == "observed" && observed && !empty -> PeerObservationStatus.Observed
+        else -> PeerObservationStatus.Failed
+    }
+    return PeerObservation(
+        status,
+        updatedAtMillis = readAt?.takeIf { status == PeerObservationStatus.Empty || status == PeerObservationStatus.Observed },
+        supportsIpRequest = false,
+        supportsSpeedTest = false,
+    )
+}
 
 @Composable
 internal fun ObserveMeowzRustTier(host: MeowzRustTierHost) {
@@ -116,55 +139,84 @@ internal fun ObserveMeowzRustTier(host: MeowzRustTierHost) {
 
 internal class MeowzRustTierPerAppHost(
     private val appContext: Context,
-    private val store: AtomicPerAppStore,
     private val hostedMode: StateFlow<HostedVpnModeState?>,
     scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : RustTierPerAppHost {
     private val supported = Build.VERSION.SDK_INT >= 33
-    private val policyState = MutableStateFlow<PerAppPolicy?>(null)
-    private val summaryState = MutableStateFlow(PerAppRuntimeSummary(supported = supported))
-    override val summaryFlow: StateFlow<PerAppRuntimeSummary> = summaryState.asStateFlow()
+    private val summaries = Summaries(supported)
+    override val summaryFlow: StateFlow<PerAppRuntimeSummary> = summaries.flow
     override val pruneUninstalledOnOpen: Boolean = false
     override val showIncludeRootOption: Boolean = false
+
+    // Include the file operation in the critical section. A slow refresh must
+    // never publish an earlier policy after a completed save or reset.
+    internal class Summaries(supported: Boolean) {
+        private val updates = Mutex()
+        private val state = MutableStateFlow(PerAppRuntimeSummary(supported = supported))
+        val flow = state.asStateFlow()
+
+        suspend fun update(change: suspend (PerAppRuntimeSummary) -> PerAppRuntimeSummary): PerAppRuntimeSummary =
+            updates.withLock { change(state.value).also { state.value = it } }
+    }
 
     init {
         scope.launch {
             refresh()
-            combine(policyState, hostedMode) { policy, hosted ->
-                policy?.let { buildSummary(it, hosted) }
-            }.collect { if (it != null) summaryState.value = it }
+            hostedMode.collect {
+                summaries.update { summary ->
+                    if (summary.loadFailed) summary else buildSummary(summary.policy, hostedMode.value, supported)
+                }
+            }
         }
     }
 
     suspend fun refresh() {
-        try {
-            val loaded = withContext(ioDispatcher) { store.load() }
-            policyState.value = loaded
-            summaryState.value = buildSummary(loaded, hostedMode.value)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            policyState.value = null
-            summaryState.value = summaryState.value.copy(
-                lastError = error.message?.takeIf(String::isNotBlank) ?: error::class.java.simpleName,
-            )
-        }
+        loadSummary()
     }
 
     override suspend fun loadSummary(): PerAppRuntimeSummary = withContext(ioDispatcher) {
-        val loaded = store.load()
-        policyState.value = loaded
-        buildSummary(loaded, hostedMode.value).also { summaryState.value = it }
+        summaries.update { readSummary(it) }
+    }
+
+    private fun readSummary(previous: PerAppRuntimeSummary): PerAppRuntimeSummary {
+        val read = try {
+            migrateLegacyRustTierRules(appContext).read()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            PolicyRead.Unavailable
+        }
+        val error = when (read) {
+            PolicyRead.Corrupt -> appContext.getString(org.rusttier.android.ui.R.string.rusttier_perapp_corrupt)
+            PolicyRead.Unavailable -> appContext.getString(org.rusttier.android.ui.R.string.rusttier_perapp_unavailable)
+            else -> null
+        }
+        return summaryAfterRead(previous, read, hostedMode.value, error)
+    }
+
+    override suspend fun resetCorruptPolicy() {
+        // The SDK picker requests this only after the user confirms the reset.
+        withContext(ioDispatcher) {
+            summaries.update { previous ->
+                migrateLegacyRustTierRules(appContext).resetCorruptPolicy()
+                readSummary(previous)
+            }
+        }
     }
 
     override suspend fun savePolicy(policy: PerAppPolicy): Result<PerAppRuntimeSummary> =
         withContext(ioDispatcher) {
-            runCatching {
-                val canonical = policy.normalized()
-                store.save(canonical)
-                policyState.value = canonical
-                buildSummary(canonical, hostedMode.value).also { summaryState.value = it }
+            try {
+                Result.success(summaries.update {
+                    val canonical = policy.normalized()
+                    migrateLegacyRustTierRules(appContext).save(canonical)
+                    buildSummary(canonical, hostedMode.value, supported)
+                })
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
             }
         }
 
@@ -180,20 +232,42 @@ internal class MeowzRustTierPerAppHost(
             )
         }
 
-    private fun buildSummary(policy: PerAppPolicy, hosted: HostedVpnModeState?): PerAppRuntimeSummary {
-        val applied = if (hosted?.actualRustTier == true) {
-            hosted.rustTierAppPolicy == appPolicyFingerprint(policy.mode.key, policy.packages)
-        } else {
-            null
+    companion object {
+        fun summaryAfterRead(
+            previous: PerAppRuntimeSummary,
+            read: PolicyRead,
+            hosted: HostedVpnModeState?,
+            error: String?,
+        ): PerAppRuntimeSummary = when (read) {
+            PolicyRead.Missing, is PolicyRead.Valid -> buildSummary(read.requirePolicy(), hosted, previous.supported)
+            PolicyRead.Corrupt, PolicyRead.Unavailable -> previous.copy(
+                loadFailed = true,
+                canReset = read == PolicyRead.Corrupt,
+                enforced = false,
+                appliedToCurrentSession = null,
+                lastError = error,
+            )
         }
-        return PerAppRuntimeSummary(
-            policy = policy,
-            supported = supported,
-            enforced = hosted?.actualRustTier == true,
-            liveAppliesImmediately = false,
-            appliedToCurrentSession = applied,
-            ruleCount = policy.packages.size,
-        )
+
+        private fun buildSummary(
+            policy: PerAppPolicy,
+            hosted: HostedVpnModeState?,
+            supported: Boolean,
+        ): PerAppRuntimeSummary {
+            val applied = if (hosted?.actualRustTier == true) {
+                hosted.rustTierAppPolicy == appPolicyFingerprint(policy.mode.key, policy.packages)
+            } else {
+                null
+            }
+            return PerAppRuntimeSummary(
+                policy = policy,
+                supported = supported,
+                enforced = hosted?.actualRustTier == true,
+                liveAppliesImmediately = false,
+                appliedToCurrentSession = applied,
+                ruleCount = policy.packages.size,
+            )
+        }
     }
 }
 
@@ -208,7 +282,6 @@ class MeowzRustTierHost(
     private val draftStore by lazy { MeowzRustTierPortSettings.drafts }
     private val preferenceStore by lazy { MeowzRustTierPortSettings.preferences }
     private val bootStore by lazy { MeowzRustTierPortSettings.bootAutoConnect }
-    private val perAppStore by lazy { AtomicPerAppStore.default(appContext) }
 
     private val _connection = MutableStateFlow(ConnectionState())
     override val connection: StateFlow<ConnectionState> = _connection.asStateFlow()
@@ -227,9 +300,9 @@ class MeowzRustTierHost(
         supportsSpeedResponderToggle = false,
         supportsPeerSpeedTest = false,
         supportsMoonSpeedTest = true,
-        supportsMoonFileImport = false,
-        supportsMoonEditRetry = true,
-        supportsPeerIpLookup = false,
+        supportsMoonFileImport = BuildConfig.RUSTTIER_PRIVATE_TRIAL &&
+            Build.VERSION.SDK_INT >= 33 && RustTierHostedSession.supportsMoonFileImport,
+        supportsPeerIpRequest = false,
         supportsOidcSignIn = false,
         showAppearanceSetting = false,
         requiresVpnConsent = true,
@@ -240,11 +313,11 @@ class MeowzRustTierHost(
 
     override val peerNames: StateFlow<PeerNameSettings> = peerNameStore.view
 
-    private val moonStore = LocalMoonStore(
+    private val moonStore: LocalMoonStore = LocalMoonStore(
         context = appContext,
         onRefreshPeers = ::enqueuePeerRefresh,
-        onAddMoon = { editsJson, _, _, _, _ -> enqueueUpdateMoons(editsJson) },
-        onRemoveMoon = { editsJson, _ -> enqueueUpdateMoons(editsJson) },
+        onAddMoon = { editsJson, world, _, _, _ -> enqueueUpdateMoons(editsJson, world) },
+        onRemoveMoon = { editsJson, world -> enqueueUpdateMoons(editsJson, world) },
         onPreferEndpoint = { _, _, _ -> },
         onProbeMoon = ::startMoonProbe,
         preferencesPrefix = "rtui_",
@@ -278,38 +351,49 @@ class MeowzRustTierHost(
 
     private val perAppHost = MeowzRustTierPerAppHost(
         appContext = appContext,
-        store = perAppStore,
         hostedMode = vpn.hostedMode,
         scope = scope,
     )
     override val perApp: RustTierPerAppHost = perAppHost
 
+    private val portOwner = MutableStateFlow<HostedPortRuntimeOwner?>(null)
     private val portRuntimeState = MutableStateFlow(
         HostedPortForwardingRuntimeSnapshot(supported = Build.VERSION.SDK_INT >= 33),
     )
 
     private val portBridge = object : HostedPortForwardingRuntimeBridge {
+        override val currentOwner: StateFlow<HostedPortRuntimeOwner?> = portOwner.asStateFlow()
         override val runtimeState: StateFlow<HostedPortForwardingRuntimeSnapshot> = portRuntimeState.asStateFlow()
 
         override suspend fun enablePersistent(
             configurationGeneration: Long,
             entrance: String?,
             expectedPreferenceRevision: Long,
-        ): String? = withContext(Dispatchers.IO) {
-            val receipt = latestReceipt.get() ?: return@withContext "stale_owner"
-            val installation = receipt.servicePorts?.installation ?: return@withContext "stale_owner"
+        ): String? {
+            // Capture before dispatch to IO. A newly selected network must not
+            // inherit an enable command already queued by the previous page.
+            val receipt = latestReceipt.get() ?: return "stale_owner"
+            val port = receipt.servicePorts ?: return "stale_owner"
+            val installation = port.installation ?: return "stale_owner"
+            if (port.runtime != currentOwner.value || port.preferenceRevision != expectedPreferenceRevision ||
+                port.runtime.runtimeInstance != vpn.lifecycle.value.runId
+            ) return "stale_owner"
             val args = JSONObject()
+                .put("runtimeInstance", port.runtime.runtimeInstance)
+                .put("listenerGeneration", port.runtime.installationGeneration)
                 .put("preferenceRevision", expectedPreferenceRevision)
                 .put("installation", installation)
                 .put("configuration", configurationGeneration)
             if (entrance != null) args.put("entrance", entrance)
-            val reply = vpn.runRustTierTrialUiCommand(
-                receipt.owner.attachment,
-                receipt.owner.selectionGeneration,
-                receipt.owner.physicalEpoch,
-                JSONObject().put("op", "enableHostedPortPreference").put("args", args).toString(),
-            ) ?: return@withContext "stale_owner"
-            runCatching {
+            val reply = withContext(Dispatchers.IO) {
+                vpn.runRustTierTrialUiCommand(
+                    receipt.owner.attachment,
+                    receipt.owner.selectionGeneration,
+                    receipt.owner.physicalEpoch,
+                    JSONObject().put("op", "enableHostedPortPreference").put("args", args).toString(),
+                )
+            } ?: return "stale_owner"
+            return runCatching {
                 val json = JSONObject(reply)
                 if (json.optBoolean("ok")) null else json.optString("error").ifBlank { "backend_error" }
             }.getOrDefault("backend_error")
@@ -331,18 +415,10 @@ class MeowzRustTierHost(
                         if (json.optBoolean("ok")) null else json.optString("error").ifBlank { "backend_error" }
                     }.getOrDefault("backend_error")
                 }
-                val current = preferenceStore.load()
-                current.issue?.let { return@withContext preferenceIssueCode(it) }
-                // A stale UI must not turn off a newer preference just because Binder failed.
-                if (current.revision != expectedPreferenceRevision) return@withContext "preference_changed"
-                when (val saved = preferenceStore.disable(current)) {
-                    is org.rusttier.android.HostedPortPreferenceStore.WriteResult.Saved -> "withdrawal_unconfirmed"
-                    is org.rusttier.android.HostedPortPreferenceStore.WriteResult.Changed ->
-                        if (saved.current.desired == null && saved.current.issue == null) "withdrawal_unconfirmed"
-                        else "preference_changed"
-                    is org.rusttier.android.HostedPortPreferenceStore.WriteResult.Failed -> preferenceIssueCode(saved.issue)
-                    org.rusttier.android.HostedPortPreferenceStore.WriteResult.InvalidSelection -> "invalid_selection"
-                }
+                // Binder disappeared. Only the SDK may change the stored intent.
+                // A durable Off does not confirm withdrawal in the VPN process.
+                HostedPortForwardingControl.disablePersistent(preferenceStore, expectedPreferenceRevision)
+                    ?: "request_pending"
             }
     }
 
@@ -364,7 +440,7 @@ class MeowzRustTierHost(
         val op: HostedUiOperation,
         val args: JsonElement,
         val peerRefreshId: String? = null,
-        val editTokens: List<String> = emptyList(),
+        val editToken: String? = null,
     )
 
     private data class ActiveMoonCall(
@@ -383,6 +459,10 @@ class MeowzRustTierHost(
     private val pendingJoin = AtomicReference<PendingJoin?>(null)
     private val lastCommandAt = AtomicReference(0L)
     private val commands = Channel<QueuedCommand>(32)
+    // Main thread only. Unsent offline edits remain in the SDK store and
+    // acquire neither an owner nor a deadline until management is available.
+    private val scheduledEdits = mutableSetOf<String>()
+    private var offlineEdits = true
     private val moonCalls = HostedMoonCallSlot<ActiveMoonCall>()
     private var cursor: RustTierTrialUiEventCursor? = null
     @Volatile private var management: HostedManagementSession? = null
@@ -406,10 +486,15 @@ class MeowzRustTierHost(
         }
     }
 
-    private fun acceptMoonList(payload: JsonObject?, completeRefresh: Boolean = false): Boolean {
-        if (payload == null) return false
+    private fun acceptMoonList(payload: JsonObject?): Boolean {
+        val entries = payload?.get("entries") as? JsonArray ?: return false
         return try {
-            moonStore.receive(payload.toString(), completeRefresh)
+            // An ordinary list can refresh the UI, never confirm a write. The
+            // SDK return value reports confirmed edits, not successful reads.
+            moonStore.receive(buildJsonObject {
+                put("entries", entries)
+                put("results", JsonObject(emptyMap()))
+            }.toString())
             true
         } catch (_: org.json.JSONException) {
             false
@@ -428,8 +513,11 @@ class MeowzRustTierHost(
         if (management !== command.session) return // A replacement owns its own spinner and edit queue.
         val id = command.peerRefreshId
         if (!isCurrent(command.session)) {
-            if (id != null && command.session.finishRefresh(id)) moonStore.failRefresh()
-            moonStore.failEdits(command.editTokens, "stale_owner")
+            if (id != null) command.session.finishRefresh(id)
+            command.editToken?.let {
+                scheduledEdits.remove(it)
+                moonStore.rejectEdit(it, MoonEditFailure.Revoked)
+            }
             return
         }
         if (id != null && !command.session.awaiting(id)) return
@@ -437,31 +525,18 @@ class MeowzRustTierHost(
         when (command.op) {
             HostedUiOperation.RefreshPeers -> {
                 if (id == null) return
-                val outcome = RustTierTrialUiCommandWire.peerRefreshResult(id, result)
-                val receipt = latestReceipt.get()
-                if (outcome == HostedPeerRefreshResult.Success && receipt != null &&
-                    HostedUiOperation.ViewMoons in receipt.support &&
-                    enqueue(receipt.owner, HostedUiOperation.ViewMoons, JsonObject(emptyMap()), peerRefreshId = id)
-                ) return
-                command.session.finishRefresh(id)
-                moonStore.failRefresh()
+                val outcome = command.session.completePeerRefresh(id, result) ?: return
                 if (outcome != HostedPeerRefreshResult.Success) {
                     _uiMessages.tryEmit(appContext.getString(R.string.rt_peers_refresh_failed))
-                } else {
-                    _uiMessages.tryEmit(appContext.getString(R.string.rt_moons_refresh_failed))
                 }
             }
-            HostedUiOperation.ViewMoons -> {
-                val requested = id != null && command.session.finishRefresh(id)
-                if (!acceptMoonList(payload, requested) && requested) {
-                    moonStore.failRefresh()
-                    _uiMessages.tryEmit(appContext.getString(R.string.rt_moons_refresh_failed))
-                }
-            }
+            HostedUiOperation.ViewMoons -> acceptMoonList(payload)
             HostedUiOperation.UpdateMoons -> {
-                val acknowledged = if (acceptMoonList(payload)) payload?.get("results") as? JsonObject else null
-                val missing = command.editTokens.filter { acknowledged == null || it !in acknowledged }
-                moonStore.failEdits(missing, (result as? RustTierTrialCommandResult.Failure)?.reason ?: "unavailable")
+                val token = command.editToken ?: return
+                scheduledEdits.remove(token)
+                if (moonStore.isPending(token)) {
+                    HostedMoonEditWire.deliver(token, result, moonStore::confirmEdit, moonStore::rejectEdit)
+                }
             }
             HostedUiOperation.ObservePeers -> Unit
         }
@@ -470,7 +545,11 @@ class MeowzRustTierHost(
     init {
         scope.launch(Dispatchers.IO) {
             for (command in commands) {
-                val result = if (isCurrent(command.session)) runCommand(command)
+                val token = command.editToken
+                val ready = if (token == null) isCurrent(command.session) else withContext(Dispatchers.Main.immediate) {
+                    isCurrent(command.session) && token in scheduledEdits && moonStore.markSubmitted(token)
+                }
+                val result = if (ready && isCurrent(command.session)) runCommand(command)
                 else RustTierTrialCommandResult.Failure("stale_owner")
                 withContext(Dispatchers.Main.immediate) { finishCommand(command, result) }
             }
@@ -551,7 +630,8 @@ class MeowzRustTierHost(
             binding.binding, binding.runId) != true
         latestReceipt.set(receipt)
         if (changed) {
-            if (management != null) moonStore.retireCommands()
+            moonStore.clearProbes()
+            retireMoonEdits()
             management = HostedManagementSession(receipt.owner, installation, receipt.reviewNetwork,
                 binding.binding, binding.runId)
             cursor = RustTierTrialUiEventCursor(receipt.owner)
@@ -559,6 +639,11 @@ class MeowzRustTierHost(
             if (HostedUiOperation.ViewMoons in receipt.support) {
                 enqueue(receipt.owner, HostedUiOperation.ViewMoons, JsonObject(emptyMap()))
             }
+        }
+
+        if (offlineEdits && HostedUiOperation.UpdateMoons in receipt.support && management?.let(::isCurrent) == true) {
+            offlineEdits = false
+            enqueueUpdateMoons(moonStore.pendingJson())
         }
 
         val eventCursor = cursor
@@ -572,7 +657,7 @@ class MeowzRustTierHost(
             }
         }
 
-        val decoded = decodeConnection(receipt.connection, peerNameStore.view.value.peerAliases)
+        val decoded = HostedConnectionDecoder.decode(receipt.connection, peerNameStore.view.value.peerAliases)
         if (decoded.selectedProfiles.isNotEmpty()) {
             val pending = pendingJoin.get()
             val mode = vpn.hostedMode.value
@@ -598,11 +683,17 @@ class MeowzRustTierHost(
         }
 
         val preferences = withContext(Dispatchers.IO) { preferenceStore.load() }
-        if (latestReceipt.get() === receipt && binding.binding == vpn.lifecycle.value.binding &&
-            binding.runId == vpn.lifecycle.value.runId && preferences.issue == null && preferences.revision == revision
+        // The SDK snapshot is evidence, never the authority for the VPN run.
+        if (latestReceipt.get() !== receipt) return
+        val port = receipt.servicePorts
+        if (port != null && binding.binding == vpn.lifecycle.value.binding && binding.runId == vpn.lifecycle.value.runId &&
+            port.runtime.runtimeInstance == binding.runId && port.preferenceRevision == revision &&
+            preferences.issue == null && preferences.revision == revision &&
+            management?.let(::isCurrent) == true && port.installation == installation
         ) {
-            updatePortRuntimeSnapshot(receipt, decoded, preferences.desired?.entrance, preferences.revision)
+            updatePortRuntimeSnapshot(receipt, decoded, port)
         } else {
+            portOwner.value = null
             portRuntimeState.value = HostedPortForwardingRuntimeSnapshot(supported = Build.VERSION.SDK_INT >= 33)
         }
     }
@@ -613,12 +704,10 @@ class MeowzRustTierHost(
         lastConfirmedInstallation = null
         cursor = null
         moonCalls.active?.let { cancelActiveMoonCall(it, user = false) }
-        if (hadReceipt) {
-            moonStore.retireCommands()
-        } else {
-            moonStore.failRefresh()
-        }
+        moonStore.clearProbes()
+        if (hadReceipt) retireMoonEdits()
         _connection.value = offlineConnection()
+        portOwner.value = null
         portRuntimeState.value = HostedPortForwardingRuntimeSnapshot(
             supported = Build.VERSION.SDK_INT >= 33,
         )
@@ -627,32 +716,29 @@ class MeowzRustTierHost(
     private fun updatePortRuntimeSnapshot(
         receipt: RustTierTrialUiReceipt,
         decoded: ConnectionState,
-        desiredEntrance: String?,
-        preferenceRevision: Long,
+        portReceipt: HostedPortSettingsReceipt,
     ) {
-        val portReceipt = receipt.servicePorts
-        val activeNetwork = receipt.reviewNetwork?.takeIf { portReceipt != null }
+        val activeNetwork = receipt.reviewNetwork
         val activeAddresses = activeNetwork
             ?.let { decoded.profiles[it]?.addresses }
             .orEmpty()
             .map { it.substringBefore('/') }
             .filter { '.' in it && ':' !in it }
             .distinct()
-        val readback = portReceipt?.let {
-            HostedPortControlReadback(it.state, it.authorizationGeneration, it.issue)
-        } ?: HostedPortControlReadback()
+        portOwner.value = portReceipt.runtime
         portRuntimeState.value = HostedPortForwardingRuntimeSnapshot(
             supported = Build.VERSION.SDK_INT >= 33,
             activeNetworkId = activeNetwork,
-            installation = portReceipt?.installation,
-            runId = vpn.lifecycle.value.runId,
-            ownerAttachment = receipt.owner.attachment,
-            preferenceRevision = preferenceRevision,
             availableEntrances = activeAddresses,
-            readback = readback,
-            activeConfigurationGeneration = portReceipt?.configurationGeneration?.takeIf { it > 0L },
-            boundInterfaceName = portReceipt?.interfaceName,
-            boundEntranceAddress = desiredEntrance ?: activeAddresses.singleOrNull(),
+            owner = portReceipt.runtime,
+            preferenceRevision = portReceipt.preferenceRevision,
+            readback = HostedPortControlReadback(
+                portReceipt.state, portReceipt.authorizationGeneration, portReceipt.issue,
+                portReceipt.activeListeners, portReceipt.retirementConfirmed,
+            ),
+            activeConfigurationGeneration = portReceipt.configurationGeneration?.takeIf { it > 0L },
+            boundInterfaceName = portReceipt.interfaceName,
+            boundEntranceAddress = portReceipt.entrance,
         )
     }
 
@@ -685,7 +771,7 @@ class MeowzRustTierHost(
         fun refused(message: Int) {
             if (pendingJoin.compareAndSet(pending, null)) {
                 _connection.value = latestReceipt.get()?.let {
-                    decodeConnection(it.connection, peerNameStore.view.value.peerAliases)
+                    HostedConnectionDecoder.decode(it.connection, peerNameStore.view.value.peerAliases)
                 } ?: ConnectionState()
                 _uiMessages.tryEmit(appContext.getString(message))
             }
@@ -716,7 +802,7 @@ class MeowzRustTierHost(
         val id = profile.id
         val network = id.toULongOrNull(16)?.takeIf { it != 0UL } ?: return false
         return withContext(Dispatchers.IO) {
-            val removed = profileStore.removeIfCurrent(profile) {
+            val removed = removeConfirmedProfile(profile, profileStore::find, retire = {
                 val recovering = vpn.hostedMode.value?.recoveringRustTierNetwork == id
                 val serviceActive = vpn.state.value in setOf(io.github.bryanheby.meowz.android.vpn.ServiceState.Connected, io.github.bryanheby.meowz.android.vpn.ServiceState.Connecting)
                 if (serviceActive || isActive || recovering) {
@@ -735,8 +821,11 @@ class MeowzRustTierHost(
                     preferenceStore.forgetNetwork(network.toLong(), preferences) &&
                         bootStore.forgetNetwork(network.toLong(), boot)
                 }
-            }
+            }, remove = { original ->
+                withContext(Dispatchers.Main.immediate) { profileStore.remove(original) }
+            })
             if (removed) {
+                portForwardingAdapter.loadSummary()
                 val bootState = startOnBootHost.refresh()
                 if (!bootState.enabled) {
                     runCatching { StartOnBoot.setEnabled(appContext, false, rustTier = true) }
@@ -758,7 +847,10 @@ class MeowzRustTierHost(
         moonStore.add(id, seed, name.orEmpty(), definitionHex)
     }
 
-    override fun retryMoonEdit(id: String) = moonStore.retry(id)
+    override fun retryMoonEdit(id: String): Boolean {
+        val previous = moonStore.operationId(id) ?: return false
+        return moonStore.retry(id, previous)
+    }
 
     override fun removeMoon(id: String) {
         moonStore.remove(id)
@@ -770,7 +862,10 @@ class MeowzRustTierHost(
 
     override fun probeMoon(id: String, endpoint: MoonEndpointRow?): Boolean = moonStore.probe(id, endpoint)
 
-    override fun inspectMoon(bytes: ByteArray): String? = null
+    override fun inspectMoon(bytes: ByteArray): String? =
+        if (Build.VERSION.SDK_INT >= 33 && capabilities.supportsMoonFileImport) {
+            RustTierHostedSession.inspectMoon(bytes)
+        } else null
 
     override fun setSpeedResponder(enabled: Boolean) {
         _speedResponder.value = false
@@ -872,31 +967,15 @@ class MeowzRustTierHost(
         val authority = receipt.moonDiagnostics ?: return false
         if (moonCalls.active != null) return false
         val moon = moonStore.view.value.firstOrNull { it.id == id } ?: return false
-        if (moon.queued || (endpoint != null && endpoint !in moon.endpoints())) return false
-        val revision = moon.revision ?: return false
-        val targets = if (endpoint != null) listOf(endpoint) else moon.endpoints()
-        if (targets.isEmpty()) return false
-        val firstTarget = targets.first()
-        val initialRequest = HostedMoonRequest(
-            id = UUID.randomUUID().toString(),
-            authority = authority,
-            target = HostedMoonTarget(id, revision, firstTarget.root, firstTarget.url),
-            action = HostedMoonAction.Latency,
-        )
+        val probe = HostedMoonProbeTicket.parse(moon, endpoint, requestJson) ?: return false
+        val initialRequest = probe.transport(probe.targets.first(), authority)
         lastCommandAt.set(SystemClock.elapsedRealtime())
         val dispatched = AtomicReference<HostedMoonRequest?>(null)
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-            val rows = JSONArray()
-            var unavailable = false
+            val results = mutableListOf<HostedMoonResult?>()
             try {
-                for ((index, target) in targets.withIndex()) {
-                    val req = if (index == 0) initialRequest else HostedMoonRequest(
-                        id = UUID.randomUUID().toString(),
-                        authority = authority,
-                        target = HostedMoonTarget(id, revision, target.root, target.url),
-                        action = HostedMoonAction.Latency,
-                    )
-                    // A multi-endpoint sweep dispatches a distinct request for each row.
+                for ((index, target) in probe.targets.withIndex()) {
+                    val req = if (index == 0) initialRequest else probe.transport(target, authority)
                     dispatched.set(req)
                     ensureActive()
                     val response = vpn.runRustTierTrialUiCommand(
@@ -905,48 +984,28 @@ class MeowzRustTierHost(
                         receipt.owner.physicalEpoch,
                         HostedMoonDiagnosticWire.encode(req, cancel = false),
                     )
-                    when (val decoded = HostedMoonDiagnosticWire.decode(req, response)) {
-                        is HostedMoonResult.Latency -> rows.put(
-                            JSONObject()
-                                .put("root", target.root)
-                                .put("endpoint", target.url)
-                                .put("address", JSONObject.NULL)
-                                .put("outcome", "verified")
-                                .put("elapsedMs", decoded.elapsedMs),
-                        )
-                        is HostedMoonResult.Failed -> rows.put(
-                            JSONObject()
-                                .put("root", target.root)
-                                .put("endpoint", target.url)
-                                .put("address", JSONObject.NULL)
-                                .put("outcome", mapProbeOutcome(decoded.reason))
-                                .put("elapsedMs", JSONObject.NULL),
-                        )
-                        else -> unavailable = true
-                    }
+                    ensureActive()
+                    results.add(HostedMoonDiagnosticWire.decode(req, response))
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                unavailable = true
+                // The incomplete sweep is reported as unavailable, never as a successful partial list.
             }
             withContext(Dispatchers.Main.immediate) {
                 val active = moonCalls.active?.takeIf { it.request === initialRequest } ?: return@withContext
                 moonCalls.clear(active)
-                if (!isCurrent(session)) {
-                    moonStore.clearProbes()
-                    return@withContext
-                }
-                val encoded = JSONObject()
-                    .put("id", id)
-                    .put("revision", revision)
-                    .put("unavailable", unavailable)
-                    .put("results", rows)
-                    .toString()
-                moonStore.receiveProbe(encoded)
+                moonStore.receiveProbe(if (isCurrent(session)) probe.response(results) else probe.response(failure = "target"))
             }
         }
-        moonCalls.start(ActiveMoonCall(initialRequest, receipt.owner, job, isSpeedTest = false, dispatched = dispatched))
+        val call = ActiveMoonCall(initialRequest, receipt.owner, job, isSpeedTest = false, dispatched = dispatched)
+        moonCalls.startProbe(call, scope + Dispatchers.Main.immediate) {
+            // Clear the slot before the SDK callback, which can start the next world synchronously.
+            cancelActiveMoonCall(it, user = false)
+            scope.launch(Dispatchers.Main.immediate) {
+                moonStore.receiveProbe(probe.timeoutResponse(call.job))
+            }
+        }
         job.start()
         return true
     }
@@ -1038,23 +1097,26 @@ class MeowzRustTierHost(
         ).also { if (!it) session.finishRefresh(requestId) }
     }
 
-    private fun enqueueUpdateMoons(editsJson: String) {
-        val args = runCatching { Json.parseToJsonElement(editsJson) }.getOrNull() as? JsonArray ?: return
-        val tokens = args.mapNotNull { entry ->
-            ((entry as? JsonObject)?.get("token") as? JsonPrimitive)?.takeIf { it.isString }?.content
-        }
+    private fun retireMoonEdits() {
+        val retired = scheduledEdits.toList()
+        scheduledEdits.clear()
+        retired.forEach { moonStore.rejectEdit(it, MoonEditFailure.Revoked) }
+    }
+
+    private fun enqueueUpdateMoons(editsJson: String, world: String? = null) {
         val receipt = latestReceipt.get()
-        if (receipt == null) {
-            moonStore.failEdits(tokens, "stale_owner")
+        if (receipt == null || HostedUiOperation.UpdateMoons !in receipt.support || management?.let(::isCurrent) != true) {
+            offlineEdits = true
             return
         }
-        // HostedPeerMoonManagement accepts at most 8 edits per request; chunk larger batches cleanly.
-        for (chunk in args.chunked(8)) {
-            val chunkTokens = chunk.mapNotNull { entry ->
-                ((entry as? JsonObject)?.get("token") as? JsonPrimitive)?.takeIf { it.isString }?.content
-            }
-            if (!enqueue(receipt.owner, HostedUiOperation.UpdateMoons, JsonArray(chunk), editTokens = chunkTokens)) {
-                moonStore.failEdits(chunkTokens, "busy")
+        // One edit and matched readback per command. SDK pendingJson includes
+        // in-flight items, so a retry must never re-dispatch an unrelated item.
+        for (edit in HostedMoonEditWire.pending(editsJson, world)) {
+            val token = moonStore.operationId(edit.world) ?: continue
+            if (edit.token != token || !moonStore.isPending(token) || !scheduledEdits.add(token)) continue
+            if (!enqueue(receipt.owner, HostedUiOperation.UpdateMoons, edit.args, editToken = token)) {
+                scheduledEdits.remove(token)
+                moonStore.rejectEdit(token, MoonEditFailure.Busy)
             }
         }
     }
@@ -1064,15 +1126,31 @@ class MeowzRustTierHost(
         op: HostedUiOperation,
         args: JsonElement,
         peerRefreshId: String? = null,
-        editTokens: List<String> = emptyList(),
+        editToken: String? = null,
     ): Boolean {
         val session = management?.takeIf { it.owner == owner && isCurrent(it) } ?: return false
-        val ok = commands.trySend(QueuedCommand(session, op, args, peerRefreshId, editTokens)).isSuccess
+        val ok = commands.trySend(QueuedCommand(session, op, args, peerRefreshId, editToken)).isSuccess
         if (ok) lastCommandAt.set(SystemClock.elapsedRealtime())
         return ok
     }
 
-    private fun decodeConnection(json: JsonObject, aliases: Map<String, String>): ConnectionState {
+    private fun applyAliases(state: ConnectionState, aliases: Map<String, String>): ConnectionState =
+        state.copy(peers = state.peers.map { peer -> peer.copy(name = aliases[peer.id] ?: peer.name) })
+
+    private fun mapSpeedFailure(reason: HostedMoonFailure): String = when (reason) {
+        HostedMoonFailure.Denied -> "unauthorized"
+        HostedMoonFailure.Timeout -> "timeout"
+        HostedMoonFailure.Cancelled -> "cancelled"
+        HostedMoonFailure.Busy -> "busy"
+        HostedMoonFailure.MeasurementUnconfirmed, HostedMoonFailure.Unconfirmed,
+        HostedMoonFailure.QualificationUnconfirmed -> "measurement-unconfirmed"
+        HostedMoonFailure.TargetChanged, HostedMoonFailure.Retired -> "network-changed"
+        else -> "unavailable"
+    }
+}
+
+internal object HostedConnectionDecoder {
+    fun decode(json: JsonObject, aliases: Map<String, String>): ConnectionState {
         val nodeId = json.str("nodeId")
         val online = json.bool("online")
         val selectionGeneration = json.long("selectionGeneration") ?: 0L
@@ -1105,13 +1183,18 @@ class MeowzRustTierHost(
             )
         }
         val peersArray = json["peers"] as? JsonArray ?: JsonArray(emptyList())
+        // :vpn filters claims at read time. Never carry addresses across profiles
+        // or infer a speed-test/IP-query capability from a passive observation.
+        val installedNetwork = profilesMap.entries.singleOrNull()?.takeIf {
+            profilesArray.size == 1 && json.bool("hasInterface") && it.value.interfaceReady && it.value.status == "OK"
+        }?.key
         val peersList = peersArray.mapNotNull { entry ->
             val obj = entry as? JsonObject ?: return@mapNotNull null
             val id = obj.str("id") ?: return@mapNotNull null
-            val ips = (obj["networkIps"] as? JsonArray).orEmpty().mapNotNull { ipEntry ->
-                val ipObj = ipEntry as? JsonObject ?: return@mapNotNull null
-                val netId = ipObj.str("networkId") ?: return@mapNotNull null
-                val addr = ipObj.str("address") ?: return@mapNotNull null
+            val ips = (obj["networkIps"] as? JsonArray).orEmpty().mapNotNull ip@{ ipEntry ->
+                val ipObj = ipEntry as? JsonObject ?: return@ip null
+                val netId = ipObj.str("networkId")?.takeIf { it == installedNetwork } ?: return@ip null
+                val addr = ipObj.str("address") ?: return@ip null
                 PeerIp(netId, addr)
             }
             Peer(
@@ -1132,39 +1215,13 @@ class MeowzRustTierHost(
             selectionGeneration = selectionGeneration,
             addresses = profilesMap.values.flatMap(ConnectionState::addresses),
             peersObserved = json.bool("peersObserved"),
-            hostedPeerState = json.str("hostedPeerState"),
+            peerObservation = hostedPeerObservation(
+                json.str("hostedPeerState"), json.long("hostedPeersReadAt"), json.bool("peersObserved"), peersList.isEmpty(),
+            ),
             peers = peersList,
             selectedProfiles = profilesMap.keys,
             profiles = profilesMap,
         )
-    }
-
-    private fun applyAliases(state: ConnectionState, aliases: Map<String, String>): ConnectionState =
-        state.copy(peers = state.peers.map { peer -> peer.copy(name = aliases[peer.id] ?: peer.name) })
-
-    private fun preferenceIssueCode(issue: org.rusttier.android.HostedPortPreferenceStore.Issue): String = when (issue) {
-        org.rusttier.android.HostedPortPreferenceStore.Issue.Corrupt -> "preference_corrupt"
-        org.rusttier.android.HostedPortPreferenceStore.Issue.Unavailable -> "preference_unavailable"
-        org.rusttier.android.HostedPortPreferenceStore.Issue.RevisionExhausted -> "preference_revision_exhausted"
-    }
-
-    private fun mapProbeOutcome(reason: HostedMoonFailure): String = when (reason) {
-        HostedMoonFailure.Timeout -> "timed-out"
-        HostedMoonFailure.DnsFailed -> "dns-failed"
-        HostedMoonFailure.Denied -> "refused"
-        HostedMoonFailure.Unconfirmed, HostedMoonFailure.QualificationUnconfirmed -> "unverified"
-        else -> "unavailable"
-    }
-
-    private fun mapSpeedFailure(reason: HostedMoonFailure): String = when (reason) {
-        HostedMoonFailure.Denied -> "unauthorized"
-        HostedMoonFailure.Timeout -> "timeout"
-        HostedMoonFailure.Cancelled -> "cancelled"
-        HostedMoonFailure.Busy -> "busy"
-        HostedMoonFailure.MeasurementUnconfirmed, HostedMoonFailure.Unconfirmed,
-        HostedMoonFailure.QualificationUnconfirmed -> "measurement-unconfirmed"
-        HostedMoonFailure.TargetChanged, HostedMoonFailure.Retired -> "network-changed"
-        else -> "unavailable"
     }
 
     private fun JsonObject.str(key: String): String? =

@@ -73,8 +73,7 @@ class HostedAppCapturePolicyTest {
         val all = HostedAppPolicy(proxyAllow, PerAppPolicy(), proxyEnabled = false, rustTierEnabled = true)
         assertEquals(VpnAppCapture("all"), all.rustTier)
         assertEquals(VpnAppCapture("all"), all.capture)
-        val excludeEmpty = HostedAppPolicy(proxyAllow, PerAppPolicy(PerAppMode.Exclude), proxyEnabled = false, rustTierEnabled = true)
-        assertEquals(VpnAppCapture("all"), excludeEmpty.capture)
+        assertEquals(VpnAppCapture("all"), VpnAppCapture.normalised("exclude", emptySet()))
         assertNotEquals(appPolicyFingerprint("all", emptySet()), appPolicyFingerprint("allow", setOf(proxyApp)))
     }
 
@@ -108,9 +107,12 @@ class HostedAppCapturePolicyTest {
     }
 
     @Test
-    fun emptyAllowPolicyRemainsDistinctFromAll() {
-        val denyAll = HostedAppPolicy(proxyAllow, PerAppPolicy(PerAppMode.Allow, emptySet()), proxyEnabled = false, rustTierEnabled = true)
-        assertTrue(denyAll.capture.capturesNone)
-        assertFalse(denyAll.rustTier!!.permits { error("empty allow needs no owner") })
+    fun emptyEffectiveAllowAfterPackageRemovalRemainsDistinctFromAll() {
+        val saved = HostedAppPolicy(proxyAllow, rtAllow, proxyEnabled = false, rustTierEnabled = true)
+        val missing = HostedAppInventory(packageIdentity = { null }, packagesForUid = { null })
+        val resolved = hostedInventoryCapture(saved.proxy, saved.rustTier, missing)
+        assertTrue(resolved.platform.capturesNone)
+        assertFalse(resolved.rustTier!!.permits { error("empty allow needs no owner") })
+        assertEquals("rusttier_app_rules_empty", resolved.emptyScope()?.code)
     }
 }

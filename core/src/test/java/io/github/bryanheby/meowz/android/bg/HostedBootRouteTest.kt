@@ -9,11 +9,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.rusttier.android.HostedBootAutoConnectStore
-import org.rusttier.android.HostedManagedRoute
-import org.rusttier.android.HostedRouteKey
 import org.rusttier.android.HostedRouteOffer
-import org.rusttier.android.HostedRoutePlan
-import org.rusttier.android.HostedSignedNetwork
 
 class HostedBootRouteTest {
     @get:Rule val temp = TemporaryFolder()
@@ -105,14 +101,21 @@ class HostedBootRouteTest {
     }
 
     private fun approval(network: ULong = 1UL, revision: ULong, via: String = "10.20.0.2"): HostedBootRoute {
-        val addresses = listOf("10.20.0.1/24")
-        val routes = listOf("10.20.0.0/24", "10.21.0.0/24")
-        val offer = HostedRouteOffer(
-            HostedRouteKey(1, 1, 1), requireNotNull(HostedRoutePlan.parse(1500, addresses, routes, false)),
-            addresses, routes,
-            listOf(HostedSignedNetwork(network, revision, addresses, listOf(HostedManagedRoute(routes[1], via)))),
-            Any(),
-        )
+        val wire = """
+            {
+                "routeHandle": 1, "selection": 1, "physicalNetwork": 1,
+                "plan": {
+                    "mtu": 1500, "addresses": ["10.20.0.1/24"],
+                    "routes": ["10.20.0.0/24", "10.21.0.0/24"],
+                    "signedNetworks": [{
+                        "network": "${network.toString(16)}", "revision": "$revision",
+                        "assigned": ["10.20.0.1/24"],
+                        "managed": [{"destination": "10.21.0.0/24", "via": "$via"}]
+                    }]
+                }
+            }
+        """.trimIndent()
+        val offer = requireNotNull(HostedRouteOffer.decode(wire, Any()))
         return requireNotNull(HostedBootRoute.read(network, offer))
     }
 }

@@ -1,7 +1,0 @@
-<resources>
-    <string name="rusttier_peer_loading">正在读取对端…</string>
-    <string name="rusttier_peer_unavailable">暂时无法读取对端列表。</string>
-    <string name="rusttier_peer_speed_missing">当前版本不支持普通对端测速。</string>
-    <string name="rusttier_refresh_unavailable">暂时无法刷新，请在连接后重试。</string>
-    <string name="rusttier_retry_edit">重试本次修改</string>
-</resources>

@@ -4,7 +4,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from prepare_meowz_headers import HEADERS, read_pin, verify_and_extract
+from prepare_meowz_headers import ARM64_HEADERS, HEADERS, read_pin, verify_and_extract
 
 
 class PrepareMeowzHeadersTest(unittest.TestCase):
@@ -39,6 +39,30 @@ class PrepareMeowzHeadersTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exactly one"):
             verify_and_extract(self.archive, actual, self.output)
         self.assertFalse(self.output.exists())
+
+    def test_arm64_preview_requires_the_scoped_dns_header(self):
+        with self.assertRaisesRegex(ValueError, "meowz_scoped_dns_ffi.h"):
+            verify_and_extract(self.archive, self.package(), self.output, arm64_preview=True)
+        self.assertFalse(self.output.exists())
+        verify_and_extract(self.archive, self.package(ARM64_HEADERS), self.output, arm64_preview=True)
+        self.assertEqual(sorted(p.name for p in (self.output / "include").iterdir()), sorted(ARM64_HEADERS))
+        self.assertFalse((self.output / "unrelated").exists())
+
+    def test_preview_and_release_pins_are_not_interchangeable(self):
+        pin = self.root / "pins"
+        digest = "c" * 64
+        release = f"releaseTag=v1.4.2\narchiveSha256={digest}\n"
+        pin.write_text(release, encoding="ascii")
+        self.assertEqual(read_pin(pin), ("v1.4.2", digest))
+        with self.assertRaisesRegex(ValueError, "Invalid"):
+            read_pin(pin, arm64_preview=True)
+        pin.write_text(release + "kernelCommit=" + "d" * 40 + "\n", encoding="ascii")
+        self.assertEqual(read_pin(pin, arm64_preview=True), ("v1.4.2", digest))
+        with self.assertRaisesRegex(ValueError, "Invalid"):
+            read_pin(pin)
+        pin.write_text(release + "kernelCommit=abcdefg\n", encoding="ascii")
+        with self.assertRaisesRegex(ValueError, "Invalid"):
+            read_pin(pin, arm64_preview=True)
 
     def test_invalid_pin_does_not_accept_a_url_component(self):
         pin = self.root / "pins"

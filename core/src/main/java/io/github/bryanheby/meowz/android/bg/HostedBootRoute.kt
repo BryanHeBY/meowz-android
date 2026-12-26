@@ -6,7 +6,6 @@ import io.github.bryanheby.meowz.android.preference.forgetNetwork
 import java.security.MessageDigest
 import org.rusttier.android.HostedBootAutoConnectStore
 import org.rusttier.android.HostedRouteOffer
-import org.rusttier.android.MeowzHostedRouteReview
 
 /** An approved configuration, never credentials, a route token, or an installation receipt. */
 internal data class HostedBootRoute(val network: ULong, val revision: ULong, val digest: String) {

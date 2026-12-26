@@ -29,8 +29,10 @@ import io.github.bryanheby.meowz.android.preference.forgetNetwork
 import io.github.bryanheby.meowz.android.repo.PerAppRepository
 import io.github.bryanheby.meowz.android.repo.ProfileRepository
 import io.github.bryanheby.meowz.android.database.ClashProfile
-import org.rusttier.android.perapp.AtomicPerAppStore
+import io.github.bryanheby.meowz.android.repo.migrateLegacyRustTierRules
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
@@ -42,7 +44,6 @@ import org.json.JSONObject
 import io.github.bryanheby.meowz.android.preference.MeowzRustTierPortSettings
 import org.rusttier.android.HostedPhysicalLan
 import org.rusttier.android.HostedPortForwardingControl
-import org.rusttier.android.MeowzHostedPacketActor
 import timber.log.Timber
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -132,6 +133,10 @@ class VpnService : BaseVpnService(), BaseService.Interface {
 
     private var conn: ParcelFileDescriptor? = null
     private var attachmentSequence = 0L
+    // Serialize starts only. Off and permission revocation must still fence
+    // the SDK immediately while an old reader is draining its replies.
+    private val portStarts = Mutex()
+    private var lastPortControl: HostedPortForwardingControl? = null
     @Volatile private var ownedAttachment = 0L
     @Volatile private var rustTierAttachmentOwner: RustTierColdStart.Prepared? = null
     private var tunPlan: TunPlan? = null
@@ -492,6 +497,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         val links = path.links
         val owner = HostedVpnOwner(
             this, connectivity, physical, links, network, ++attachmentSequence,
+            runId = checkNotNull(data.lifecycle.runId),
             portTransportReady = ::scheduleHostedPortResume,
             routesChanged = ::applyReportedHostedRoutes,
             proxyRetired = ::refreshHostedProxyQueue,
@@ -549,7 +555,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                 val path = owner.currentPhysicalPath() ?: return@withLock
                 val refreshLan = installed?.owner === owner &&
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    active?.physicalLan != org.rusttier.android.MeowzHostedTunRoutes.physicalLan(path.second)
+                    active?.physicalLan != MeowzHostedTunRoutes.physicalLan(path.second)
                 if (!refreshLan && installed != null && installed.owner === owner && installed.offer.key == offer.key) return@withLock
                 if (reconcileModes(request, HostedRoutes(owner, offer), refreshHostedLan = refreshLan) == null &&
                     active?.routes?.owner === owner && active?.routes?.offer?.key == offer.key
@@ -859,7 +865,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
 
     private fun sameHostedLan(installed: HostedPhysicalLan, links: android.net.LinkProperties): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            installed == org.rusttier.android.MeowzHostedTunRoutes.physicalLan(links)
+            installed == MeowzHostedTunRoutes.physicalLan(links)
 
     private fun makeHostedTarget(
         target: HostedModeCoordinator.Mode,
@@ -887,7 +893,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             retainedRustTier = previous?.takeIf { routes != null && it.routes?.owner === routes.owner }?.appPolicy,
         ) {
             try {
-                AtomicPerAppStore.default(this).load()
+                migrateLegacyRustTierRules(this).read().requirePolicy()
             } catch (_: Exception) {
                 throw HostedFailure(HostedModeCoordinator.Channel.RustTier, "rusttier_app_rules_invalid")
             }
@@ -911,7 +917,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         } else hostedPhysical.value ?: lastHostedPhysical
         val links = physical?.links
         val physicalLan = if (links != null && Build.VERSION.SDK_INT >= 33) {
-            org.rusttier.android.MeowzHostedTunRoutes.physicalLan(links)
+            MeowzHostedTunRoutes.physicalLan(links)
         } else HostedPhysicalLan()
         val captureFailureChannel = if (routes == null || (target.proxy && !modes.actual.proxy)) {
             HostedModeCoordinator.Channel.Proxy
@@ -921,12 +927,12 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             prepareTunBuilder(candidate, captureFailureChannel = captureFailureChannel)
         } else {
             val address = candidate.envelope.addresses
-            val transport = org.rusttier.android.VpnTransportAddresses(
+            val transport = VpnTransportAddresses(
                 address.ipv4Cidr, address.ipv4Dns, address.ipv6Cidr.takeIf { candidate.envelope.ipv6 },
             )
             prepareTunBuilder(candidate, routes?.offer?.plan?.mtu ?: VPN_MTU, captureFailureChannel) {
-                org.rusttier.android.MeowzHostedTunRoutes.configure(
-                    it, org.rusttier.android.VpnChannelSelection(target.proxy, routes != null), transport,
+                MeowzHostedTunRoutes.configure(
+                    it, VpnChannelSelection(target.proxy, routes != null), transport,
                     physicalLan, routes?.offer,
                 )
             }
@@ -1033,18 +1039,43 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     private fun scheduleHostedPortResume(
         owner: HostedVpnOwner,
         transport: HostedPortForwardingControl.Transport,
-    ) {
-        data.binder.launch(Dispatchers.Main.immediate) {
-            tunChanges.withLock {
+    ): Job = data.binder.launch(Dispatchers.Main.immediate) {
+        portStarts.withLock {
+            val control = owner.forwardingControl
+            val sequence = tunChanges.withLock {
                 // Attachment and publication share this lock. A reader can
                 // announce its transport before publishInstallation has run.
-                val installed = active?.routes ?: return@withLock
-                val sequence = modes.installationSequence ?: return@withLock
-                if (installed.owner !== owner || hostedPermissionRevoked.get() ||
+                val installed = active?.routes ?: return@launch
+                if (!isActive || installed.owner !== owner || hostedPermissionRevoked.get() ||
+                    owner.currentPortPreferenceTransport() !== transport ||
                     modes.actual.rustTier != owner.networkId || !verifiedRoute(installed) ||
                     !owner.ownsInstalledReader(installed.offer)
-                ) return@withLock
-                owner.resumeLocalPortPreference(sequence, transport)
+                ) return@launch
+                modes.installationSequence ?: return@launch
+            }
+            // Never wait for the old native reservation while holding tunChanges.
+            val previous = lastPortControl
+            val attached = owner.portBindings.attach(sequence, drained = {
+                (previous == null || previous === control || previous.awaitRetirement(Long.MAX_VALUE)) &&
+                    control.awaitRetirement(Long.MAX_VALUE)
+            }, stillInstalled = {
+                isActive && !hostedPermissionRevoked.get() && modes.installationSequence == sequence &&
+                    active?.routes?.owner === owner && owner.currentPortPreferenceTransport() === transport
+            })
+            if (!attached) return@launch
+            lastPortControl = control
+            withContext(Dispatchers.IO) {
+                val preferences = MeowzRustTierPortSettings.preferences
+                val desired = preferences.load().desired ?: return@withContext
+                if (desired.network != owner.networkId.toLong()) return@withContext
+                val entrance = owner.portEntrance(desired.entrance) ?: return@withContext
+                owner.portBindings.attempt(sequence, desired.configurationGeneration, entrance,
+                    preferences::load, control::readback, confirmIdle = { control.awaitRetirement(0) }) { listener ->
+                    val completed = kotlinx.coroutines.CompletableDeferred<String?>()
+                    if (control.resumePersistent(listener, transport, preferences) { completed.complete(it) }) {
+                        completed.await()
+                    } else "stale_owner"
+                }
             }
         }
     }
@@ -1312,7 +1343,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             target.mode, target.plan, descriptor, routes, queueGeneration, target.physical, target.physicalLan,
             target.appPolicy, target.appCapture,
         )
-        var queue: org.rusttier.android.MeowzHostedPacketActor.ProxyQueue? = null
+        var queue: MeowzHostedPacketActor.ProxyQueue? = null
         var attached = false
         try {
             queue = queueGeneration?.let {
@@ -1674,7 +1705,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                 HostedModeCoordinator.Channel.Proxy, "retirement_unconfirmed",
             ))
             val cause = failure as? HostedFailure ?: classifyHostedPreflightFailure(
-                conflictCode = (failure as? org.rusttier.android.HostedRouteConflict)?.code,
+                conflictCode = (failure as? HostedRouteConflict)?.code,
                 hasRustTierRoute = routes != null,
                 hasApprovedOffer = approved != null,
                 proxyChanging = target.proxy != modes.actual.proxy,
@@ -2241,6 +2272,8 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                 owner != null && attached === owner && modes.actual.rustTier == owner.networkId
             }
             val status = owner?.snapshot(confirmed, observePeers)
+            if ((preview ?: active?.routes?.owner) !== owner ||
+                (confirmed != null && modes.installationSequence != confirmed)) return null
             val request = modes.request
             if (status != null && previewOwner?.networkId == request.desired.rustTier &&
                 modes.phase in listOf(HostedModeCoordinator.Phase.AwaitingSignature, HostedModeCoordinator.Phase.AwaitingReview)
@@ -2324,8 +2357,9 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             // Same-UID Off needs only the settings revision. The SDK fences
             // authorized work and saves Off, also when there is no RT owner.
             val installedOwner = tunChanges.withLock { active?.routes?.owner }
-            val issue = if (installedOwner != null) installedOwner.disableLocalPortPreference(revision)
-            else HostedPortForwardingControl.disablePersistent(MeowzRustTierPortSettings.preferences, revision)
+            val issue = HostedPortForwardingControl.disablePersistent(
+                MeowzRustTierPortSettings.preferences, revision, installedOwner?.forwardingControl,
+            )
             return response(issue)
         }
 
@@ -2352,7 +2386,22 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         }
         // The SDK rechecks this exact reference while starting. Do not hold
         // the VPN lifecycle lock over settings CAS, fsync or SDK activation.
-        return response(owner.enableLocalPortPreference(sequence, selection, revision, transport))
+        return portStarts.withLock {
+            val listener = integer("listenerGeneration")
+            if (!owner.portBindings.matches(sequence, arguments?.optString("runtimeInstance"), listener) ||
+                owner.currentPortPreferenceTransport() !== transport || modes.installationSequence != sequence ||
+                hostedPermissionRevoked.get() || active?.routes?.owner !== owner
+            ) return response("stale_owner")
+            val address = owner.portEntrance(entrance) ?: return response("select_signed_address")
+            val control = owner.forwardingControl
+            val preferences = MeowzRustTierPortSettings.preferences
+            withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                response(owner.portBindings.attempt(sequence, configuration, address,
+                    preferences::load, control::readback) { next ->
+                    control.enablePersistent(next, selection, preferences, revision, confirmedTransport = transport)
+                })
+            }
+        }
     }
 
     override suspend fun runRustTierTrialCommand(
@@ -2392,7 +2441,16 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                     val selection = HostedPortForwardingControl.Selection.create(
                         selectedConfiguration, args.optString("entrance").ifEmpty { null },
                     ) ?: return failure("invalid_selection")
-                    val issue = withContext(Dispatchers.IO) { hosted.startLocalPortForwarding(sequence, selection) }
+                    val issue = portStarts.withLock {
+                        val address = hosted.portEntrance(args.optString("entrance").ifEmpty { null })
+                            ?: return failure("select_signed_address")
+                        withContext(Dispatchers.IO) {
+                            hosted.portBindings.attempt(sequence, selectedConfiguration, address,
+                                MeowzRustTierPortSettings.preferences::load, hosted.forwardingControl::readback) { next ->
+                                hosted.forwardingControl.start(next, selection)
+                            }
+                        }
+                    }
                     if (issue != null) return failure(issue)
                 }
                 return JSONObject().put("ok", true).toString()

@@ -7,26 +7,34 @@ internal class HostedManagementReplies<T : Any> {
     internal data class Ticket(val epoch: Long, val token: Long)
 
     internal class Pending<T : Any> internal constructor(val epoch: Long) {
-        internal val early = linkedMapOf<Ticket, T>()
+        internal val early = mutableListOf<Pair<Ticket, T>>()
+    }
+
+    private class Waiter<T : Any>(val accepts: (T) -> Boolean) {
+        val reply = CompletableDeferred<T?>()
+        fun offer(value: T) {
+            if (!reply.isCompleted && accepts(value)) reply.complete(value)
+        }
     }
 
     private val sending = mutableSetOf<Pending<T>>()
-    private val waiting = mutableMapOf<Ticket, CompletableDeferred<T?>>()
+    private val waiting = mutableMapOf<Ticket, Waiter<T>>()
 
     @Synchronized
     fun begin(epoch: Long): Pending<T> = Pending<T>(epoch).also { sending.add(it) }
 
     @Synchronized
-    fun attach(pending: Pending<T>, token: Long): CompletableDeferred<T?>? {
+    fun attach(pending: Pending<T>, token: Long, accepts: (T) -> Boolean = { true }): CompletableDeferred<T?>? {
         if (!sending.remove(pending)) return null
         val ticket = Ticket(pending.epoch, token)
         if (ticket in waiting) return null
-        val early = pending.early.remove(ticket)
+        // The SDK may publish before enqueue returns its token. A wrong Moon
+        // world or operation must not consume the slot for the real terminal.
+        val waiter = Waiter(accepts)
+        waiting[ticket] = waiter
+        pending.early.forEach { (key, value) -> if (key == ticket) waiter.offer(value) }
         pending.early.clear()
-        return CompletableDeferred<T?>().also { reply ->
-            waiting[ticket] = reply
-            if (early != null) reply.complete(early)
-        }
+        return waiter.reply
     }
 
     @Synchronized
@@ -37,10 +45,10 @@ internal class HostedManagementReplies<T : Any> {
         val ticket = Ticket(epoch, token)
         val wanted = waiting[ticket]
         if (wanted != null) {
-            wanted.complete(reply)
+            wanted.offer(reply)
         } else {
             for (pending in sending) {
-                if (pending.epoch == epoch && pending.early.size < 8) pending.early.putIfAbsent(ticket, reply)
+                if (pending.epoch == epoch && pending.early.size < 8) pending.early.add(ticket to reply)
             }
         }
     }
@@ -50,7 +58,7 @@ internal class HostedManagementReplies<T : Any> {
         if (sending.remove(pending)) pending.early.clear()
         if (token == null || reply == null) return
         val ticket = Ticket(pending.epoch, token)
-        if (waiting[ticket] === reply) waiting.remove(ticket)
+        if (waiting[ticket]?.reply === reply) waiting.remove(ticket)
         reply.complete(null)
     }
 
@@ -60,6 +68,6 @@ internal class HostedManagementReplies<T : Any> {
         sending.clear()
         val retired = waiting.values.toList()
         waiting.clear()
-        retired.forEach { it.complete(null) }
+        retired.forEach { it.reply.complete(null) }
     }
 }

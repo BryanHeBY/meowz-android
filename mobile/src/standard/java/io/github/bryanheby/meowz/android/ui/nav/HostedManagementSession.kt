@@ -32,6 +32,13 @@ internal class HostedManagementSession(
 
     fun awaiting(id: String): Boolean = refreshing == id
 
+    // The SDK starts its own queued Moon probes immediately after asking for
+    // peers. Never make an independent list read a second terminal for this ID.
+    fun completePeerRefresh(id: String, result: RustTierTrialCommandResult): HostedPeerRefreshResult? {
+        if (!finishRefresh(id)) return null
+        return RustTierTrialUiCommandWire.peerRefreshResult(id, result)
+    }
+
     fun finishRefresh(id: String): Boolean {
         if (!awaiting(id)) return false
         refreshing = null

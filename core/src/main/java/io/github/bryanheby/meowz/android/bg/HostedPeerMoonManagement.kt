@@ -19,8 +19,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.rusttier.android.HostedManagement
+import org.rusttier.android.HostedMoonAdmission
+import org.rusttier.android.HostedMoonEditResult
+import org.rusttier.android.HostedMoonFailure
 import org.rusttier.android.HostedMoonMeasurementMode
 import org.rusttier.android.HostedMoonTarget
+import org.rusttier.android.HostedPrefix
 import org.rusttier.android.RustTierHostedSession
 import org.rusttier.android.HostedMoonTerminals
 import org.rusttier.android.HostedMoonSnapshot
@@ -56,7 +60,9 @@ internal class HostedPeerMoonManagement(
     // Retiring this object also detaches any delayed replies, edit tokens and list events.
     internal class Installation(val sequence: Long) {
         val callbacks = HostedManagementReplies<JSONObject>()
-        val editResults = linkedMapOf<String, Any>() // Only the request lane mutates this map.
+        // Dedupe within one installation only. A past receipt must never be
+        // attached to the next ordinary (or unrelated edit's) list refresh.
+        val submittedEdits = linkedSetOf<String>()
         @Volatile var authority: MoonAuthority? = null
         @Volatile var ready = false
         @Volatile var page: PeerPage? = null
@@ -76,7 +82,12 @@ internal class HostedPeerMoonManagement(
 
     internal class PeerPage {
         @Volatile private var result = Result("loading", null)
-        private data class Result(val state: String, val rows: String?)
+        // Date the successful SDK read once. Polling the Binder cache must not renew it.
+        private data class Result(
+            val state: String,
+            val rows: String?,
+            val readAt: Long? = rows?.let { System.currentTimeMillis() },
+        )
 
         fun complete(rows: String?) {
             result = when (rows) {
@@ -88,9 +99,32 @@ internal class HostedPeerMoonManagement(
 
         fun decorate(connection: JSONObject) {
             val snapshot = result
-            connection.put("peers", snapshot.rows?.let(::JSONArray) ?: JSONArray())
+            val peers = snapshot.rows?.let(::JSONArray) ?: JSONArray()
+            // The SDK can observe claims for multiple networks. Only the single
+            // currently installed profile may authorize an address in the UI.
+            // Re-evaluate on every Binder read, including cached observations.
+            val profile = connection.optJSONArray("profiles")?.takeIf { it.length() == 1 }?.optJSONObject(0)
+            val network = if (connection.opt("hasInterface") == true && profile != null &&
+                profile.opt("hasInterface") == true && profile.opt("state") == "OK"
+            ) (profile.opt("id") as? String)?.takeIf { it.matches(WORLD) && it != "0000000000000000" } else null
+            for (index in 0 until peers.length()) {
+                val peer = peers.getJSONObject(index)
+                val claims = peer.remove("networkIps") as? JSONArray ?: continue
+                if (network == null) continue
+                val visible = JSONArray()
+                for (i in 0 until claims.length()) {
+                    val claim = claims.optJSONObject(i) ?: continue
+                    if (claim.opt("networkId") != network) continue
+                    val address = claim.opt("address") as? String ?: continue
+                    if (HostedPrefix.numericAddress(address) == null) continue
+                    visible.put(JSONObject().put("networkId", network).put("address", address))
+                }
+                peer.put("networkIps", visible)
+            }
+            connection.put("peers", peers)
                 .put("peersObserved", snapshot.rows != null)
                 .put("hostedPeerState", snapshot.state)
+                .put("hostedPeersReadAt", snapshot.readAt)
         }
     }
 
@@ -142,6 +176,7 @@ internal class HostedPeerMoonManagement(
         val page = reader?.page
         if (page != null) page.decorate(connection)
         else connection.put("peers", JSONArray()).put("peersObserved", false).put("hostedPeerState", "unavailable")
+            .remove("hostedPeersReadAt")
         connection.put("hostedMoonProgress", activeProgress().takeIf { reader?.ready == true })
     }
 
@@ -451,68 +486,82 @@ internal class HostedPeerMoonManagement(
     private suspend fun readMoonsWithPayload(
         reader: Installation, runtime: RustTierHostedSession, lease: HostedManagement.Ready,
     ): Pair<String?, String?> {
-        val result = request(reader, runtime, lease) { runtime.readMoons(lease) }
-        val reply = result.payload ?: return null to result.error
+        val result = moonCommand(reader, runtime, lease) { runtime.submitReadMoons(lease) }
         if (!active(reader)) return null to "stale_owner"
-        if (reply.optString("state") != "moons") return null to "backend_error"
-        val entries = reply.optJSONArray("entries") ?: return null to "backend_error"
-        val encoded = JSONObject().put("entries", entries).put("results", JSONObject(reader.editResults)).toString()
+        if (result is HostedMoonEditResult.Failed) return null to result.reason.code
+        if (result !is HostedMoonEditResult.Readback) return null to "unconfirmed"
+        val encoded = moonListPayload(result.entriesJson).toString()
         reader.recordMoons(encoded)
         return if (active(reader)) encoded to null else null to "stale_owner"
     }
 
-    private data class Edit(val token: String, val world: String, val remove: Boolean, val seed: String?, val name: String?)
-
-    private fun parseEdits(args: Any?): List<Edit>? {
-        val list = args as? JSONArray ?: return null
-        if (list.length() > 8) return null
-        return (0 until list.length()).map { index ->
-            val value = list.optJSONObject(index) ?: return null
-            val token = value.optString("token").takeIf(TOKEN::matches) ?: return null
-            val world = value.optString("id").takeIf(WORLD::matches) ?: return null
-            val remove = value.opt("remove") as? Boolean ?: return null
-            val seed = value.optString("seed").takeIf(PEER::matches)
-            val name = value.optString("name").takeIf { it.isNotBlank() }
-            if (!value.isNull("definition") || !remove && seed == null || (name?.length ?: 0) > 64) return null
-            Edit(token, world, remove, seed, name)
-        }.takeIf { edits -> edits.map { it.token }.distinct().size == edits.size }
-    }
+    internal data class Edit(
+        val token: String, val world: String, val remove: Boolean, val seed: String?,
+        val name: String?, val definition: String?,
+    )
 
     private suspend fun updateMoons(
         reader: Installation, runtime: RustTierHostedSession, lease: HostedManagement.Ready, args: Any?,
     ): String {
-        val edits = parseEdits(args) ?: return failure("invalid_request")
-        val editResults = reader.editResults
+        val edits = parseEdits(args) { RustTierHostedSession.inspectMoon(it) } ?: return failure("invalid_request")
+        val results = JSONObject()
         for (edit in edits) {
             if (!active(reader)) return failure("stale_owner")
-            if (editResults[edit.token] === JSONObject.NULL) continue
-            val result = request(reader, runtime, lease) {
-                if (edit.remove) runtime.deorbit(lease, edit.world)
-                else runtime.applyMoon(lease, edit.world, edit.seed, edit.name, null)
+            if (!reader.submittedEdits.add(edit.token)) {
+                results.put(edit.token, "unconfirmed")
+                continue
             }
-            if (!active(reader) || result.error == "stale_owner") return failure("stale_owner")
-            val reply = result.payload
-            editResults[edit.token] = when {
-                reply?.optString("state") == "applied" -> JSONObject.NULL
-                result.error == "timeout" -> "timeout"
-                else -> "service"
+            if (reader.submittedEdits.size > 32) reader.submittedEdits.remove(reader.submittedEdits.first())
+            val result = moonCommand(reader, runtime, lease) {
+                if (edit.remove) runtime.submitDeorbit(lease, edit.world)
+                else runtime.submitApplyMoon(lease, edit.world, edit.seed, edit.name, edit.definition)
             }
-            if (editResults.size > 32) editResults.remove(editResults.keys.first())
+            results.put(edit.token, when (result) {
+                HostedMoonEditResult.Applied -> JSONObject.NULL
+                is HostedMoonEditResult.Failed -> result.reason.code
+                else -> "unconfirmed"
+            })
         }
-        // The write acknowledgement alone cannot confirm the resulting list.
+        // The read has its own SDK ticket and must use the original lease.
+        // Never turn a missing list into [] (which would confirm a removal).
         val (snapshot, error) = readMoonsWithPayload(reader, runtime, lease)
         if (!active(reader)) return failure("stale_owner")
-        if (snapshot == null) return failure(error ?: "backend_error")
-        val results = JSONObject()
-        edits.forEach { edit -> editResults[edit.token]?.let { results.put(edit.token, it) } }
-        return success(JSONObject(snapshot).put("editResults", results))
+        if (snapshot == null) edits.forEach { edit ->
+            if (results.isNull(edit.token)) results.put(edit.token, error ?: "unconfirmed")
+        }
+        return success((snapshot?.let { JSONObject(it) } ?: JSONObject()).put("results", results))
+    }
+
+    private suspend fun moonCommand(
+        reader: Installation, runtime: RustTierHostedSession, lease: HostedManagement.Ready,
+        submit: () -> HostedMoonAdmission,
+    ): HostedMoonEditResult {
+        var admission: HostedMoonAdmission? = null
+        var terminal: HostedMoonEditResult? = null
+        val read = request(reader, runtime, lease, accepts = { reply ->
+            // The SDK validates the scope, ticket, operation and world. Both
+            // early and asynchronous replies pass through this same gate.
+            val accepted = admission as? HostedMoonAdmission.Accepted
+            terminal = accepted?.terminal(lease, reply.toString())
+            terminal != null
+        }) {
+            admission = submit()
+            (admission as? HostedMoonAdmission.Accepted)?.token
+        }
+        if (read.payload != null) terminal?.let { return it }
+        val reason = (admission as? HostedMoonAdmission.Refused)?.reason ?: when (read.error) {
+            "timeout" -> HostedMoonFailure.Timeout
+            "stale_owner" -> HostedMoonFailure.Revoked
+            else -> HostedMoonFailure.Unconfirmed
+        }
+        return HostedMoonEditResult.Failed(reason)
     }
 
     private data class Read(val payload: JSONObject? = null, val error: String = "backend_error", val ticket: Long? = null)
 
     private suspend fun request(
         reader: Installation, runtime: RustTierHostedSession, lease: HostedManagement.Ready,
-        timeoutMs: Long = 3_000, send: () -> Long?,
+        timeoutMs: Long = 3_000, accepts: (JSONObject) -> Boolean = { true }, send: () -> Long?,
     ): Read {
         fun validLease() = active(reader) && session() === runtime &&
             (runtime.management() as? HostedManagement.Ready)?.epoch == lease.epoch
@@ -530,7 +579,7 @@ internal class HostedPeerMoonManagement(
             } ?: return Read(error = "busy")
             token = ticket
             if (!active(reader)) return Read(error = "stale_owner")
-            val reply = callbacks.attach(pending, ticket) ?: return Read(error = "stale_owner")
+            val reply = callbacks.attach(pending, ticket, accepts) ?: return Read(error = "stale_owner")
             awaited = reply
             return withTimeoutOrNull(timeoutMs) {
                 val result = reply.await() ?: return@withTimeoutOrNull Read(error = "stale_owner")
@@ -566,15 +615,53 @@ internal class HostedPeerMoonManagement(
             return sequence > 0 && expected == sequence
         }
 
+        internal fun moonListPayload(entries: String) =
+            JSONObject().put("entries", JSONArray(entries)).put("results", JSONObject())
+
+        internal fun parseEdits(args: Any?, inspect: (ByteArray) -> String?): List<Edit>? {
+            val list = args as? JSONArray ?: return null
+            if (list.length() !in 1..8) return null
+            return (0 until list.length()).map { index ->
+                val value = list.optJSONObject(index) ?: return null
+                val token = (value.opt("token") as? String)?.takeIf(TOKEN::matches) ?: return null
+                val world = (value.opt("id") as? String)?.takeIf(WORLD::matches) ?: return null
+                val remove = value.opt("remove") as? Boolean ?: return null
+                val seed = if (value.isNull("seed")) null
+                    else (value.opt("seed") as? String)?.takeIf(PEER::matches) ?: return null
+                val name = if (value.isNull("name")) null else value.opt("name") as? String ?: return null
+                if ((name?.length ?: 0) > 64) return null
+                val definition = if (value.isNull("definition")) null else {
+                    val hex = value.opt("definition") as? String ?: return null
+                    // Same file size limit as the SDK picker. Inspect the original
+                    // bytes again at the process boundary, never a guessed seed.
+                    if (remove || seed != null || hex.length !in 2..32_766 || hex.length % 2 != 0 ||
+                        hex.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }
+                    ) return null
+                    val bytes = ByteArray(hex.length / 2) { i ->
+                        ((hex[2 * i].digitToInt(16) shl 4) or hex[2 * i + 1].digitToInt(16)).toByte()
+                    }
+                    if (inspect(bytes) != world) return null
+                    hex
+                }
+                if (!remove && definition == null && seed == null) return null
+                Edit(token, world, remove, seed, name, definition)
+            }.takeIf { edits -> edits.map { it.token }.distinct().size == edits.size }
+        }
+
         internal fun peerRows(reply: JSONObject): String? {
             val state = reply.optString("state")
             if (state != "observed" && state != "empty") return null
             val observed = reply.optJSONArray("peers") ?: return null
-            if (state == "empty" && observed.length() != 0) return null
+            if ((state == "empty") != (observed.length() == 0)) return null
             val rows = JSONArray()
             for (index in 0 until observed.length()) {
                 val peer = observed.optJSONObject(index) ?: return null
-                val id = peer.optString("id").takeIf(PEER::matches) ?: return null
+                val id = (peer.opt("id") as? String)?.takeIf(PEER::matches) ?: return null
+                val name = (peer.opt("name") as? String)?.takeIf {
+                    it.isNotBlank() && it.encodeToByteArray().size <= 128 && it.none { c ->
+                        c.isISOControl() || c in '\u2028'..'\u202e' || c in '\u2066'..'\u2069'
+                    }
+                }
                 val role = peer.optString("role").takeIf { it in setOf("Leaf", "Moon", "Planet") } ?: return null
                 val paths = peer.optJSONArray("paths") ?: return null
                 val direct = (0 until paths.length()).any {
@@ -582,6 +669,7 @@ internal class HostedPeerMoonManagement(
                     path?.optBoolean("preferred") == true && !path.optBoolean("expired", true)
                 }
                 rows.put(JSONObject().put("id", id).put("role", role).put("direct", direct)
+                    .put("name", name).put("networkIps", peer.optJSONArray("networkIps"))
                     .put("latency", peer.optInt("latencyMs", -1).takeIf { it >= 0 } ?: JSONObject.NULL))
             }
             return rows.toString()

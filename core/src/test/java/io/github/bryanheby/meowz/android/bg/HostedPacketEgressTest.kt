@@ -1,14 +1,11 @@
 package io.github.bryanheby.meowz.android.bg
 
-import java.io.Closeable
 import java.net.Inet4Address
 import java.net.Inet6Address
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.rusttier.android.HostedPortActorLaneSlot
-import org.rusttier.android.HostedPortReplyScope
 import org.rusttier.android.HostedPrefix
 
 class HostedPacketEgressTest {
@@ -37,26 +34,27 @@ class HostedPacketEgressTest {
     }
 
     @Test fun mappedRepliesReachTheirLaneWithOrWithoutWifiOverlap() {
-        val lane = MappingLane()
+        var replies = 0
         for (lan in listOf(emptySet(), setOf(prefix("10.10.10.0/24")))) {
             for (protocol in listOf(6, 17)) {
                 val packet = relayReply(protocol = protocol)
-                assertNull(hostedPacketRoute(packet, emptySet(), lan) { lane.consume(packet) })
+                assertNull(hostedPacketRoute(packet, emptySet(), lan) {
+                    replies++
+                    true
+                })
             }
         }
-        assertEquals(4, lane.replies)
+        assertEquals(4, replies)
     }
 
     @Test fun ordinaryTrafficStillUsesLanExclusionAndTheEffectiveRtRoute() {
-        val lane = MappingLane()
         val packet = relayReply(sourcePort = 41001)
         val lan = setOf(prefix("10.10.10.0/24"))
-        assertNull(hostedPacketRoute(packet, emptySet(), lan) { lane.consume(packet) })
+        assertNull(hostedPacketRoute(packet, emptySet(), lan) { false })
         assertEquals(HostedPacketRoute.Managed,
-            hostedPacketRoute(packet, setOf(prefix("10.10.10.27/32")), lan) { lane.consume(packet) })
+            hostedPacketRoute(packet, setOf(prefix("10.10.10.27/32")), lan) { false })
         assertEquals(HostedPacketRoute.Unclaimed,
-            hostedPacketRoute(packet, emptySet(), emptySet()) { lane.consume(packet) })
-        assertEquals(0, lane.replies)
+            hostedPacketRoute(packet, emptySet(), emptySet()) { false })
     }
 
     @Test fun directLanWinsAnEqualOrLongerPrefixAndNeverFallsThroughToOrdinaryEgress() {
@@ -69,16 +67,14 @@ class HostedPacketEgressTest {
             hostedPacketRoute(packet, setOf(prefix("10.0.0.0/8"), prefix("10.10.10.27/32")), lan) { false })
     }
 
-    @Test fun rejectedOrRetiredMappedRepliesNeverFallThrough() {
-        val lane = MappingLane(reject = true)
+    @Test fun aClaimedReplyCannotFallThroughToManagedOrOrdinaryTraffic() {
         val packet = relayReply()
         val route = setOf(prefix("10.10.10.27/32"))
         val lan = setOf(prefix("10.10.10.0/24"))
-        assertNull(hostedPacketRoute(packet, route, lan) { lane.consume(packet) })
-        assertEquals(1, lane.replies)
-        lane.retire()
-        assertNull(hostedPacketRoute(packet, route, lan) { lane.consume(packet) })
-        assertEquals(1, lane.replies)
+        // Only the SDK knows whether a claimed reply was queued, rejected or retired.
+        assertNull(hostedPacketRoute(packet, route, lan) { true })
+        assertNull(hostedPacketRoute(packet, route, emptySet()) { true })
+        assertNull(hostedPacketRoute(packet, emptySet(), emptySet()) { true })
     }
 
     @Test fun rejectsMalformedIpv4BeforeDestinationClassification() {
@@ -110,33 +106,6 @@ class HostedPacketEgressTest {
         assertTrue(hostedPacketDestination(frame) is Inet6Address)
         frame[5] = 1
         assertNull(hostedPacketDestination(frame))
-    }
-
-    private class MappingLane(private val reject: Boolean = false) {
-        private val slot = HostedPortActorLaneSlot<Closeable>()
-        private val plan = HostedPortActorLaneSlot.Plan(
-            current = { true }, open = { Closeable {} }, skip = { false }, fence = {},
-            replyScope = HostedPortReplyScope(relayAddress, setOf(41000), setOf(41000)),
-        )
-        private var active: Closeable? = run {
-            check(slot.stage(plan) && slot.arm(plan))
-            checkNotNull(slot.reconcile())
-        }
-        var replies = 0
-            private set
-
-        fun consume(packet: ByteArray): Boolean = slot.consumeReply(packet) {
-            if (active != null) {
-                replies++
-                check(!reject)
-            }
-        }
-
-        fun retire() {
-            check(slot.retire(plan))
-            active = slot.reconcile()
-            check(active == null)
-        }
     }
 
     private companion object {

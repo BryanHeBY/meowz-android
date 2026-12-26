@@ -44,6 +44,48 @@ private fun rejected(v: JsonObject) = check(RustTierTrialUiReceipt.decode(v.toSt
 
 class RustTierTrialUiReceiptTest {
     @Test
+    fun listenerReceiptsAreBoundToTheirOwnInstallationAndConfirmedListenerCount() {
+        val envelope = receipt().change("controllerScopeReady", JsonPrimitive(true))
+            .change("ownerInstallationSequence", JsonPrimitive(23))
+            .change("ownerListenerGeneration", JsonPrimitive(8))
+        val scope = owner().change("ownerInstallationSequence", JsonPrimitive(23))
+            .change("runtimeInstance", JsonPrimitive("test-run"))
+            .change("listenerGeneration", JsonPrimitive(8))
+            .change("configurationGeneration", JsonPrimitive(15))
+            .change("authorizationGeneration", JsonPrimitive(9))
+            .change("preferenceRevision", JsonPrimitive(7))
+        val port = buildJsonObject {
+            put("version", 2)
+            put("installationObserved", true)
+            put("observation", scope)
+            put("state", "Applied")
+            put("entrance", "192.0.2.11")
+            put("activeListeners", 2)
+            put("retirementConfirmed", false)
+        }
+        fun decode(payload: JsonObject) = checkNotNull(RustTierTrialUiReceipt.decode(
+            envelope.change("hostedServicePort", payload).toString(),
+        )).servicePorts
+        val active = checkNotNull(decode(port))
+        check(active.activeListeners == 2 && active.preferenceRevision == 7L)
+        check(active.entrance == "192.0.2.11" && active.runtime.runtimeInstance == "test-run")
+        check(active.runtime.installationGeneration == 8L && active.installation == 23L)
+        for (invalid in listOf(
+            scope.change("ownerInstallationSequence", JsonPrimitive(22)),
+            scope.change("ownerAttachment", JsonPrimitive(20)),
+            scope.change("listenerGeneration", JsonPrimitive(7)),
+            scope.change("runtimeInstance", JsonPrimitive("")),
+            scope.change("preferenceRevision", JsonPrimitive(-1)),
+        )) check(decode(port.change("observation", invalid)) == null)
+        check(decode(port.change("activeListeners", JsonPrimitive(0))) == null)
+        check(decode(port.change("retirementConfirmed", JsonPrimitive(true))) == null)
+        val stopped = port.change("activeListeners", JsonPrimitive(0))
+            .change("state", JsonPrimitive("Withdrawn"))
+        check(decode(stopped) == null)
+        check(decode(stopped.change("retirementConfirmed", JsonPrimitive(true)))?.retirementConfirmed == true)
+    }
+
+    @Test
     fun keepsLegacyManagementWhileNegotiatingASeparateLocalVersion() {
         val extension = owner().change("version", JsonPrimitive(1))
             .change("ownerInstallationSequence", JsonPrimitive(23))

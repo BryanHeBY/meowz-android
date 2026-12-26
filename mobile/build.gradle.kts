@@ -174,8 +174,12 @@ dependencies {
     }
     implementation(project(":core-contract"))
     "standardImplementation"(project(":core"))
-    "standardImplementation"(project(":rusttier-ui"))
-    "standardImplementation"(project(":rusttier-sdk-ui"))
+    val rustTierVersion: String by project.extra
+    "standardImplementation"("org.rusttier:rusttier-android-sdk-ui:$rustTierVersion")
+    if (privateRustTierTrial) {
+        require(targetAndroidAbi == "arm64-v8a") { "The private trial requires -PTARGET_ABI=arm64" }
+        "standardRuntimeOnly"("org.rusttier:rusttier-android-jni-arm64-v8a:$rustTierVersion")
+    }
     "standardImplementation"(platform(libs.firebase.bom))
     "standardImplementation"(libs.firebase.analytics)
     "standardImplementation"(libs.firebase.crashlytics)

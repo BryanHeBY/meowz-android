@@ -22,8 +22,8 @@ setupCore()
 
 val privateRustTierTrial = providers.gradleProperty("RUSTTIER_PRIVATE_TRIAL").orElse("false").get().toBooleanStrict()
 val arm64CorePreview = providers.gradleProperty("MEOWZ_LOCAL_ARM64_BUNDLE").orElse("false").get().toBooleanStrict()
-require(!arm64CorePreview || (privateRustTierTrial && targetAndroidAbi == "arm64-v8a")) {
-    "The local Core preview requires the private ARM64 RustTier variant"
+require(!arm64CorePreview || targetAndroidAbi == "arm64-v8a") {
+    "The local MeowZ Full preview requires -PTARGET_ABI=arm64"
 }
 
 val pinFile = if (arm64CorePreview) "meowz-android-arm64-preview.properties" else "meowz-android-bundle.properties"
@@ -33,10 +33,13 @@ val meowzBundlePin = providers.fileContents(
 
 val prepareMeowz = tasks.register<PrepareMeowzAndroidBundle>("prepareMeowzAndroidBundle") {
     group = "build setup"
-    description = "Verify and unpack the pinned MeowZ Android Full release"
+    description = "Verify and unpack the pinned MeowZ Android Full bundle"
     releaseTag.set(meowzBundlePin.map { it.getProperty("releaseTag") })
     archiveSha256.set(meowzBundlePin.map { it.getProperty("archiveSha256") })
     arm64Preview.set(arm64CorePreview)
+    if (arm64CorePreview) {
+        kernelCommit.set(meowzBundlePin.map { it.getProperty("kernelCommit") })
+    }
     localArchive.set(layout.file(providers.gradleProperty("MEOWZ_ANDROID_ZIP").map { rootProject.file(it) }))
     bundleDirectory.set(layout.buildDirectory.dir("meowz/android-bundle"))
 }
@@ -218,7 +221,9 @@ tasks.named("clean").configure { dependsOn("cargoClean") }
 
 dependencies {
     api(project(":core-contract"))
-    api(project(":rusttier-perapp"))
+    val rustTierVersion: String by project.extra
+    api("org.rusttier:rusttier-android-sdk:$rustTierVersion")
+    api("org.rusttier:rusttier-android-perapp:$rustTierVersion")
     api(libs.androidx.core.ktx)
     api(libs.androidx.lifecycle.livedata.core.ktx)
     api(libs.androidx.preference)

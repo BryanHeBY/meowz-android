@@ -94,18 +94,30 @@ def native_libraries(apk, edition, abis, manifest, trial):
 
 
 def trial_bridge_identity():
-    # The Android adapter can track a newer source interface than the accepted
-    # native runtime. Never infer the capabilities of a .so from its Kotlin caller.
+    # Recheck the exact ZIP and Maven files that Gradle resolved. Reading a
+    # checked-out Kotlin file would say nothing about the distributed AAR.
+    from prepare_rusttier_sdk import BRIDGE, prepare
     reference = properties(ROOT / "gradle/android-upstreams.properties")
-    bridge = ROOT / "core/src/main/java/org/rusttier/android/RustTierHostedSession.kt"
-    digest = sha(bridge.read_bytes())
+    sdk = properties(ROOT / "gradle/rusttier-sdk.properties")
+    repo = prepare("arm64-v8a")
+    version = sdk["sdkVersion"]
+    base = repo / "org/rusttier/rusttier-android-sdk" / version
+    with ZipFile(base / f"rusttier-android-sdk-{version}-sources.jar") as archive:
+        digest = sha(archive.read(BRIDGE))
     require(digest == reference["rusttierReferenceBridge"], "Unreviewed RustTier hosted session source")
     return {"comparisonCommit": reference["rusttierMain"],
             "comparisonSdkTree": reference["rusttierAndroidSdkTree"],
+            "sdkZipSha256": sdk["arm64-v8a.zipSha256"],
+            "sdkRunId": sdk["runId"],
             "hostedSessionSha256": digest}
 
 
 def trial_identity(apk, pins):
+    sdk = properties(ROOT / "gradle/rusttier-sdk.properties")
+    require(all(pins[key] == sdk[key] for key in ("revision", "sdkVersion", "arm64-v8a.libRustTierOneJNI.so")),
+            "Trial and Kotlin SDK pins differ")
+    require(pins["revision"] == properties(ROOT / "gradle/android-upstreams.properties")["rusttierMain"],
+            "The Kotlin SDK and Hosted JNI must come from the same revision")
     package = "io/github/bryanheby/meowz/android"
     owner = (ROOT / f"core/src/main/java/{package}/bg/HostedVpnOwner.kt").read_text()
     ui = (ROOT / f"mobile/src/standard/java/{package}/ui/nav/RustTierTrialUiReceipt.kt").read_text()

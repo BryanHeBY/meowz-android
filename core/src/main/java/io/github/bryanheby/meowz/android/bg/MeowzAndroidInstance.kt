@@ -309,7 +309,7 @@ class MeowzAndroidInstance(profile: ClashProfile) {
     // while DNS-only metadata refreshes preserve the live egress epoch.
     internal fun hostedProxyRevision(): Long = physicalPaths?.proxyEgressEpoch ?: 0L
 
-    internal fun hostedProxyQueue(config: String, attachment: Long): org.rusttier.android.MeowzHostedPacketActor.ProxyQueue {
+    internal fun hostedProxyQueue(config: String, attachment: Long): MeowzHostedPacketActor.ProxyQueue {
         val revision = hostedProxyRevision()
         val ticket = checkNotNull(controllerEndpoint).authorizationHeader()
         val result = MeowzAndroidCore.nativeOpenHostedProxyPackets(config, ticket, attachment, blockAppUdp443)
@@ -317,7 +317,7 @@ class MeowzAndroidInstance(profile: ClashProfile) {
         check(result == 0) { "The MeowZ packet queue failed to start" }
         val wake = MeowzAndroidCore.nativeDupHostedProxyWakeFd(ticket, attachment)
         check(wake >= 0) { "The hosted packet queue did not issue a wake descriptor" }
-        return org.rusttier.android.MeowzHostedPacketActor.ProxyQueue(
+        return MeowzHostedPacketActor.ProxyQueue(
             ticket, attachment, revision, android.os.ParcelFileDescriptor.adoptFd(wake), ::hostedProxyRevision,
         )
     }

@@ -17,6 +17,7 @@ import java.net.Inet4Address
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -25,21 +26,14 @@ import org.json.JSONObject
 import org.rusttier.android.HostedAndroidInstallation
 import org.rusttier.android.HostedOpen
 import org.rusttier.android.HostedPhysicalLan
+import org.rusttier.android.HostedPortActor
+import org.rusttier.android.HostedPortActorLaneSlot
+import org.rusttier.android.HostedPortForwardingControl
+import org.rusttier.android.HostedPortReplyScope
 import org.rusttier.android.HostedPrefix
 import org.rusttier.android.HostedRouteOffer
-import org.rusttier.android.HostedPortActorLaneSlot
-import org.rusttier.android.HostedPortActor
-import org.rusttier.android.HostedPortForwardingControl
-import org.rusttier.android.HostedServiceForwardingLane
-import org.rusttier.android.HostedServiceForwardingWrite
-import org.rusttier.android.ServicePortWrite
-import org.rusttier.android.HostedPortReplyScope
-import org.rusttier.android.HostedPortSettingsObserver
 import org.rusttier.android.HostedRuntimeCallbacks
-import org.rusttier.android.MeowzHostedPacketActor
-import org.rusttier.android.MeowzHostedRouteReview
-import org.rusttier.android.MeowzHostedTunRoutes
-import org.rusttier.android.MeowzHostedUnderlay
+import org.rusttier.android.HostedServiceForwardingLane
 import org.rusttier.android.RustTierHostedSession
 import org.rusttier.android.hostedRoutePrefixes
 
@@ -53,7 +47,8 @@ internal class HostedVpnOwner(
     physicalLinks: LinkProperties,
     val networkId: ULong,
     val generation: Long,
-    private val portTransportReady: (HostedVpnOwner, HostedPortForwardingControl.Transport) -> Unit = { _, _ -> },
+    runId: String,
+    private val portTransportReady: (HostedVpnOwner, HostedPortForwardingControl.Transport) -> Job,
     private val routesChanged: (HostedVpnOwner) -> Unit,
     private val proxyRetired: (HostedVpnOwner, MeowzHostedPacketActor.ProxyQueue) -> Unit,
     private val invalidated: (HostedVpnOwner, Boolean) -> Unit,
@@ -67,10 +62,18 @@ internal class HostedVpnOwner(
     @Volatile private var packetActor: MeowzHostedPacketActor? = null
     @Volatile private var servicePortInstallation: HostedServicePortAttachment? = null
     @Volatile private var forwardingTransport: Pair<HostedServicePortAttachment, HostedPortForwardingControl.Transport>? = null
-    private val forwardingControl = HostedPortForwardingControl(
+    @Volatile private var portResumeJob: Job? = null
+    val forwardingControl = HostedPortForwardingControl(
         MeowzRustTierPortSettings.drafts, this, ::currentPortPreferenceTransport,
     )
-    private val portWithdrawals = HostedPortWithdrawals()
+    val portBindings = HostedPortBindings(runId, generation, networkId.toLong())
+
+    /** Null selection is valid only for the unique signed address of this network. */
+    fun portEntrance(selected: String?): String? {
+        val addresses = offer?.signedNetworks?.singleOrNull()?.takeIf { it.network == networkId }
+            ?.assigned?.map { it.substringBefore('/') }.orEmpty()
+        return if (selected == null) addresses.singleOrNull() else selected.takeIf { it in addresses }
+    }
     @Volatile private var parkingActor: MeowzHostedPacketActor? = null
     @Volatile private var offer: HostedRouteOffer? = null
     @Volatile private var installed = false
@@ -171,30 +174,9 @@ internal class HostedVpnOwner(
     fun currentPortPreferenceTransport(): HostedPortForwardingControl.Transport? =
         forwardingTransport?.takeIf { it.first === currentServicePortInstallation() }?.second
 
-    fun startLocalPortForwarding(sequence: Long, selection: HostedPortForwardingControl.Selection): String? =
-        forwardingControl.start(sequence, selection)
-
-    fun stopLocalPortForwarding() = forwardingControl.stop()
-
-    suspend fun enableLocalPortPreference(
-        sequence: Long,
-        selection: HostedPortForwardingControl.Selection,
-        expectedRevision: Long,
-        confirmedTransport: HostedPortForwardingControl.Transport,
-    ): String? = forwardingControl.enablePersistent(
-        sequence, selection, MeowzRustTierPortSettings.preferences, expectedRevision,
-        confirmedTransport = confirmedTransport,
-    )
-
-    suspend fun disableLocalPortPreference(expectedRevision: Long): String? =
-        HostedPortForwardingControl.disablePersistent(
-            MeowzRustTierPortSettings.preferences, expectedRevision, forwardingControl,
-        )
-
-    fun resumeLocalPortPreference(sequence: Long, ready: HostedPortForwardingControl.Transport) {
-        // An old actor notification must never start a later TUN on the same owner.
-        if (currentPortPreferenceTransport() !== ready) return
-        forwardingControl.resumePersistent(sequence, ready, MeowzRustTierPortSettings.preferences)
+    fun stopLocalPortForwarding() {
+        portResumeJob?.cancel()
+        forwardingControl.stop()
     }
 
     override fun currentThread(): Thread? =
@@ -208,9 +190,9 @@ internal class HostedVpnOwner(
     ): HostedPortActor.Reservation? {
         val reader = packetActor ?: return null
         val installedPort = currentServicePortInstallation() ?: return null
-        val plan = HostedPortActorLaneSlot.Plan<MeowzHostedPacketActor.ServiceLane>(
+        val plan = HostedPortActorLaneSlot.Plan(
             current = { packetActor === reader && currentServicePortInstallation() === installedPort },
-            open = { open()?.let(::PortLane) },
+            open = open,
             skip = skip,
             fence = fence,
             replyScope = replyScope,
@@ -226,26 +208,9 @@ internal class HostedVpnOwner(
         }
     }
 
-    private class PortLane(private val sdk: HostedServiceForwardingLane) : MeowzHostedPacketActor.ServiceLane {
-        override fun dispatch(): ServicePortWrite = when (sdk.dispatch()) {
-            HostedServiceForwardingWrite.Wrote -> ServicePortWrite.Wrote
-            HostedServiceForwardingWrite.Empty -> ServicePortWrite.Empty
-            HostedServiceForwardingWrite.WaitWritable -> ServicePortWrite.WaitWritable
-            HostedServiceForwardingWrite.Denied -> ServicePortWrite.Denied
-        }
-
-        override fun reply(packet: ByteArray) {
-            // The actor has already claimed the reply and will not fall back
-            // to ordinary egress on any SDK result.
-            sdk.reply(packet)
-        }
-
-        override fun close() = sdk.close()
-    }
-
     private fun invalidateLocalPortBindings() {
         forwardingTransport = null
-        forwardingControl.stop()
+        stopLocalPortForwarding()
         servicePortInstallation = null
     }
 
@@ -320,7 +285,7 @@ internal class HostedVpnOwner(
     suspend fun runManagementCommand(op: String, args: Any?, sequence: Long): String =
         management.command(op, args, sequence, networkId.toString(16).padStart(16, '0'))
 
-    fun snapshot(confirmedInstallation: Long?, observePeers: Boolean): String? {
+    suspend fun snapshot(confirmedInstallation: Long?, observePeers: Boolean): String? {
         val body = status ?: return null
         val native = runCatching { JSONObject(body) }.getOrNull() ?: return null
         if (!live.get() || native.optLong("selectionGeneration") != generation) return null
@@ -351,19 +316,21 @@ internal class HostedVpnOwner(
         fun isCurrentReader() = reader != null && packetActor === reader && localInstallation != null &&
             installation === localInstallation && live.get() && installed && parkingActor == null &&
             servicePortInstallation?.belongsTo(localInstallation) == true
-        val portSettings = currentHostedPortSettings(
-            generation, confirmedInstallation?.takeIf { ready }, ::isCurrentReader,
-            load = { MeowzRustTierPortSettings.drafts.load() },
-            read = forwardingControl::readback,
-            interfaceName = localInstallation?.interfaceName,
-            withdrawals = portWithdrawals,
-        )
+        val listener = portBindings.installation(confirmedInstallation)
+        val portSettings = if (ready && listener != null) withContext(Dispatchers.IO) {
+            portBindings.snapshot(
+                confirmedInstallation, ::isCurrentReader, MeowzRustTierPortSettings.preferences::load,
+                forwardingControl::readback, localInstallation?.interfaceName,
+            )
+        } else null
+        if (!live.get() || packetActor !== reader || installation !== localInstallation) return null
         return JSONObject().put("reviewNetwork", networkId.toString(16).padStart(16, '0'))
             .put("reviewRevision", review?.revision?.toString()).put("backend", "rusttier-one")
             .put("sdkVersion", "0.1.0").put("sdkSource", PRODUCT_TREE).put("sdkSourceArchiveSha256", RUSTTIER_ARCHIVE)
             .put("verifiedCurrentPrivateScope", true).put("fullNativeDiagnosticsEnabled", false)
             .put("controllerScopeReady", ready)
-            .put("hostedServicePort", portSettings)
+            .put("ownerListenerGeneration", listener)
+            .put("hostedServicePort", portSettings.takeIf { listener == portBindings.installation(confirmedInstallation) })
             .put("ownerAttachment", generation).put("ownerSelectionGeneration", generation).put("ownerPhysicalEpoch", generation)
             .put("ownerInstallationSequence", confirmedInstallation)
             .put("hostedMoonProbe", confirmedInstallation?.takeIf { ready && management.supportsMoonDiagnostics(it) }?.let {
@@ -467,8 +434,6 @@ internal class HostedVpnOwner(
                         bound
                     }, wake))
                 }) else null,
-                // A read-only observer. A staged SDK adapter enters through this actor's control lane.
-                portSettings = HostedPortSettingsObserver<ParcelFileDescriptor>(owner = this),
                 confirmServiceInstallation = {
                     // This callback already runs on the sole packet actor, with its original descriptor.
                     servicePortInstallation = portAttachment?.takeIf {
@@ -496,7 +461,11 @@ internal class HostedVpnOwner(
                     }
                     // This callback runs on the packet reader. Only enqueue a
                     // notification here; the service supplies the published sequence.
-                    forwardingTransport?.second?.let { portTransportReady(this, it) }
+                    forwardingTransport?.second?.let { transport ->
+                        val resume = portTransportReady(this, transport)
+                        portResumeJob = resume
+                        if (currentPortPreferenceTransport() !== transport) resume.cancel()
+                    }
                 },
             )
         } catch (_: IllegalStateException) {
@@ -664,7 +633,7 @@ internal class HostedVpnOwner(
     override fun writeHostedPacket(packet: ByteArray): Int = if (live.get()) packetActor?.writeHosted(packet) ?: -1 else -1
 
     companion object {
-        const val PRODUCT_TREE = "f2dde6f67b01aca791e158cc4c812e25ad500904"
-        const val RUSTTIER_ARCHIVE = "82a6308c586395e4934478e82222b57091f8d7e73bdcdb3646143497addc1fad"
+        const val PRODUCT_TREE = "f9cba944f5d4f2dbe3269704ac1e9334487f7752"
+        const val RUSTTIER_ARCHIVE = "094e0a3d9044bbf2ca6e7004b687d66571d92b16e4625a048df48f075a500155"
     }
 }
