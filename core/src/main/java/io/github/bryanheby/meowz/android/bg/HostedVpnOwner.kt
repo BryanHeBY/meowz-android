@@ -70,6 +70,7 @@ internal class HostedVpnOwner(
     private val forwardingControl = HostedPortForwardingControl(
         MeowzRustTierPortSettings.drafts, this, ::currentPortPreferenceTransport,
     )
+    private val portWithdrawals = HostedPortWithdrawals()
     @Volatile private var parkingActor: MeowzHostedPacketActor? = null
     @Volatile private var offer: HostedRouteOffer? = null
     @Volatile private var installed = false
@@ -355,6 +356,7 @@ internal class HostedVpnOwner(
             load = { MeowzRustTierPortSettings.drafts.load() },
             read = forwardingControl::readback,
             interfaceName = localInstallation?.interfaceName,
+            withdrawals = portWithdrawals,
         )
         return JSONObject().put("reviewNetwork", networkId.toString(16).padStart(16, '0'))
             .put("reviewRevision", review?.revision?.toString()).put("backend", "rusttier-one")
