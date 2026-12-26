@@ -27,6 +27,13 @@ import org.rusttier.android.HostedMoonSnapshot
 import kotlinx.coroutines.delay
 import java.util.concurrent.atomic.AtomicReference
 
+// The Android picker uses whole seconds. Check before converting to milliseconds
+// so an out-of-range duration can never overflow or silently shorten a measurement.
+// RT validates each direction independently in PeerSpeedTestOptions.
+private const val MAX_MOON_SECONDS = 10
+fun hostedMoonDurationMs(seconds: Int): Int? =
+    seconds.takeIf { it in 1..MAX_MOON_SECONDS }?.times(1_000)
+
 /** Management requests belong to the same hosted owner as the installed packet reader. */
 // Only constructed behind RustTierHostedSession.open's SDK_INT >= 33 gate.
 @android.annotation.SuppressLint("NewApi")
@@ -596,7 +603,7 @@ internal class HostedPeerMoonManagement(
                 }
                 else -> return null
             }
-            return ms.takeIf { it in 1_000..15_000 }
+            return ms.takeIf { it in 1_000..(MAX_MOON_SECONDS * 1_000) }
         }
     }
 }

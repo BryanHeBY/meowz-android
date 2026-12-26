@@ -15,6 +15,7 @@ import io.github.bryanheby.meowz.android.bg.BaseService
 import io.github.bryanheby.meowz.android.bg.HostedAppCaptureIssue
 import io.github.bryanheby.meowz.android.bg.VpnService
 import io.github.bryanheby.meowz.android.bg.hostedAppCaptureIssues
+import io.github.bryanheby.meowz.android.bg.hostedMoonDurationMs
 import io.github.bryanheby.meowz.android.boot.StartOnBoot
 import io.github.bryanheby.meowz.android.core.BuildConfig
 import io.github.bryanheby.meowz.android.preference.MeowzRustTierPortSettings
@@ -812,7 +813,7 @@ class MeowzRustTierHost(
             authority = authority,
             target = HostedMoonTarget(moon.world, revision, moon.endpoint.root, moon.endpoint.url),
             action = HostedMoonAction.Both,
-            durationMs = seconds.coerceIn(1, 15) * 1_000,
+            durationMs = hostedMoonDurationMs(seconds) ?: return unavailable(),
         )
         lastProgressSequence = 0L
         _speedTestState.value = PeerSpeedState(target = target, token = request.id, running = true)

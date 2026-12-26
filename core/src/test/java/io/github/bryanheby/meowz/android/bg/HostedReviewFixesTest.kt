@@ -64,6 +64,21 @@ class HostedReviewFixesTest {
     }
 
     @Test
+    fun moonPickerAndBinderAgreeOnTheNativePerDirectionLimit() {
+        for (seconds in listOf(1, 2, 5, 10)) {
+            val millis = hostedMoonDurationMs(seconds)
+            assertEquals(seconds * 1_000, millis)
+            assertEquals(millis, HostedPeerMoonManagement.parseMoonDurationMs(JSONObject().put("durationMs", millis)))
+        }
+        for (seconds in listOf(Int.MIN_VALUE, 0, 11, 15, Int.MAX_VALUE)) {
+            assertNull(hostedMoonDurationMs(seconds))
+        }
+        for (millis in listOf(10_001, 15_000, Long.MAX_VALUE)) {
+            assertNull(HostedPeerMoonManagement.parseMoonDurationMs(JSONObject().put("durationMs", millis)))
+        }
+    }
+
+    @Test
     fun parseMoonDurationMsAcceptsConfiguredDurationsAndRejectsInvalidValues() {
         assertEquals(1_000, HostedPeerMoonManagement.parseMoonDurationMs(JSONObject()))
         assertEquals(2_000, HostedPeerMoonManagement.parseMoonDurationMs(JSONObject().put("durationMs", 2_000)))
