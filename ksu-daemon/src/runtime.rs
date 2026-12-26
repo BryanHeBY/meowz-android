@@ -25,7 +25,7 @@ use meowz_config::rule_provider::RuleProvider;
 use meowz_config::rule_provider_refresh::RefreshSupervisor;
 use meowz_listener::mixed::MixedListener;
 use meowz_listener::tproxy::{
-    bind_tcp_with_options, TProxyListener, TproxyFirewall, BLOCK_UDP_443, DNS_HIJACK,
+    bind_tcp_with_options, TProxyListener, TproxyFirewall, UidFilter, BLOCK_UDP_443, DNS_HIJACK,
 };
 use meowz_listener::tun::embedded::{self as tun_embedded, Forwarding as TunForwarding};
 use meowz_listener::tun::{TunListenerConfig, TunRouteScope, TunStack};
@@ -50,10 +50,10 @@ use crate::config_patch::{
     DnsUpstreams, TunAddressPlan,
 };
 use crate::protocol::{
-    ByteTotalsDto, KsuActualPortsDto, KsuCapabilitiesDto, KsuDnsApplyResponse, KsuProbeRequest,
-    KsuProxyMode, KsuRuntimeDto, KsuServiceState, KsuSessionStatsDto, KsuSettingsDto,
-    KsuSettingsPatch, KsuStatusResponse, KsuSubscriptionUserInfoDto, KsuTrafficSummaryDto,
-    KsuTunAddressesDto, DAEMON_VERSION, ENGINE_VERSION,
+    ByteTotalsDto, KsuActualPortsDto, KsuCapabilitiesDto, KsuDnsApplyResponse, KsuPerAppDto,
+    KsuProbeRequest, KsuProxyMode, KsuRuntimeDto, KsuServiceState, KsuSessionStatsDto,
+    KsuSettingsDto, KsuSettingsPatch, KsuStatusResponse, KsuSubscriptionUserInfoDto,
+    KsuTrafficSummaryDto, KsuTunAddressesDto, DAEMON_VERSION, ENGINE_VERSION,
 };
 use crate::storage::{now_millis, DaemonConfig, Store, StoreError};
 
@@ -252,6 +252,31 @@ pub(crate) async fn wait_tun_ready(
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct InstalledApps {
+    policy: KsuPerAppDto,
+    filter: UidFilter,
+}
+
+impl InstalledApps {
+    fn apply(
+        &mut self,
+        desired: &KsuPerAppDto,
+        filter: UidFilter,
+        update: impl FnOnce(&UidFilter) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        // Advance only after both families accepted this precise UID set.
+        update(&filter)?;
+        self.filter = filter;
+        self.policy = desired.clone();
+        Ok(())
+    }
+
+    fn is_current(&self, packages: &PackageUidCache) -> bool {
+        build_per_app_policy(&self.policy, packages).is_ok_and(|(filter, _)| filter == self.filter)
+    }
+}
+
 struct RunningHandle {
     run_id: String,
     profile_id: i64,
@@ -271,6 +296,7 @@ struct RunningHandle {
     dns_proxy_checks: meowz_config::DnsProxyChecks,
     dns_revision: Mutex<u64>,
     network_generation: u64,
+    installed_apps: InstalledApps,
     tproxy_firewall: Option<TproxyFirewall>,
     tun_guard: Option<KernelTunGuard>,
     system_proxy_guard: Option<SystemProxyGuard>,
@@ -391,6 +417,7 @@ impl EngineManager {
             .store
             .get_profile(profile_id)?
             .ok_or_else(|| anyhow!("Profile {profile_id} not found"))?;
+        build_per_app_policy(&stored.settings.per_app, &self.packages)?;
         let global_ov = self.store.load_override(None)?;
         let profile_ov = self.store.load_override(Some(profile.id))?;
         let effective_ov = profile_ov.with_inherited(&global_ov);
@@ -447,6 +474,12 @@ impl EngineManager {
         patch: KsuSettingsPatch,
     ) -> std::result::Result<KsuStatusResponse, StoreError> {
         let _guard = self.lifecycle_lock.lock().await;
+        let policy = patch
+            .per_app
+            .as_ref()
+            .map(|policy| build_per_app_policy(policy, &self.packages))
+            .transpose()
+            .map_err(|e| StoreError::InvalidInput(format!("Per-app policy unresolved: {e}")))?;
         let (updated, prev) = self.store.patch_settings(patch)?;
         let next = &updated.settings;
         {
@@ -468,7 +501,14 @@ impl EngineManager {
                 || prev.allow_lan != next.allow_lan
                 || prev.system_proxy_auto_set != next.system_proxy_auto_set
                 || prev.tun_address_plan != next.tun_address_plan
-                || (prev.per_app != next.per_app && next.mode == KsuProxyMode::Tun);
+                || (next.mode == KsuProxyMode::Tun
+                    && policy.as_ref().is_some_and(|(filter, _)| {
+                        prev.per_app != next.per_app
+                            || self.running.try_lock().map_or(true, |run| {
+                                run.as_ref()
+                                    .is_none_or(|h| h.installed_apps.filter != *filter)
+                            })
+                    }));
             if restart_needed {
                 self.stop_locked().await;
                 if let Err(err) = self.start_locked(Some(pid)).await {
@@ -483,27 +523,36 @@ impl EngineManager {
                         let mode = parse_tunnel_mode(next.route_mode.as_deref());
                         handle.tunnel.set_mode(mode);
                     }
-                    if prev.per_app != next.per_app {
-                        let (uid_filter, bypass_pred) =
-                            build_per_app_policy(&next.per_app, &self.packages);
-                        handle.tunnel.set_direct_bypass_predicate(bypass_pred);
-                        if handle.actual_mode == KsuProxyMode::Tproxy {
-                            if let Some(fw) = handle.tproxy_firewall.as_mut() {
-                                let plan = build_tproxy_firewall_plan(
-                                    &self.daemon_cfg,
-                                    next.tproxy_port,
-                                    handle.use_v6,
-                                    &handle.effective_flags,
-                                    uid_filter,
-                                );
-                                if let Err(err) = fw.update(plan) {
-                                    let msg = format!("live TPROXY firewall update failed: {err}");
-                                    warn!("{msg}");
-                                    let mut snap = self.runtime_state.write();
-                                    snap.last_error = Some(msg.clone());
-                                    snap.last_error_code = Some("apply_failed".into());
-                                    apply_error = Some(msg);
+                    if let Some((filter, predicate)) = policy {
+                        let result = handle
+                            .installed_apps
+                            .apply(&next.per_app, filter, |filter| {
+                                if handle.actual_mode == KsuProxyMode::Tproxy {
+                                    let fw = handle.tproxy_firewall.as_mut().ok_or_else(|| {
+                                        std::io::Error::other("Firewall unavailable")
+                                    })?;
+                                    fw.update(build_tproxy_firewall_plan(
+                                        &self.daemon_cfg,
+                                        next.tproxy_port,
+                                        handle.use_v6,
+                                        &handle.effective_flags,
+                                        filter.clone(),
+                                    ))?;
                                 }
+                                Ok(())
+                            });
+                        let mut snap = self.runtime_state.write();
+                        if let Err(err) = result {
+                            let msg = format!("live TPROXY firewall update failed: {err}");
+                            warn!("{msg}");
+                            snap.last_error = Some(msg.clone());
+                            snap.last_error_code = Some("apply_failed".into());
+                            apply_error = Some(msg);
+                        } else {
+                            handle.tunnel.set_direct_bypass_predicate(predicate);
+                            if snap.last_error_code.as_deref() == Some("apply_failed") {
+                                snap.last_error = None;
+                                snap.last_error_code = None;
                             }
                         }
                     }
@@ -639,6 +688,11 @@ impl EngineManager {
         settings: &KsuSettingsDto,
         run_id: String,
     ) -> Result<RunningHandle> {
+        let (uid_filter, bypass_pred) = build_per_app_policy(&settings.per_app, &self.packages)?;
+        let installed_apps = InstalledApps {
+            policy: settings.per_app.clone(),
+            filter: uid_filter.clone(),
+        };
         let global_ov = self.store.load_override(None)?;
         let profile_ov = self.store.load_override(Some(profile.id))?;
         let effective_ov = profile_ov.with_inherited(&global_ov);
@@ -769,7 +823,6 @@ impl EngineManager {
         tunnel.set_tcp_idle_timeout(config.general.tcp_idle_timeout);
         tunnel.set_process_lookup_mode(config.general.find_process_mode);
 
-        let (uid_filter, bypass_pred) = build_per_app_policy(&settings.per_app, &self.packages);
         tunnel.set_direct_bypass_predicate(bypass_pred);
 
         tunnel.update_routing(
@@ -843,6 +896,9 @@ impl EngineManager {
         // Use an async block so `?` inside any branch always flows into the
         // centralized rollback block below instead of returning early.
         let setup_res: Result<()> = async {
+            if !installed_apps.is_current(&self.packages) {
+                return Err(anyhow!("Package UID mapping changed during startup"));
+            }
             match settings.mode {
                 KsuProxyMode::Tproxy => {
                     let mixed_tcp = if settings.mixed_port > 0 {
@@ -1113,6 +1169,7 @@ impl EngineManager {
         {
             let mgr = Arc::clone(self);
             let sampler_tunnel = tunnel.clone();
+            let sampler_run_id = run_id.clone();
             let sampler_stop = stop_token.clone();
             let accountant = Arc::clone(&traffic_accountant);
             let meter = Arc::clone(&session_meter);
@@ -1131,6 +1188,25 @@ impl EngineManager {
                         biased;
                         () = sampler_stop.cancelled() => break,
                         _ = tick.tick() => {
+                            // Retire this run if an uninstall/reinstall invalidated its UID rules.
+                            let stale = mgr.running.try_lock().is_ok_and(|running| running.as_ref().is_some_and(|h| {
+                                h.run_id == sampler_run_id && !h.installed_apps.is_current(&mgr.packages)
+                            }));
+                            if stale {
+                                let mgr = Arc::clone(&mgr);
+                                let id = sampler_run_id.clone();
+                                tokio::spawn(async move {
+                                    let _guard = mgr.lifecycle_lock.lock().await;
+                                    if mgr.running.lock().await.as_ref().is_some_and(|h| {
+                                        h.run_id == id && !h.installed_apps.is_current(&mgr.packages)
+                                    }) {
+                                        mgr.stop_locked().await;
+                                        let mut snap = mgr.runtime_state.write();
+                                        snap.last_error = Some("Package UID mapping changed or unavailable, reconnect to revalidate".into());
+                                        snap.last_error_code = Some("package_mapping_changed".into());
+                                    }
+                                });
+                            }
                             let (tx_raw, rx_raw) = sampler_tunnel.statistics().snapshot();
                             let tx = u64::try_from(tx_raw).unwrap_or(0);
                             let rx = u64::try_from(rx_raw).unwrap_or(0);
@@ -1203,6 +1279,7 @@ impl EngineManager {
             dns_proxy_checks,
             dns_revision: Mutex::new(1),
             network_generation: 1,
+            installed_apps,
             tproxy_firewall,
             tun_guard,
             system_proxy_guard,
@@ -1898,6 +1975,40 @@ fn spawn_scoped_mixed_listener(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_firewall_update_does_not_advance_installed_uids_or_skip_same_value_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("packages.list");
+        std::fs::write(&path, "test.package 12345").unwrap();
+        let packages = PackageUidCache::new(&path);
+        let desired = KsuPerAppDto {
+            mode: "bypass".into(),
+            packages: vec!["test.package".into()],
+        };
+        let mut apps = InstalledApps {
+            policy: KsuPerAppDto::default(),
+            filter: UidFilter::All,
+        };
+        let mut calls = 0;
+        for attempt in 1..=2 {
+            let (filter, _) = build_per_app_policy(&desired, &packages).unwrap();
+            let res = apps.apply(&desired, filter, |_| {
+                calls += 1;
+                if calls == 1 {
+                    Err(std::io::Error::other("fault"))
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(res.is_ok(), attempt == 2);
+            assert_eq!(apps.policy == desired, attempt == 2);
+        }
+        assert_eq!(calls, 2);
+        assert!(apps.is_current(&packages));
+        std::fs::write(&path, "test.package 12346").unwrap();
+        assert!(!apps.is_current(&packages));
+    }
 
     #[tokio::test]
     async fn wait_tun_ready_succeeds_only_on_explicit_signal() {

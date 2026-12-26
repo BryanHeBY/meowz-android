@@ -490,7 +490,12 @@ impl Store {
                 )));
             }
             let mut pkgs = per_app.packages;
-            pkgs.retain(|p| !p.trim().is_empty());
+            if pkgs
+                .iter()
+                .any(|pkg| pkg.is_empty() || pkg.chars().any(char::is_whitespace))
+            {
+                return Err(StoreError::InvalidInput("Invalid perApp package".into()));
+            }
             pkgs.sort();
             pkgs.dedup();
             next.per_app = crate::protocol::KsuPerAppDto {

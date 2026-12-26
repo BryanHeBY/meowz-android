@@ -16,7 +16,6 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Instant;
 
 use anyhow::{bail, Result};
 use async_trait::async_trait;
@@ -118,7 +117,6 @@ struct PackagesSnapshot {
     stamp: Option<(u64, u64, i64, i64)>,
     pkg_to_uid: HashMap<String, u32>,
     uid_to_pkg: HashMap<u32, String>,
-    last_check: Option<Instant>,
 }
 
 pub struct PackageUidCache {
@@ -138,49 +136,50 @@ impl PackageUidCache {
         }
     }
 
-    fn refresh_if_needed(&self, snap: &mut PackagesSnapshot) {
-        if snap
-            .last_check
-            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2))
-        {
-            return;
+    // Never reuse a snapshot after a failed read, including within the same
+    // second. PackageManager replaces packages.list on install/uninstall.
+    fn refresh_if_needed(&self, snap: &mut PackagesSnapshot, force: bool) -> Result<()> {
+        let stamp = file_stamp(&std::fs::symlink_metadata(&self.path)?);
+        if !force && snap.stamp == Some(stamp) {
+            return Ok(());
         }
-        snap.last_check = Some(Instant::now());
-        let Ok(meta) = std::fs::metadata(&self.path) else {
-            return;
-        };
-        let stamp = file_stamp(&meta);
-        if snap.stamp == Some(stamp) {
-            return;
+        let contents = read_text_nofollow(&self.path)?;
+        if stamp != file_stamp(&std::fs::symlink_metadata(&self.path)?) {
+            bail!("packages.list changed during resolution");
         }
-        let Ok(contents) = std::fs::read_to_string(&self.path) else {
-            return;
+        let (pkg_to_uid, uid_to_pkg) = parse_packages_list(&contents)?;
+        *snap = PackagesSnapshot {
+            stamp: Some(stamp),
+            pkg_to_uid,
+            uid_to_pkg,
         };
-        let (pkg_to_uid, uid_to_pkg) = parse_packages_list(&contents);
-        snap.stamp = Some(stamp);
-        snap.pkg_to_uid = pkg_to_uid;
-        snap.uid_to_pkg = uid_to_pkg;
+        Ok(())
     }
 
     pub fn uid_for_package(&self, package: &str) -> Option<u32> {
         let mut snap = self.inner.lock();
-        self.refresh_if_needed(&mut snap);
+        self.refresh_if_needed(&mut snap, false).ok()?;
         snap.pkg_to_uid.get(package).copied()
     }
 
     pub fn package_for_uid(&self, uid: u32) -> Option<String> {
         let app_id = uid % 100_000;
         let mut snap = self.inner.lock();
-        self.refresh_if_needed(&mut snap);
+        self.refresh_if_needed(&mut snap, false).ok()?;
         snap.uid_to_pkg.get(&app_id).cloned()
     }
 
-    pub fn resolve_packages(&self, packages: &[String]) -> HashSet<u32> {
+    pub fn resolve_packages(&self, packages: &[String]) -> Result<HashSet<u32>> {
         let mut snap = self.inner.lock();
-        self.refresh_if_needed(&mut snap);
+        self.refresh_if_needed(&mut snap, true)?;
         packages
             .iter()
-            .filter_map(|pkg| snap.pkg_to_uid.get(pkg).copied())
+            .map(|pkg| {
+                snap.pkg_to_uid
+                    .get(pkg)
+                    .copied()
+                    .ok_or_else(|| anyhow::anyhow!("Package not installed: {pkg}"))
+            })
             .collect()
     }
 }
@@ -189,22 +188,27 @@ fn file_stamp(meta: &Metadata) -> (u64, u64, i64, i64) {
     (meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec())
 }
 
-pub fn parse_packages_list(contents: &str) -> (HashMap<String, u32>, HashMap<u32, String>) {
+fn parse_packages_list(contents: &str) -> Result<(HashMap<String, u32>, HashMap<u32, String>)> {
     let mut pkg_to_uid = HashMap::new();
     let mut uid_to_pkg = HashMap::new();
     for line in contents.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
         let mut parts = line.split_whitespace();
         let (Some(pkg), Some(uid_str)) = (parts.next(), parts.next()) else {
-            continue;
+            bail!("Malformed packages.list row");
         };
-        let Ok(uid) = uid_str.parse::<u32>() else {
-            continue;
-        };
-        let app_id = uid % 100_000;
-        pkg_to_uid.insert(pkg.to_owned(), app_id);
+        let app_id = uid_str.parse::<u32>()? % 100_000;
+        if pkg_to_uid
+            .insert(pkg.to_owned(), app_id)
+            .is_some_and(|old| old != app_id)
+        {
+            bail!("Ambiguous package UID in packages.list");
+        }
         uid_to_pkg.entry(app_id).or_insert_with(|| pkg.to_owned());
     }
-    (pkg_to_uid, uid_to_pkg)
+    Ok((pkg_to_uid, uid_to_pkg))
 }
 
 // -----------------------------------------------------------------------------
@@ -490,11 +494,17 @@ fn parse_proc_ip(hex: &str) -> Option<IpAddr> {
 pub fn build_per_app_policy(
     per_app: &KsuPerAppDto,
     packages: &PackageUidCache,
-) -> (UidFilter, Option<DirectBypassPredicate>) {
-    if per_app.packages.is_empty() {
-        return (UidFilter::All, None);
+) -> Result<(UidFilter, Option<DirectBypassPredicate>)> {
+    if !["proxy", "bypass"]
+        .iter()
+        .any(|mode| per_app.mode.eq_ignore_ascii_case(mode))
+    {
+        bail!("Invalid per-app mode");
     }
-    let resolved_uids: Arc<HashSet<u32>> = Arc::new(packages.resolve_packages(&per_app.packages));
+    if per_app.packages.is_empty() {
+        return Ok((UidFilter::All, None));
+    }
+    let resolved_uids: Arc<HashSet<u32>> = Arc::new(packages.resolve_packages(&per_app.packages)?);
     let pkg_set: Arc<HashSet<String>> = Arc::new(per_app.packages.iter().cloned().collect());
     let mut sorted: Vec<u32> = resolved_uids.iter().copied().collect();
     sorted.sort_unstable();
@@ -511,7 +521,7 @@ pub fn build_per_app_policy(
             }
             !meta.process.is_empty() && pkgs.contains(meta.process.as_str())
         });
-        (UidFilter::Exclude(ranges), Some(predicate))
+        Ok((UidFilter::Exclude(ranges), Some(predicate)))
     } else {
         let uids = Arc::clone(&resolved_uids);
         let pkgs = Arc::clone(&pkg_set);
@@ -522,9 +532,9 @@ pub fn build_per_app_policy(
             if !meta.process.is_empty() {
                 return !pkgs.contains(meta.process.as_str());
             }
-            false
+            true // unknown owners cannot opt into an allow list
         });
-        (UidFilter::Allow(ranges), Some(predicate))
+        Ok((UidFilter::Allow(ranges), Some(predicate)))
     }
 }
 
@@ -944,7 +954,11 @@ pub fn build_tproxy_firewall_plan_with_bypass(
     extra_cidrs_v4: &[Ipv4Net],
     extra_cidrs_v6: &[Ipv6Net],
 ) -> TproxyFirewallPlan {
-    let block_ports = if flags.dns_hijacking {
+    // Both upstream backends process DNS, DoT and fake-IP shortcuts before
+    // their UID filter. With a restricted policy, let the normal filtered
+    // path handle those destinations instead of capturing exempt apps.
+    let unrestricted = matches!(uid_filter, UidFilter::All);
+    let block_ports = if unrestricted && flags.dns_hijacking {
         vec![(L4Proto::Tcp, 853)]
     } else {
         Vec::new()
@@ -956,10 +970,10 @@ pub fn build_tproxy_firewall_plan_with_bypass(
         intercept_mark: (cfg.intercept_mark, cfg.intercept_mark),
         route_table: cfg.route_table,
         route_rule_priority: cfg.route_rule_priority,
-        dns_hijack: flags.dns_hijacking,
+        dns_hijack: unrestricted && flags.dns_hijacking,
         block_ports,
-        fake_ip_v4: flags.fake_ip_v4,
-        fake_ip_v6: flags.fake_ip_v6,
+        fake_ip_v4: flags.fake_ip_v4.filter(|_| unrestricted),
+        fake_ip_v6: flags.fake_ip_v6.filter(|_| unrestricted),
         bypass_ifaces,
         bypass_cidrs_v4: merge_cidrs_v4(
             default_bypass_cidrs_v4(),
@@ -1029,29 +1043,33 @@ pub fn render_tun_iptables_script(
         let normalized = iface.replace('*', "+");
         script.push_str(&format!("-A {chain} -o {normalized} -j RETURN\n"));
     }
-    if let Some(fake_ip) = if v6 {
-        flags.fake_ip_v6.map(|n| n.to_string())
-    } else {
-        flags.fake_ip_v4.map(|n| n.to_string())
-    } {
-        script.push_str(&format!(
-            "-A {chain} -d {fake_ip} -j MARK --set-xmark 0x{imark:x}/0x{imark:x}\n"
-        ));
-        script.push_str(&format!("-A {chain} -d {fake_ip} -j RETURN\n"));
-    }
-    if flags.dns_hijacking {
-        if v6 {
-            script.push_str(&format!("-A {chain} -d fe80::/10 -j RETURN\n"));
-            script.push_str(&format!("-A {chain} -d ff00::/8 -j RETURN\n"));
+    // Match the TPROXY plan: early shortcuts are global in scope.
+    let unrestricted = matches!(uid_filter, UidFilter::All);
+    if unrestricted {
+        if let Some(fake_ip) = if v6 {
+            flags.fake_ip_v6.map(|n| n.to_string())
         } else {
-            script.push_str(&format!("-A {chain} -d 224.0.0.0/4 -j RETURN\n"));
-            script.push_str(&format!("-A {chain} -d 255.255.255.255/32 -j RETURN\n"));
-        }
-        for proto in ["udp", "tcp"] {
+            flags.fake_ip_v4.map(|n| n.to_string())
+        } {
             script.push_str(&format!(
+                "-A {chain} -d {fake_ip} -j MARK --set-xmark 0x{imark:x}/0x{imark:x}\n"
+            ));
+            script.push_str(&format!("-A {chain} -d {fake_ip} -j RETURN\n"));
+        }
+        if flags.dns_hijacking {
+            if v6 {
+                script.push_str(&format!("-A {chain} -d fe80::/10 -j RETURN\n"));
+                script.push_str(&format!("-A {chain} -d ff00::/8 -j RETURN\n"));
+            } else {
+                script.push_str(&format!("-A {chain} -d 224.0.0.0/4 -j RETURN\n"));
+                script.push_str(&format!("-A {chain} -d 255.255.255.255/32 -j RETURN\n"));
+            }
+            for proto in ["udp", "tcp"] {
+                script.push_str(&format!(
                 "-A {chain} -p {proto} --dport 53 -j MARK --set-xmark 0x{imark:x}/0x{imark:x}\n"
             ));
-            script.push_str(&format!("-A {chain} -p {proto} --dport 53 -j RETURN\n"));
+                script.push_str(&format!("-A {chain} -p {proto} --dport 53 -j RETURN\n"));
+            }
         }
     }
     // Clear intercept_mask on reflected loopback traffic before returning so
@@ -1069,7 +1087,7 @@ pub fn render_tun_iptables_script(
             script.push_str(&format!("-A {chain} -d {cidr} -j RETURN\n"));
         }
     }
-    if flags.dns_hijacking {
+    if unrestricted && flags.dns_hijacking {
         script.push_str(&format!("-A {chain} -p tcp --dport 853 -j DROP\n"));
     }
     script.push_str(&format!("-A {chain} -m owner --uid-owner 0 -j RETURN\n"));
@@ -2649,6 +2667,89 @@ mod tests {
     }
 
     #[test]
+    fn cache_never_authorizes_previous_install_even_during_refresh_interval() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("packages.list");
+        std::fs::write(&path, "app.a 10123\n").unwrap();
+        let cache = PackageUidCache::new(&path);
+        assert_eq!(cache.uid_for_package("app.a"), Some(10123));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(cache.uid_for_package("app.a"), None);
+        std::fs::write(&path, "app.a 10124\n").unwrap();
+        assert_eq!(cache.uid_for_package("app.a"), Some(10124));
+    }
+
+    #[test]
+    fn filtered_plans_never_intercept_dns_or_fake_ip_before_uid_checks() {
+        let flags = EffectiveRuntimeFlags {
+            dns_hijacking: true,
+            block_udp_443: false,
+            ipv6_enabled: true,
+            fake_ip_v4: Some("28.0.0.0/8".parse().unwrap()),
+            fake_ip_v6: Some("fc00::/64".parse().unwrap()),
+            require_geoip: false,
+            dns_proxy_checks: meowz_config::DnsProxyChecks::None,
+        };
+        let cfg = DaemonConfig::default();
+        for filter in [
+            UidFilter::Exclude(vec![(10123, 10123)]),
+            UidFilter::Allow(vec![(10124, 10124)]),
+        ] {
+            let plan = build_tproxy_firewall_plan_with_bypass(
+                &cfg,
+                7893,
+                true,
+                &flags,
+                filter.clone(),
+                vec![],
+                &[],
+                &[],
+            );
+            assert_eq!(plan.uid_filter, filter);
+            assert!(!plan.dns_hijack && plan.block_ports.is_empty());
+            assert!(plan.fake_ip_v4.is_none() && plan.fake_ip_v6.is_none());
+            for v6 in [false, true] {
+                let script = render_tun_iptables_script(v6, &cfg, &flags, &filter, &[], &[], &[]);
+                assert!(!script.contains("--dport 53") && !script.contains("--dport 853"));
+                assert!(script.contains("--uid-owner 101"));
+                assert!(!script.contains("/8 -j MARK") && !script.contains("/64 -j MARK"));
+            }
+        }
+    }
+
+    #[test]
+    fn per_app_requires_a_complete_current_package_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("packages.list");
+        let cache = PackageUidCache::new(&path);
+        for mode in ["proxy", "bypass"] {
+            let mut policy = KsuPerAppDto {
+                mode: mode.into(),
+                packages: vec![],
+            };
+            assert_eq!(
+                build_per_app_policy(&policy, &cache).unwrap().0,
+                UidFilter::All
+            );
+            policy.packages = vec!["app.a".into(), "app.b".into()];
+            assert!(build_per_app_policy(&policy, &cache).is_err());
+            for bad in [
+                "",
+                "app.a 10001",
+                "app.a 10001\napp.b x",
+                "app.a 10001\napp.b 10002\napp.a 10003",
+            ] {
+                std::fs::write(&path, bad).unwrap();
+                assert!(build_per_app_policy(&policy, &cache).is_err());
+            }
+            std::fs::write(&path, "app.a 10001\napp.b 10002").unwrap();
+            assert!(build_per_app_policy(&policy, &cache).is_ok());
+            std::fs::remove_file(&path).unwrap();
+            assert!(build_per_app_policy(&policy, &cache).is_err());
+        }
+    }
+
+    #[test]
     fn packages_list_and_per_app_policy_work_with_multi_user_uids() {
         let dir = tempfile::tempdir().unwrap();
         let pkg_list = dir.path().join("packages.list");
@@ -2671,7 +2772,8 @@ mod tests {
                 packages: vec!["com.example.allowed".into()],
             },
             &cache,
-        );
+        )
+        .unwrap();
         assert_eq!(filter_allow, UidFilter::Allow(vec![(10123, 10123)]));
         let pred = pred_allow.unwrap();
         let mut meta = meowz_common::Metadata {
@@ -2688,7 +2790,8 @@ mod tests {
                 packages: vec!["com.example.blocked".into()],
             },
             &cache,
-        );
+        )
+        .unwrap();
         assert_eq!(filter_excl, UidFilter::Exclude(vec![(10456, 10456)]));
         let pred = pred_excl.unwrap();
         meta.uid = Some(110456);
