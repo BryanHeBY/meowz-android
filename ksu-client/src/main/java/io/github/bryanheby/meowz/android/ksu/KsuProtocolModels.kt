@@ -71,6 +71,7 @@ data class KsuRuntimeDto(
     val tunAddresses: KsuTunAddressesDto? = null,
     val lastError: String? = null,
     val lastErrorCode: String? = null,
+    val pendingCleanup: List<String> = emptyList(),
 ) {
     fun toServiceState(): ServiceState = when (state.lowercase()) {
         "idle" -> ServiceState.Idle
@@ -191,6 +192,8 @@ data class KsuStatusResponse(
         capabilities = capabilities.toModel(),
         lastError = runtime.lastError,
         lastErrorCode = runtime.lastErrorCode,
+        pendingCleanup = runtime.pendingCleanup,
+        selectedProfileId = selectedProfileId,
     )
 
     fun toVpnLifecycle(binding: Long, socketPath: String): VpnLifecycle = VpnLifecycle(
@@ -298,6 +301,7 @@ data class KsuRefreshRequest(val onlyIfUnedited: Boolean = false)
 data class KsuRefreshResponse(
     val result: String = "Skipped",
     val profile: KsuProfileDto? = null,
+    val outcome: String? = null,
 ) {
     fun toRefresh(): SubscriptionRefresh =
         SubscriptionRefresh.entries.firstOrNull { it.name.equals(result, ignoreCase = true) }
@@ -305,7 +309,19 @@ data class KsuRefreshResponse(
 }
 
 @Serializable
-data class KsuUpdateYamlRequest(val yamlContent: String)
+data class KsuUpdateYamlRequest(
+    val yamlContent: String,
+    val expectedYaml: String,
+    val expectedUrl: String,
+    val expectedLastUpdated: Long,
+)
+
+@Serializable
+data class KsuRevertYamlRequest(
+    val expectedYaml: String,
+    val expectedUrl: String,
+    val expectedLastUpdated: Long,
+)
 
 @Serializable
 data class KsuSelectedProxyRequest(val proxyName: String)
@@ -343,10 +359,11 @@ data class KsuDnsSavedResponse(
 data class KsuDnsApplyRequest(
     val settingsJson: String,
     val selectedProfileId: Long,
+    val expectedRunId: String,
 )
 
 @Serializable
-data class KsuDnsApplyResponse(val issue: String? = null)
+data class KsuDnsApplyResponse(val issue: String? = null, val outcome: String? = null)
 
 @Serializable
 data class KsuDnsStatusResponse(val statusJson: String? = null)
@@ -363,14 +380,15 @@ data class KsuProbeRequest(
 )
 
 @Serializable
-data class KsuDailyTotalsDto(val tx: Long = 0, val rx: Long = 0) {
+data class KsuDailyTotalsDto(val tx: Long, val rx: Long) {
+    init { require(tx >= 0 && rx >= 0) }
     fun toModel(): TrafficTotals = TrafficTotals(tx, rx)
 }
 
 @Serializable
 data class KsuDailyTrafficResponse(
-    val today: KsuDailyTotalsDto = KsuDailyTotalsDto(),
-    val thisMonth: KsuDailyTotalsDto = KsuDailyTotalsDto(),
+    val today: KsuDailyTotalsDto,
+    val thisMonth: KsuDailyTotalsDto,
 )
 
 @Serializable

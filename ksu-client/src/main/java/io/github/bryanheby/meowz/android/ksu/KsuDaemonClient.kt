@@ -4,6 +4,7 @@ import io.github.bryanheby.meowz.android.aidl.TrafficStats
 import io.github.bryanheby.meowz.android.api.MeowzAndroidApi
 import io.github.bryanheby.meowz.android.api.awaitBody
 import io.github.bryanheby.meowz.android.contract.KsuConnectionStatus
+import io.github.bryanheby.meowz.android.contract.ProfileRecord
 import io.github.bryanheby.meowz.android.logbook.LogbookLevel
 import io.github.bryanheby.meowz.android.logbook.LogbookPage
 import io.github.bryanheby.meowz.android.net.IpGeo
@@ -21,7 +22,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -125,8 +125,20 @@ class KsuDaemonClient(
     // Health & runtime lifecycle
     // -------------------------------------------------------------------------
 
+    // Timeout-specific clients share their socket binding's connection pool.
+    // A different socket path must not inherit this daemon's incompatible version.
+    @Volatile private var incompatiblePool: okhttp3.ConnectionPool? = null
+
+    private fun unsupportedProtocol() = KsuHttpException(
+        code = 200, errorKind = "unsupported_protocol", errorCode = "unsupported_protocol",
+        message = "Unsupported daemon protocol",
+    )
+
     suspend fun ping(): KsuPingResponse {
-        val resp = get("/ksu/ping", KsuPingResponse.serializer())
+        val client = standardClient()
+        val resp = execute(Request.Builder().url(url("ksu", "ping").build()).build(), client) {
+            decode(KsuPingResponse.serializer(), it)
+        }
         if (!resp.ok || resp.pid <= 0 || resp.daemonVersion.isBlank()) {
             throw KsuHttpException(
                 code = 200,
@@ -135,6 +147,11 @@ class KsuDaemonClient(
                 message = "Daemon ping rejected: ok=${resp.ok}, pid=${resp.pid}, version='${resp.daemonVersion}'",
             )
         }
+        if (resp.protocolVersion != 1) {
+            if (client.connectionPool === standardClient().connectionPool) incompatiblePool = client.connectionPool
+            throw unsupportedProtocol()
+        }
+        if (incompatiblePool === client.connectionPool) incompatiblePool = null
         return resp
     }
 
@@ -256,16 +273,21 @@ class KsuDaemonClient(
         client = longTimeoutClient(90),
     )
 
-    suspend fun updateYaml(id: Long, yamlContent: String): KsuProfileDto = sendJson(
+    suspend fun updateYaml(expected: ProfileRecord, yamlContent: String): KsuProfileDto = sendJson(
         method = "PUT",
-        target = url("ksu", "profiles", id.toString(), "yaml").build(),
-        body = json.encodeToString(KsuUpdateYamlRequest.serializer(), KsuUpdateYamlRequest(yamlContent)),
+        target = url("ksu", "profiles", expected.id.toString(), "yaml").build(),
+        body = json.encodeToString(KsuUpdateYamlRequest.serializer(), KsuUpdateYamlRequest(
+            yamlContent, expected.yamlContent, expected.url, expected.lastUpdated,
+        )),
         serializer = KsuProfileDto.serializer(),
         client = longTimeoutClient(30),
     )
 
-    suspend fun revertYaml(id: Long): KsuProfileDto = postEmpty(
-        url("ksu", "profiles", id.toString(), "revert-yaml").build(),
+    suspend fun revertYaml(expected: ProfileRecord): KsuProfileDto = postJson(
+        url("ksu", "profiles", expected.id.toString(), "revert-yaml").build(),
+        json.encodeToString(KsuRevertYamlRequest.serializer(), KsuRevertYamlRequest(
+            expected.yamlContent, expected.url, expected.lastUpdated,
+        )),
         KsuProfileDto.serializer(),
         client = longTimeoutClient(30),
     )
@@ -354,15 +376,21 @@ class KsuDaemonClient(
     suspend fun loadDns(): KsuDnsSavedResponse =
         get("/ksu/dns/settings", KsuDnsSavedResponse.serializer())
 
-    suspend fun applyDns(settingsJson: String, selectedProfileId: Long): String? = postJson(
+    suspend fun applyDns(settingsJson: String, selectedProfileId: Long, expectedRunId: String): String? = postJson(
         url("ksu", "dns", "apply").build(),
         json.encodeToString(
             KsuDnsApplyRequest.serializer(),
-            KsuDnsApplyRequest(settingsJson, selectedProfileId),
+            KsuDnsApplyRequest(settingsJson, selectedProfileId, expectedRunId),
         ),
         KsuDnsApplyResponse.serializer(),
         client = longTimeoutClient(30),
-    ).issue
+    ).let { response ->
+        response.issue ?: when (response.outcome) {
+            null, "applied" -> null
+            "saved" -> if (expectedRunId.isEmpty()) null else "PROFILE_CHANGED"
+            else -> "SAVE_FAILED"
+        }
+    }
 
     suspend fun dnsStatus(): String? =
         get("/ksu/dns/status", KsuDnsStatusResponse.serializer()).statusJson
@@ -539,6 +567,9 @@ class KsuDaemonClient(
         client: OkHttpClient = standardClient(),
         parse: (String) -> T,
     ): T = withContext(Dispatchers.IO) {
+        if (incompatiblePool === client.connectionPool && request.url.encodedPath != "/ksu/ping") {
+            throw unsupportedProtocol()
+        }
         val responseText = client.newCall(request).awaitBody { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) throw toHttpException(response.code, text)
@@ -549,21 +580,30 @@ class KsuDaemonClient(
 
     private fun <T> decode(serializer: KSerializer<T>, raw: String): T = try {
         json.decodeFromString(serializer, raw)
-    } catch (e: SerializationException) {
-        throw IOException("Unreadable daemon response: ${e.message}", e)
+    } catch (_: IllegalArgumentException) {
+        // Kotlin serialization can include response fragments (including profile YAML).
+        throw IOException("Unreadable daemon response")
     }
 
     private fun toHttpException(code: Int, rawBody: String): KsuHttpException {
         val parsed = runCatching {
             json.decodeFromString(KsuErrorBody.serializer(), rawBody)
         }.getOrNull()
-        val message = parsed?.message?.takeIf(String::isNotBlank)
-            ?: rawBody.take(240).ifBlank { "HTTP $code" }
-        val kind = parsed?.error ?: "http_$code"
+        // Older daemons can echo a subscription URL or even raw response data.
+        // Preserve machine-readable results while exposing only bounded safe text.
+        val identifier = Regex("[a-z0-9_]{1,64}")
+        val kind = parsed?.error?.takeIf(identifier::matches) ?: "http_$code"
+        val detail = parsed?.code?.takeIf(identifier::matches)
+        val message = when (kind) {
+            "revision_conflict" -> "Revision mismatch"
+            "manage_disabled" -> "Read-only daemon"
+            "port_in_use" -> parsed?.message?.takeIf { Regex("Port [0-9]{1,5} in use").matches(it) } ?: "Port in use"
+            else -> "HTTP $code ($kind)"
+        }
         return when {
-            code == 409 && kind == "revision_conflict" -> KsuRevisionConflictException(message, parsed?.code)
-            code == 403 && kind == "manage_disabled" -> KsuManageDisabledException(message, parsed?.code)
-            else -> KsuHttpException(code, kind, parsed?.code, message)
+            code == 409 && kind == "revision_conflict" -> KsuRevisionConflictException(message, detail)
+            code == 403 && kind == "manage_disabled" -> KsuManageDisabledException(message, detail)
+            else -> KsuHttpException(code, kind, detail, message)
         }
     }
 

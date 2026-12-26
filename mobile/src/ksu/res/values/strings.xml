@@ -55,4 +55,5 @@
     <string name="ksu_cap_no_diagnostics">No diagnostic messages.</string>
     <string name="ksu_close">Close</string>
     <string name="ksu_error_read_only">Changes are disabled by the daemon (allow_app_manage = false).</string>
+    <string name="ksu_cleanup_pending">Network cleanup is still pending. Check the daemon status before restarting.</string>
 </resources>

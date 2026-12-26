@@ -125,7 +125,10 @@ interface MeowzReloadEvents {
     val rejected: SharedFlow<String>
 }
 
+data class TrafficPeriods(val today: TrafficTotals, val thisMonth: TrafficTotals)
+
 interface MeowzTrafficHistoryStore {
+    suspend fun periods(): TrafficPeriods = TrafficPeriods(today(), thisMonth())
     suspend fun today(): TrafficTotals
     suspend fun thisMonth(): TrafficTotals
     suspend fun prune(keepDays: Long = 31)
@@ -229,6 +232,8 @@ data class KsuDaemonSnapshot(
     val capabilities: KsuCapabilitiesSnapshot = KsuCapabilitiesSnapshot(),
     val lastError: String? = null,
     val lastErrorCode: String? = null,
+    val pendingCleanup: List<String> = emptyList(),
+    val selectedProfileId: Long? = null,
 ) {
     companion object {
         const val DEFAULT_KSU_SOCKET_PATH = "/dev/meowz/meowz.sock"
@@ -236,6 +241,7 @@ data class KsuDaemonSnapshot(
 }
 
 interface KsuDaemonControl {
+    val pendingStart: StateFlow<Boolean?>
     val snapshot: StateFlow<KsuDaemonSnapshot>
 
     suspend fun testConnection(): Result<KsuDaemonSnapshot>

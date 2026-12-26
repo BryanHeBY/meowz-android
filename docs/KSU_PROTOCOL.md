@@ -36,7 +36,20 @@ the `socketPath` locally.
 
 - Mutations to settings carry `expectedRevision` for optimistic locking. A
   stale revision returns HTTP `409 Conflict` with error code
-  `"revision_conflict"` and the latest snapshot.
+  `"revision_conflict"`. Read the latest snapshot with `GET /ksu/status`
+  and retry once only if the field being edited has not changed.
+- An absent ping protocol version denotes legacy v1. A client must report an
+  unsupported explicit version instead of confirming a compatible connection.
+- DNS apply requests can send `expectedRunId` (empty when stopped). The response
+  can distinguish `applied`, `saved` and `rejected`. A saved preference alone
+  does not confirm a change to a running instance.
+- YAML save and revert include the editor's original `expectedYaml`,
+  `expectedUrl` and `expectedLastUpdated` (milliseconds). A stale editor gets
+  HTTP 409 and must retain its draft. Legacy clients may omit these fields.
+- Refresh preserves the v1 `result` and adds `outcome` (`applied`, `saved` or
+  `skipped`). An update alone does not imply a runtime restart.
+- Runtime `pendingCleanup` lists resources awaiting release. A stopped process
+  can still have pending cleanup.
 - Every mutation returns the **actual** readback state applied by the daemon
   (no optimistic client-side faking).
 

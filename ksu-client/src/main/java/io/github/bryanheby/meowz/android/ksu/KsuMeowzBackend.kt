@@ -28,6 +28,7 @@ import io.github.bryanheby.meowz.android.contract.MeowzTrafficHistoryStore
 import io.github.bryanheby.meowz.android.contract.MeowzTrafficLedgerStore
 import io.github.bryanheby.meowz.android.contract.MeowzTunAddressStore
 import io.github.bryanheby.meowz.android.contract.ProfileRecord
+import io.github.bryanheby.meowz.android.contract.TrafficPeriods
 import io.github.bryanheby.meowz.android.contract.StartOnBootController
 import io.github.bryanheby.meowz.android.diagnostics.FaultEvent
 import io.github.bryanheby.meowz.android.diagnostics.FaultKind
@@ -136,8 +137,14 @@ class KsuMeowzBackend(
     private var trafficRunId: String? = null
     private var transitionPollJob: Job? = null
     private var transitionPollConn: Pair<Long, String>? = null
-    private var activeStart: Pair<Pair<Long, String>, Deferred<String?>>? = null
-    private var activeStop: Pair<Pair<Long, String>, Deferred<String?>>? = null
+    private data class Transition(
+        val binding: Pair<Long, String>,
+        val start: Boolean,
+        val result: Deferred<String?>,
+    )
+    private var lastTransition: Transition? = null
+    private val _pendingStart = MutableStateFlow<Boolean?>(null)
+    override val pendingStart: StateFlow<Boolean?> = _pendingStart.asStateFlow()
 
     private val client = KsuDaemonClient(
         baseUrl = baseUrl,
@@ -293,6 +300,9 @@ class KsuMeowzBackend(
             synchronized(stateLock) {
                 if (!isCurrentConnection(conn)) {
                     return@withLock Result.failure(IOException("stale_connection"))
+                }
+                if (readbackEpoch.get() != pollStartEpoch) {
+                    return@withLock Result.success(_snapshot.value)
                 }
                 _snapshot.value = _snapshot.value.copy(
                     connectionStatus = status,
@@ -524,87 +534,54 @@ class KsuMeowzBackend(
         )
     }
 
-    override suspend fun connect(context: Context): String? {
-        val conn = currentConnection()
-        val deferred = synchronized(stateLock) {
-            val existing = activeStart
-            if (existing != null && existing.first == conn && existing.second.isActive) {
-                existing.second
-            } else {
-                lateinit var created: Deferred<String?>
-                created = scope.async(Dispatchers.IO) {
-                    beginTransition(conn)
-                    var keepPolling = false
-                    try {
-                        val status = client.startRuntime()
-                        applyAuthoritativeStatus(status, conn)
-                        status.runtime.lastError
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: KsuHttpException) {
-                        if (isCurrentConnection(conn)) {
-                            refreshStatusInternal(conn)
-                        }
-                        e.message ?: e::class.java.simpleName
-                    } catch (e: Exception) {
-                        val (err, shouldKeepPolling) =
-                            reconcileAfterTransitionError(conn, e, ServiceState.Connected)
-                        keepPolling = shouldKeepPolling
-                        err
-                    } finally {
-                        endTransition(conn, keepPolling)
-                        synchronized(stateLock) {
-                            if (activeStart?.second === created) {
-                                activeStart = null
-                            }
-                        }
-                    }
-                }
-                activeStart = conn to created
-                created
-            }
-        }
-        return deferred.await()
-    }
+    override suspend fun connect(context: Context): String? = transition(start = true)
 
-    override suspend fun disconnect(context: Context): String? {
+    override suspend fun disconnect(context: Context): String? = transition(start = false)
+
+    // Only adjacent equal intents may share a result. Queue opposing intents in caller
+    // order, independently of the lifetime of the screen which submitted them.
+    private suspend fun transition(start: Boolean): String? {
         val conn = currentConnection()
         val deferred = synchronized(stateLock) {
-            val existing = activeStop
-            if (existing != null && existing.first == conn && existing.second.isActive) {
-                existing.second
+            val previous = lastTransition?.takeIf { it.binding == conn && it.result.isActive }
+            if (previous != null && previous.start == start) {
+                previous.result
             } else {
-                lateinit var created: Deferred<String?>
-                created = scope.async(Dispatchers.IO) {
+                val task = scope.async(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                    previous?.result?.join()
+                    if (!isCurrentConnection(conn)) return@async "stale_connection"
                     beginTransition(conn)
                     var keepPolling = false
                     try {
-                        val status = client.stopRuntime()
-                        applyAuthoritativeStatus(status, conn)
+                        val status = if (start) client.startRuntime() else client.stopRuntime()
+                        if (applyAuthoritativeStatus(status, conn) == null) return@async "stale_connection"
                         status.runtime.lastError
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: KsuHttpException) {
-                        if (isCurrentConnection(conn)) {
-                            refreshStatusInternal(conn)
-                        }
+                        if (isCurrentConnection(conn)) refreshStatusInternal(conn)
                         e.message ?: e::class.java.simpleName
                     } catch (e: Exception) {
-                        val (err, shouldKeepPolling) =
-                            reconcileAfterTransitionError(conn, e, ServiceState.Stopped)
+                        val target = if (start) ServiceState.Connected else ServiceState.Stopped
+                        val (err, shouldKeepPolling) = reconcileAfterTransitionError(conn, e, target)
                         keepPolling = shouldKeepPolling
                         err
                     } finally {
                         endTransition(conn, keepPolling)
-                        synchronized(stateLock) {
-                            if (activeStop?.second === created) {
-                                activeStop = null
-                            }
+                    }
+                }
+                lastTransition = Transition(conn, start, task)
+                _pendingStart.value = start
+                task.invokeOnCompletion {
+                    synchronized(stateLock) {
+                        if (lastTransition?.result === task) {
+                            lastTransition = null
+                            _pendingStart.value = null
                         }
                     }
                 }
-                activeStop = conn to created
-                created
+                task.start()
+                task
             }
         }
         return deferred.await()
@@ -614,15 +591,20 @@ class KsuMeowzBackend(
 
     override suspend fun sessionStats(): SessionStats? {
         val conn = currentConnection()
-        return runCatching {
+        val epoch = readbackEpoch.get()
+        return try {
             val status = client.status()
-            applyAuthoritativeStatus(status, conn)
-            status.sessionStats?.toModel()
-        }.getOrNull()
+            status.sessionStats?.toModel()?.takeIf {
+                isCurrentConnection(conn) && epoch == readbackEpoch.get() &&
+                    status.runtime.runId == _lifecycle.value.runId
+            }
+        } catch (_: IOException) {
+            null
+        }
     }
 
     override suspend fun applyDnsSettings(settings: String, selectedId: Long): String? = try {
-        client.applyDns(settings, selectedId)
+        client.applyDns(settings, selectedId, _lifecycle.value.runId.orEmpty())
     } catch (e: KsuHttpException) {
         Timber.w(e, "KSU applyDns rejected")
         DnsIssue.SAVE_FAILED.name
@@ -683,8 +665,8 @@ class KsuMeowzBackend(
         synchronized(stateLock) {
             readbackEpoch.incrementAndGet()
             reconcilePollsRemaining.set(0)
-            activeStart = null
-            activeStop = null
+            lastTransition = null
+            _pendingStart.value = null
             stopTrafficStreamLocked()
             stopTransitionPollingLocked()
             _snapshot.value = KsuDaemonSnapshot(
@@ -760,20 +742,26 @@ class KsuMeowzBackend(
         expectedBaseRev: Long? = null,
         fieldSelector: (KsuSettingsDto) -> T,
         expectedFieldValue: T? = null,
+        onPersisted: (KsuStatusResponse) -> Unit = {},
         build: (Long) -> KsuSettingsPatch,
     ): Result<KsuDaemonSnapshot> {
         val conn = currentConnection()
         val tracksTransition = _lifecycle.value.state == ServiceState.Connected
         if (tracksTransition) beginTransition(conn)
         return try {
-            val baseStatus = lastStatus ?: client.status().also { applyAuthoritativeStatus(it, conn) }
+            // A loaded editor already owns a revision. Fetching another baseline here
+            // would turn a write conflict into an unrelated read failure.
+            val (initialRev, expectedValue) = if (expectedBaseRev != null) {
+                expectedBaseRev to expectedFieldValue
+            } else {
+                val base = lastStatus ?: client.status()
+                base.revision to fieldSelector(base.settings)
+            }
             if (!isCurrentConnection(conn)) return Result.failure(IOException("stale_connection"))
-            val initialRev = expectedBaseRev ?: baseStatus.revision
-            val expectedValue = if (expectedBaseRev != null) expectedFieldValue else fieldSelector(baseStatus.settings)
             val updated = try {
                 client.patchSettings(build(initialRev))
             } catch (conflict: KsuRevisionConflictException) {
-                val latest = client.status().also { applyAuthoritativeStatus(it, conn) }
+                val latest = client.status()
                 if (!isCurrentConnection(conn)) return Result.failure(IOException("stale_connection"))
                 // Only auto-retry when the concurrent write touched a different field.
                 if (fieldSelector(latest.settings) != expectedValue) {
@@ -783,6 +771,10 @@ class KsuMeowzBackend(
             }
             val snap = applyAuthoritativeStatus(updated, conn)
                 ?: return Result.failure(IOException("stale_connection"))
+            synchronized(stateLock) {
+                if (!isCurrentConnection(conn)) return Result.failure(IOException("stale_connection"))
+                onPersisted(updated)
+            }
             val applyError = updated.applyError?.takeIf(String::isNotBlank)
             if (applyError != null) {
                 Result.failure(IOException(applyError))
@@ -815,6 +807,16 @@ class KsuMeowzBackend(
         return rows
     }
 
+    private suspend fun <T> profileMutation(conn: Pair<Long, String>, send: suspend () -> T): T = try {
+        send().also { if (!isCurrentConnection(conn)) throw IOException("stale_connection") }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        // A rejected reload can still have retired and restored a different run.
+        if (isCurrentConnection(conn)) refreshStatusInternal(conn)
+        throw error
+    }
+
     override val profiles: MeowzProfileStore = object : MeowzProfileStore {
         override fun observeAll(): Flow<List<ProfileRecord>> = _profilesFlow.asStateFlow()
 
@@ -836,11 +838,11 @@ class KsuMeowzBackend(
             val tracksTransition = _lifecycle.value.state == ServiceState.Connected
             if (tracksTransition) beginTransition(conn)
             val status = try {
-                client.selectProfile(id)
+                profileMutation(conn) { client.selectProfile(id) }
             } finally {
                 if (tracksTransition) endTransition(conn)
             }
-            applyAuthoritativeStatus(status, conn)
+            applyAuthoritativeStatus(status, conn) ?: throw IOException("stale_connection")
             refreshProfilesInternal(conn)
             if (status.runtime.state.equals("connected", ignoreCase = true) &&
                 (prevRunId == null || prevRunId == status.runtime.runId)
@@ -887,7 +889,7 @@ class KsuMeowzBackend(
             val tracksTransition = _lifecycle.value.state == ServiceState.Connected
             if (tracksTransition) beginTransition(conn)
             val result = try {
-                client.refreshProfile(id, onlyIfUnedited).toRefresh()
+                profileMutation(conn) { client.refreshProfile(id, onlyIfUnedited).toRefresh() }
             } finally {
                 if (tracksTransition) endTransition(conn)
             }
@@ -896,31 +898,31 @@ class KsuMeowzBackend(
             return result
         }
 
-        override suspend fun updateYaml(id: Long, yaml: String) {
-            val conn = currentConnection()
-            val tracksTransition = _lifecycle.value.state == ServiceState.Connected
-            if (tracksTransition) beginTransition(conn)
-            try {
-                client.updateYaml(id, yaml)
-            } finally {
-                if (tracksTransition) endTransition(conn)
-            }
-            if (tracksTransition) refreshStatusInternal(conn)
-            refreshProfilesInternal(conn)
-        }
+        override suspend fun updateYaml(expected: ProfileRecord, yaml: String): ProfileRecord =
+            editYaml(expected) { client.updateYaml(expected, yaml) }
 
-        override suspend fun revertYaml(id: Long): String {
+        override suspend fun revertYaml(expected: ProfileRecord): ProfileRecord =
+            editYaml(expected) { client.revertYaml(expected) }
+
+        private suspend fun editYaml(expected: ProfileRecord, commit: suspend () -> KsuProfileDto): ProfileRecord {
             val conn = currentConnection()
+            // Check the editor snapshot for older daemons too. The daemon repeats this check at commit.
+            val current = client.getProfile(expected.id) ?: throw java.io.IOException("profile_missing")
+            if (current.id != expected.id || current.url != expected.url ||
+                current.lastUpdated != expected.lastUpdated || current.yamlContent != expected.yamlContent ||
+                current.yamlBackup != expected.yamlBackup
+            ) throw java.io.IOException("profile_changed")
             val tracksTransition = _lifecycle.value.state == ServiceState.Connected
             if (tracksTransition) beginTransition(conn)
-            val reverted = try {
-                client.revertYaml(id)
+            val result = try {
+                if (!isCurrentConnection(conn)) throw IOException("stale_connection")
+                profileMutation(conn) { commit().toRecord() }
             } finally {
                 if (tracksTransition) endTransition(conn)
             }
             if (tracksTransition) refreshStatusInternal(conn)
             refreshProfilesInternal(conn)
-            return reverted.yamlContent
+            return result
         }
 
         override suspend fun saveSelectedProxy(id: Long, proxyName: String, isCurrent: () -> Boolean) {
@@ -950,9 +952,10 @@ class KsuMeowzBackend(
     override val perApp: MeowzPerAppStore = object : MeowzPerAppStore {
         override suspend fun load(): PerAppConfig {
             val conn = currentConnection()
+            val epoch = readbackEpoch.get()
             val status = client.status()
-            applyAuthoritativeStatus(status, conn)
-            if (isCurrentConnection(conn)) {
+            synchronized(stateLock) {
+                if (!isCurrentConnection(conn) || epoch != readbackEpoch.get()) throw IOException("stale_connection")
                 loadedPerApp = status.revision to status.settings.perApp
             }
             return status.settings.perApp.toModel()
@@ -960,14 +963,19 @@ class KsuMeowzBackend(
 
         override suspend fun save(config: PerAppConfig) {
             val base = loadedPerApp
-            val snap = patchWithRetry(
+            val requested = KsuPerAppDto.from(config)
+            patchWithRetry(
                 expectedBaseRev = base?.first,
                 fieldSelector = { it.perApp },
                 expectedFieldValue = base?.second,
+                onPersisted = { status ->
+                    // A durable write followed by an apply error still advances the
+                    // revision. Let the next explicit Save retry the same setting.
+                    if (status.settings.perApp == requested) loadedPerApp = status.revision to requested
+                },
             ) { rev ->
-                KsuSettingsPatch(expectedRevision = rev, perApp = KsuPerAppDto.from(config))
+                KsuSettingsPatch(expectedRevision = rev, perApp = requested)
             }.getOrThrow()
-            loadedPerApp = snap.revision to KsuPerAppDto.from(config)
         }
 
         override suspend fun inspectApplicationRules(
@@ -990,7 +998,7 @@ class KsuMeowzBackend(
 
     override val routeModes: MeowzRouteModeStore = object : MeowzRouteModeStore {
         override suspend fun load(): RouteMode? =
-            runCatching { client.status().also(::applyAuthoritativeStatus).settings.routeMode?.let(RouteMode::fromWire) }
+            runCatching { client.status().settings.routeMode?.let(RouteMode::fromWire) }
                 .getOrNull()
 
         override suspend fun save(mode: RouteMode) {
@@ -1012,11 +1020,16 @@ class KsuMeowzBackend(
     }
 
     override val trafficHistory: MeowzTrafficHistoryStore = object : MeowzTrafficHistoryStore {
-        override suspend fun today(): TrafficTotals =
-            runCatching { client.readDailyTraffic().today.toModel() }.getOrDefault(TrafficTotals.Zero)
+        override suspend fun periods(): TrafficPeriods {
+            val conn = currentConnection()
+            val response = client.readDailyTraffic()
+            if (!isCurrentConnection(conn)) throw IOException("stale_connection")
+            return TrafficPeriods(response.today.toModel(), response.thisMonth.toModel())
+        }
 
-        override suspend fun thisMonth(): TrafficTotals =
-            runCatching { client.readDailyTraffic().thisMonth.toModel() }.getOrDefault(TrafficTotals.Zero)
+        override suspend fun today(): TrafficTotals = periods().today
+
+        override suspend fun thisMonth(): TrafficTotals = periods().thisMonth
 
         override suspend fun prune(keepDays: Long) = Unit
     }
@@ -1073,11 +1086,11 @@ class KsuMeowzBackend(
     override val tunAddress: MeowzTunAddressStore = object : MeowzTunAddressStore {
         override suspend fun isSupported(): Boolean =
             lastStatus?.capabilities?.tunSupported
-                ?: runCatching { client.status().also(::applyAuthoritativeStatus).capabilities.tunSupported }
+                ?: runCatching { client.status().capabilities.tunSupported }
                     .getOrDefault(false)
 
         override suspend fun load(): TunAddressPlan {
-            val dto = (lastStatus ?: runCatching { client.status().also(::applyAuthoritativeStatus) }.getOrNull())
+            val dto = (lastStatus ?: runCatching { client.status() }.getOrNull())
                 ?.settings?.tunAddressPlan
             return dto?.let { TunAddressPlan.parse(it.ipv4Subnet, it.ipv6Subnet) } ?: TunAddressPlan.DEFAULT
         }

@@ -165,6 +165,20 @@ class KsuMeowzBackendTest {
     }
 
     @Test
+    fun `saved DNS is not an applied receipt for a live generation`() = runBlocking {
+        val client = KsuDaemonClient(baseUrl = server.url("/"), clientProvider = { okHttp })
+        server.enqueue(MockResponse().setBody("""{"outcome":"saved"}"""))
+        assertEquals("PROFILE_CHANGED", client.applyDns("{}", 1, "live"))
+        assertTrue(server.takeRequest().body.readUtf8().contains(""""expectedRunId":"live""""))
+        server.enqueue(MockResponse().setBody("""{"outcome":"saved"}"""))
+        assertNull(client.applyDns("{}", 1, ""))
+        server.enqueue(MockResponse().setBody("""{"outcome":"rejected"}"""))
+        assertEquals("SAVE_FAILED", client.applyDns("{}", 1, ""))
+        server.enqueue(MockResponse().setBody("""{"outcome":"applied"}"""))
+        assertNull(client.applyDns("{}", 1, "live"))
+    }
+
+    @Test
     fun `socket switch discards slow stale response from previous socket`() = runBlocking {
         val gateA = CountDownLatch(1)
         val enteredA = CountDownLatch(1)
@@ -447,6 +461,141 @@ class KsuMeowzBackendTest {
             kotlinx.coroutines.delay(100)
             assertEquals(ServiceState.Connected, inst.state.value)
         } finally {
+            srv.shutdown()
+        }
+    }
+
+    @Test
+    fun `stale failed status poll does not overwrite newer authoritative Connected response`() = runBlocking {
+        val pollEntered = CountDownLatch(1)
+        val releasePoll = CountDownLatch(1)
+        val statusCount = AtomicInteger(0)
+        val (srv, inst) = newFastBackend(
+            object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    return when (request.path) {
+                    "/ksu/status" -> {
+                        val n = statusCount.incrementAndGet()
+                        if (n == 1) {
+                            pollEntered.countDown()
+                            releasePoll.await(5, TimeUnit.SECONDS)
+                            return MockResponse().setResponseCode(500)
+                        }
+                        MockResponse().setBody(
+                            """{"revision":1,"runtime":{"state":"connecting","runId":"run-auth"}}""",
+                        )
+                    }
+                    "/ksu/runtime/start" -> MockResponse().setBody(
+                        """{"revision":1,"runtime":{"state":"connected","runId":"run-auth","desiredMode":"tproxy","actualMode":"tproxy"}}""",
+                    )
+                    "/ksu/profiles" -> MockResponse().setBody("""{"profiles":[]}""")
+                    else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            },
+        )
+        try {
+            // Start a poll which will fail after a newer start.
+            inst.refresh()
+            assertTrue(pollEntered.await(5, TimeUnit.SECONDS))
+            // Authoritative start response arrives with "connected".
+            assertNull(inst.connect(dummyContext()))
+            assertEquals(ServiceState.Connected, inst.state.value)
+            // Release stale failure; state must remain Connected.
+            releasePoll.countDown()
+            kotlinx.coroutines.delay(100)
+            assertEquals(ServiceState.Connected, inst.state.value)
+        } finally {
+            srv.shutdown()
+        }
+    }
+
+
+    @Test
+    fun `a persisted per-app write can retry after apply failure without claiming success`() = runBlocking {
+        val desired = PerAppConfig(PerAppMode.Proxy, setOf("com.a"))
+        server.enqueue(MockResponse().setBody("""{"revision":1}"""))
+        backend.perApp.load()
+        val durable = """{"perApp":{"mode":"proxy","packages":["com.a"]}}"""
+        server.enqueue(MockResponse().setBody("""{"revision":2,"settings":$durable,"applyError":"rejected"}"""))
+        assertTrue(runCatching { backend.perApp.save(desired) }.isFailure)
+        server.enqueue(MockResponse().setBody("""{"revision":3,"settings":$durable}"""))
+        backend.perApp.save(desired)
+        assertEquals("GET", server.takeRequest().method)
+        assertEquals("PATCH", server.takeRequest().method)
+        assertTrue(server.takeRequest().body.readUtf8().contains(""""expectedRevision":2"""))
+    }
+
+    @Test
+    fun `daemon errors never expose profile bytes or nested subscription errors`() = runBlocking {
+        val client = KsuDaemonClient(baseUrl = server.url("/"), clientProvider = { okHttp })
+        val secret = "https://example.invalid/?key=sensitive-marker"
+        for (reply in listOf(
+            MockResponse().setResponseCode(502).setBody(secret),
+            MockResponse().setResponseCode(400).setBody("""{"error":"invalid_request","message":"$secret"}"""),
+            MockResponse().setBody("""{"pid":"$secret"}"""),
+        )) {
+            server.enqueue(reply)
+            val failure = requireNotNull(runCatching { client.status() }.exceptionOrNull())
+            assertTrue(!failure.stackTraceToString().contains("sensitive-marker"))
+        }
+    }
+
+    @Test
+    fun `a future protocol cannot be reported as compatible`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"ok":true,"pid":11,"daemonVersion":"1","protocolVersion":99}"""))
+        assertTrue(backend.testConnection().isFailure)
+        assertTrue(backend.connect(dummyContext()) != null)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `usage periods share one read and failures never masquerade as zero`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"today":{"tx":7,"rx":0},"thisMonth":{"tx":107,"rx":0}}"""))
+        val totals = backend.trafficHistory.periods()
+        assertEquals(7L, totals.today.tx)
+        assertEquals(107L, totals.thisMonth.tx)
+        assertEquals(1, server.requestCount)
+        for (bad in listOf("{}", """{"today":{"tx":7},"thisMonth":{"tx":107,"rx":0}}""")) {
+            server.enqueue(MockResponse().setBody(bad))
+            assertTrue(runCatching { backend.trafficHistory.periods() }.isFailure)
+        }
+        server.enqueue(MockResponse().setResponseCode(500))
+        assertTrue(runCatching { backend.trafficHistory.periods() }.isFailure)
+    }
+
+    @Test
+    fun `opposite intents between two starts must preserve the final start`() = runBlocking {
+        val first = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val commands = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val (srv, instance) = newFastBackend(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path?.startsWith("/ksu/runtime/") == true) {
+                    commands.add(request.path!!.substringAfterLast('/'))
+                    if (commands.size == 1) {
+                        first.countDown()
+                        release.await(5, TimeUnit.SECONDS)
+                    }
+                }
+                return MockResponse().setBody("""{"revision":1,"runtime":{"state":"stopped"}}""")
+            }
+        })
+        try {
+            val order = kotlinx.coroutines.CoroutineStart.UNDISPATCHED
+            val a = async(start = order) { instance.connect(dummyContext()) }
+            assertTrue(first.await(5, TimeUnit.SECONDS))
+            val b = async(start = order) { instance.disconnect(dummyContext()) }
+            assertEquals(false, instance.pendingStart.value)
+            val c = async(start = order) { instance.connect(dummyContext()) }
+            assertEquals(true, instance.pendingStart.value)
+            release.countDown()
+            a.await()
+            b.await()
+            c.await()
+            assertEquals(listOf("start", "stop", "start"), commands.toList())
+        } finally {
+            release.countDown()
             srv.shutdown()
         }
     }

@@ -55,4 +55,5 @@
     <string name="ksu_cap_no_diagnostics">Không có thông báo chẩn đoán.</string>
     <string name="ksu_close">Đóng</string>
     <string name="ksu_error_read_only">Thay đổi đã bị daemon vô hiệu hóa (allow_app_manage = false).</string>
+    <string name="ksu_cleanup_pending">Chưa dọn xong tài nguyên mạng. Hãy kiểm tra trạng thái dịch vụ trước khi khởi động lại.</string>
 </resources>

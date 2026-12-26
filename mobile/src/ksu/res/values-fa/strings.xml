@@ -55,4 +55,5 @@
     <string name="ksu_cap_no_diagnostics">پیام عیب‌یابی وجود ندارد.</string>
     <string name="ksu_close">بستن</string>
     <string name="ksu_error_read_only">تغییرات توسط دیمن غیرفعال شده است (allow_app_manage = false).</string>
+    <string name="ksu_cleanup_pending">پاک‌سازی منابع شبکه هنوز تمام نشده است. پیش از راه‌اندازی دوباره، وضعیت سرویس را بررسی کنید.</string>
 </resources>

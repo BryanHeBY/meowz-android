@@ -55,4 +55,5 @@
     <string name="ksu_cap_no_diagnostics">စစ်ဆေးချက် မက်ဆေ့ဂျ် မရှိပါ။</string>
     <string name="ksu_close">ပိတ်မည်</string>
     <string name="ksu_error_read_only">Daemon မှ ပြောင်းလဲမှုများကို ပိတ်ထားသည် (allow_app_manage = false)။</string>
+    <string name="ksu_cleanup_pending">ကွန်ရက် ရင်းမြစ်များကို ရှင်းလင်းနေဆဲဖြစ်သည်။ ပြန်မစမီ ဝန်ဆောင်မှု အခြေအနေကို စစ်ဆေးပါ။</string>
 </resources>

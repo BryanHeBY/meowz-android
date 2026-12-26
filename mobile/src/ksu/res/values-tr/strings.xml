@@ -55,4 +55,5 @@
     <string name="ksu_cap_no_diagnostics">Tanılama mesajı yok.</string>
     <string name="ksu_close">Kapat</string>
     <string name="ksu_error_read_only">Değişiklikler daemon tarafından devre dışı bırakıldı (allow_app_manage = false).</string>
+    <string name="ksu_cleanup_pending">Ağ kaynakları henüz temizlenmedi. Yeniden başlatmadan önce hizmet durumunu denetleyin.</string>
 </resources>

@@ -201,6 +201,13 @@ internal fun KsuHomeBanner() {
                 )
             }
 
+            if (snapshot.pendingCleanup.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.ksu_cleanup_pending),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.warning,
+                )
+            }
             val lastError = snapshot.lastError
             if (!lastError.isNullOrBlank()) {
                 Text(
@@ -238,6 +245,7 @@ internal fun KsuSettingsDaemonSection(snackbarHost: SnackbarHostState) {
         }
         NavRow(
             icon = Icons.Filled.Refresh,
+            modifier = Modifier.testTag("ksu_test_connection"),
             title = stringResource(R.string.ksu_test_connection),
             subtitle = detail,
             onClick = {

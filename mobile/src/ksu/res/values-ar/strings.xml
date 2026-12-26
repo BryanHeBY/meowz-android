@@ -55,4 +55,5 @@
     <string name="ksu_cap_no_diagnostics">لا توجد رسائل تشخيص.</string>
     <string name="ksu_close">إغلاق</string>
     <string name="ksu_error_read_only">تم تعطيل التغييرات من قبل الخدمة (allow_app_manage = false).</string>
+    <string name="ksu_cleanup_pending">لم يكتمل تنظيف موارد الشبكة. تحقّق من حالة الخدمة قبل إعادة التشغيل.</string>
 </resources>
