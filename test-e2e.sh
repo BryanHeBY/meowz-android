@@ -109,7 +109,7 @@ info "All prerequisites OK."
 
 # Step 2: ssserver (plain SS, no plugin — meow-rs can't spawn v2ray-plugin on Android)
 info "Step 2: Starting ssserver on $SS_ADDR ..."
-"$SSSERVER" -s "$SS_ADDR" -k "$SS_PASSWORD" -m "$SS_METHOD" -U &
+"$SSSERVER" -v -s "$SS_ADDR" -k "$SS_PASSWORD" -m "$SS_METHOD" -U &
 SSSERVER_PID=$!
 sleep 1
 kill -0 "$SSSERVER_PID" 2>/dev/null || fail "ssserver failed to start"
@@ -279,11 +279,8 @@ sqlite3 /tmp/meow.db "SELECT id, name, selected FROM clash_profile;" | while IFS
 done
 
 # Push to device — use run-as to place it in app's database dir.
-# Deliberately injected under the LEGACY name mihomo.db: PrivateDatabase
-# renames it to meow.db on first open (mihomo→meow migration), so this
-# whole e2e doubles as a migration test — the VPN can only come up if the
-# app found the profile through the rename path. (test-e2e-http.sh injects
-# meow.db directly, covering the fresh-install path.)
+# Exercise the legacy database path. PrivateDatabase keeps the old name so SQLite
+# can recover its WAL and run the schema migrations together on first open.
 "$ADB" push /tmp/meow.db //data/local/tmp/meow.db
 "$ADB" shell "cat /data/local/tmp/meow.db | run-as $PKG sh -c 'cat > databases/mihomo.db'"
 "$ADB" shell "run-as $PKG rm -f databases/mihomo.db-wal databases/mihomo.db-shm databases/meow.db databases/meow.db-wal databases/meow.db-shm"
@@ -460,27 +457,20 @@ else
     TEST_RESULTS+=("FAIL"); TEST_DETAILS+=("tun0 not found")
 fi
 
+# Check the literal-address HTTP fixture before querying its synthetic name.
+# A prior DNS answer can attach that name to the same destination in the
+# tunnel cache, but the host-side SS fixture has no resolver for *.test.
 ensure_emulator
-info "  Test 2: DNS resolution..."
-DNS_OUT=$("$ADB" shell "ping -c 1 -W 5 $PROBE_HOST 2>&1" || true)
-TEST_NAMES+=("DNS resolution")
-if grep -Fq "PING $PROBE_HOST ($PROBE_IP)" <<< "$DNS_OUT"; then
-    TEST_RESULTS+=("PASS"); TEST_DETAILS+=("$PROBE_HOST resolved"); PASS=$((PASS + 1))
-else
-    TEST_RESULTS+=("FAIL"); TEST_DETAILS+=("expected $PROBE_IP")
-fi
-
-ensure_emulator
-info "  Test 3: HTTP through the VPN..."
+info "  Test 2: HTTP through the VPN..."
 HTTP_START=$(date +%s)
 HTTP_RAW_FILE="$SUB_DIR/http-response.txt"
 HTTP_NC_RC=0
-if ! "$ADB" shell "{ printf 'GET /vpn-probe.txt HTTP/1.0\r\nHost: $PROBE_HOST\r\nConnection: close\r\n\r\n'; sleep 2; } | nc -w 8 $PROBE_IP $SUB_PORT" >"$HTTP_RAW_FILE" 2>&1; then
-    HTTP_NC_RC=$?
-fi
+# Keep stdin open for the whole connect budget. The previous two-second EOF
+# could truncate a slow response. A single request must reach the fixture.
+"$ADB" shell "{ printf 'GET /vpn-probe.txt HTTP/1.0\r\nHost: $PROBE_IP:$SUB_PORT\r\nConnection: close\r\n\r\n'; sleep 8; } | nc -w 8 $PROBE_IP $SUB_PORT" \
+    >"$HTTP_RAW_FILE" 2>"$SUB_DIR/http-error.txt" || HTTP_NC_RC=$?
 HTTP_END=$(date +%s)
-HTTP_OUT=$(tr -d '\r' < "$HTTP_RAW_FILE")
-HTTP_STATUS=$(printf '%s\n' "$HTTP_OUT" | grep -E '^HTTP/' | head -n 1 || true)
+HTTP_STATUS=$(head -n 1 "$HTTP_RAW_FILE" | tr -d '\r')
 HTTP_BYTES=$(wc -c < "$HTTP_RAW_FILE" | tr -d ' ')
 HTTP_ELAPSED=$((HTTP_END - HTTP_START))
 SINCE_TUN="unknown"
@@ -488,11 +478,14 @@ if [[ -n "$TUN_UP_AT" ]]; then
     SINCE_TUN="$((HTTP_START - TUN_UP_AT))s"
 fi
 TEST_NAMES+=("VPN HTTP response")
-if grep -qE '^HTTP/1\.[01] 200 ' <<< "$HTTP_OUT" && grep -Fxq 'meowz-android VPN HTTP probe' <<< "$HTTP_OUT"; then
+if [[ "$HTTP_NC_RC" == 0 && "$HTTP_STATUS" =~ ^HTTP/1\.[01]\ 200\  ]] &&
+    sed '1,/^\r\{0,1\}$/d' "$HTTP_RAW_FILE" | cmp -s - "$SUB_DIR/vpn-probe.txt" &&
+    grep -Fq '"GET /vpn-probe.txt HTTP/1.0" 200 ' "$HTTPD_LOG"; then
     TEST_RESULTS+=("PASS"); TEST_DETAILS+=("local fixture returned"); PASS=$((PASS + 1))
 else
     TEST_RESULTS+=("FAIL"); TEST_DETAILS+=("rc=$HTTP_NC_RC status=${HTTP_STATUS:-none} len=$HTTP_BYTES")
     info "  HTTP probe diagnostics: nc_rc=$HTTP_NC_RC elapsed=${HTTP_ELAPSED}s since_tun_up=$SINCE_TUN status='${HTTP_STATUS:-none}' bytes=$HTTP_BYTES"
+    head -n 5 "$SUB_DIR/http-error.txt" | sed 's/^/    /' || true
     info "  HTTP raw response (first 20 lines):"
     head -n 20 "$HTTP_RAW_FILE" | sed 's/^/    /' || true
     info "  Fixture HTTP server log (matching /vpn-probe.txt):"
@@ -501,6 +494,16 @@ else
     tail -n 20 "$HTTPD_LOG" | sed 's/^/    /' || true
     info "  Recent proxy/tunnel logcat lines:"
     grep -iE "vpn-smoke|vpn-probe|test-ss|MATCH|dial" "$LOGCAT_FILE" | tail -n 20 | sed 's/^/    /' || true
+fi
+
+ensure_emulator
+info "  Test 3: DNS resolution..."
+DNS_OUT=$("$ADB" shell "ping -c 1 -W 5 $PROBE_HOST 2>&1" || true)
+TEST_NAMES+=("DNS resolution")
+if grep -Fq "PING $PROBE_HOST ($PROBE_IP)" <<< "$DNS_OUT"; then
+    TEST_RESULTS+=("PASS"); TEST_DETAILS+=("$PROBE_HOST resolved"); PASS=$((PASS + 1))
+else
+    TEST_RESULTS+=("FAIL"); TEST_DETAILS+=("expected $PROBE_IP")
 fi
 
 # Stop logcat collection
