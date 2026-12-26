@@ -13,6 +13,7 @@ internal class HostedModeCoordinator {
 
     enum class Phase { Idle, Preparing, AwaitingSignature, AwaitingReview, HandingOff, Applied, Rejected, Unknown, Revoked }
     enum class Channel { Proxy, RustTier, System }
+    enum class Outcome { Applied, Waiting, Superseded, Revoked, Failed }
 
     data class Failure(val channel: Channel, val code: String)
 
@@ -106,6 +107,25 @@ internal class HostedModeCoordinator {
             if (mode == candidate.desired) systemFailure = null
         }
         return true
+    }
+
+    /** A repeated request can accept an unchanged live installation, without
+     * manufacturing a new sequence or acknowledging an unrelated generation. */
+    fun confirmExisting(candidate: Request, readers: Mode) {
+        if (current(candidate) && readers == actual && actual == candidate.desired &&
+            installationSequence != null && phase !in setOf(Phase.Unknown, Phase.Revoked)
+        ) installationGeneration = candidate.generation
+    }
+
+    fun outcome(candidate: Request, readers: Mode, permission: Boolean): Outcome = when {
+        !permission || phase == Phase.Revoked -> Outcome.Revoked
+        request.generation != candidate.generation -> Outcome.Superseded
+        phase in setOf(Phase.Rejected, Phase.Unknown) -> Outcome.Failed
+        !current(candidate) -> Outcome.Superseded
+        phase != Phase.Applied -> Outcome.Waiting
+        readers != actual || actual != candidate.desired -> Outcome.Failed
+        actual.hasTun && (installationGeneration != candidate.generation || installationSequence == null) -> Outcome.Failed
+        else -> Outcome.Applied
     }
 
     fun retirementUnconfirmed() {

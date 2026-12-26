@@ -201,4 +201,31 @@ class HostedModeCoordinatorTest {
             assertFalse(modes.mustWithdrawBoth(close, retained))
         }
     }
+
+    @Test fun onlyTheCurrentLiveInstallationCanAcknowledgeAForwardingChange() {
+        val modes = HostedModeCoordinator()
+        val on = modes.requestProxy(true)
+        fun result(request: HostedModeCoordinator.Request, reader: Mode = modes.actual, granted: Boolean = true) =
+            modes.outcome(request, reader, granted)
+        assertEquals(HostedModeCoordinator.Outcome.Waiting, result(on))
+        assertTrue(modes.installed(on, on.desired))
+        modes.phase(on, Phase.Applied)
+        assertEquals(HostedModeCoordinator.Outcome.Applied, result(on))
+        assertEquals(HostedModeCoordinator.Outcome.Failed, result(on, Mode()))
+        assertEquals(HostedModeCoordinator.Outcome.Revoked, result(on, granted = false))
+        val again = modes.requestProxy(true)
+        modes.phase(again, Phase.Applied)
+        assertEquals(HostedModeCoordinator.Outcome.Failed, result(again))
+        val sequence = modes.installationSequence
+        modes.confirmExisting(again, modes.actual)
+        assertEquals(sequence, modes.installationSequence)
+        assertEquals(HostedModeCoordinator.Outcome.Applied, result(again))
+        val pending = modes.requestRustTier(id)
+        modes.phase(pending, Phase.AwaitingSignature)
+        assertEquals(HostedModeCoordinator.Outcome.Waiting, result(pending))
+        modes.requestProxy(false)
+        assertEquals(HostedModeCoordinator.Outcome.Superseded, result(pending))
+        modes.revoke()
+        assertEquals(HostedModeCoordinator.Outcome.Revoked, result(pending))
+    }
 }

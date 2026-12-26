@@ -139,6 +139,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     @Volatile private var stockTunRecovery: StockTunRecovery? = null
     private var stockTunRecoveryBudget = StockTunRecovery.Budget()
     private var proxyForwarding = true
+    private var stockForwardingRequest = 0L
     private var overlayApplyUnknown = false
 
     private var metered = false
@@ -325,6 +326,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     override fun needsProxyProfile(): Boolean = !BuildConfig.RUSTTIER_PRIVATE_TRIAL
 
     override fun onExplicitStop() {
+        stockForwardingRequest++
         stockTunRecovery = null
         if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
             modes.revoke()
@@ -1394,7 +1396,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         if (retiringInstallation != null) {
             return@withContext HostedFailure(HostedModeCoordinator.Channel.System, "retirement_unconfirmed")
         }
-        if (!modes.current(request)) return@withContext null
+        if (!modes.current(request)) return@withContext HostedFailure(HostedModeCoordinator.Channel.System, "superseded")
         if (hostedPermissionRevoked.get() || prepare(this@VpnService) != null) {
             return@withContext HostedFailure(HostedModeCoordinator.Channel.System, "android_vpn_permission")
         }
@@ -1523,7 +1525,8 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         suppressTransientFailure: Boolean = false,
         preserveHealthyRollback: Boolean = false,
     ): HostedFailure? {
-        if (!modes.current(request) || hostedPermissionRevoked.get()) return null
+        if (!modes.current(request)) return HostedFailure(HostedModeCoordinator.Channel.System, "superseded")
+        if (hostedPermissionRevoked.get()) return HostedFailure(HostedModeCoordinator.Channel.System, "android_vpn_permission")
         if (supportsHostedRoutes(Build.VERSION.SDK_INT) && request.desired.hasTun && hostedNetworkObserver == null &&
             prepare(this) == null
         ) startHostedObserver()
@@ -1550,9 +1553,10 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         val target = desired.copy(rustTier = routes?.owner?.networkId)
         try {
             if (desired.proxy) prepareProxy(request)
-            if (!modes.current(request)) {
+            if (!modes.current(request) || hostedPermissionRevoked.get()) {
                 retireUnusedEngine()
-                return null
+                return HostedFailure(HostedModeCoordinator.Channel.System,
+                    if (hostedPermissionRevoked.get()) "android_vpn_permission" else "superseded")
             }
             val previous = active
             val hasReader = previous?.let(::hasInstalledReader) ?: false
@@ -1562,7 +1566,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                 val prepared = if (target.hasTun) makeHostedTarget(target, routes) else null
                 val failure = handOff(request, prepared)
                 if (failure != null) {
-                    if (failure.code == "superseded") return null
+                    if (failure.code == "superseded") return failure
                     val healthyRollback = preserveHealthyRollback && failure.code != "retirement_unconfirmed" &&
                         modes.phase !in setOf(HostedModeCoordinator.Phase.Unknown, HostedModeCoordinator.Phase.Revoked) &&
                         active?.let { it.mode == request.desired && hasInstalledReader(it) } == true
@@ -1595,7 +1599,11 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             if (!retireUnusedEngine()) return reject(request, HostedFailure(
                 HostedModeCoordinator.Channel.Proxy, "retirement_unconfirmed",
             ))
-            if (waiting && modes.current(request)) {
+            if (!modes.current(request)) return HostedFailure(HostedModeCoordinator.Channel.System, "superseded")
+            if (hostedPermissionRevoked.get() || prepare(this) != null) {
+                return HostedFailure(HostedModeCoordinator.Channel.System, "android_vpn_permission")
+            }
+            if (waiting) {
                 val network = checkNotNull(desired.rustTier)
                 if (hostedReconnect?.network == network) {
                     progress(request, HostedModeCoordinator.Phase.AwaitingSignature)
@@ -1613,6 +1621,11 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                 }
                 progress(request, HostedModeCoordinator.Phase.AwaitingSignature)
             } else {
+                val live = hostedReaders()
+                if (live != desired) return reject(request, HostedFailure(
+                    HostedModeCoordinator.Channel.System, "reader_unavailable",
+                ))
+                modes.confirmExisting(request, live)
                 progress(request, HostedModeCoordinator.Phase.Applied)
                 if (!desired.hasTun && modes.current(request) && data.state == io.github.bryanheby.meowz.android.vpn.ServiceState.Connected) {
                     stopRunner(msg = idleStopMessage)
@@ -2670,26 +2683,48 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         return ForwardingControl.FAILED
     }
 
-    override suspend fun setProxyForwarding(enabled: Boolean): Int = tunChanges.withLock {
+    private fun hostedReaders(): HostedModeCoordinator.Mode =
+        active?.takeIf { it.fd === conn && it.fd.fileDescriptor.valid() && hasInstalledReader(it) }?.mode
+            ?: HostedModeCoordinator.Mode()
+
+    override suspend fun setProxyForwarding(enabled: Boolean): Int {
+        if (data.state != io.github.bryanheby.meowz.android.vpn.ServiceState.Connected) return ForwardingControl.OFFLINE
         if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
-            if (data.state != io.github.bryanheby.meowz.android.vpn.ServiceState.Connected) return@withLock ForwardingControl.FAILED
+            // Register intent before waiting for another request's preflight.
             val request = modes.requestProxy(enabled)
-            return@withLock if (reconcileModes(request) == null) ForwardingControl.APPLIED else ForwardingControl.FAILED
+            return tunChanges.withLock {
+                val failure = reconcileModes(request)
+                when (modes.outcome(request, hostedReaders(), !hostedPermissionRevoked.get() && prepare(this) == null)) {
+                    HostedModeCoordinator.Outcome.Applied -> if (failure == null) ForwardingControl.APPLIED else ForwardingControl.FAILED
+                    HostedModeCoordinator.Outcome.Waiting -> ForwardingControl.INDETERMINATE
+                    HostedModeCoordinator.Outcome.Revoked -> ForwardingControl.OFFLINE
+                    HostedModeCoordinator.Outcome.Superseded, HostedModeCoordinator.Outcome.Failed -> ForwardingControl.FAILED
+                }
+            }
         }
-        if (!BuildConfig.ZEROTIER) return@withLock ForwardingControl.OFFLINE
-        val plan = tunPlan
-        if (data.state != io.github.bryanheby.meowz.android.vpn.ServiceState.Connected || overlayApplyUnknown || plan?.overlayEnabled != true ||
-            data.engineInstance?.profile?.id == 0L
-        ) return@withLock ForwardingControl.OFFLINE
-        if (data.engineInstance?.ownsTunAttachment(ownedAttachment) != true)
-            return@withLock ForwardingControl.INDETERMINATE
-        if (proxyForwarding == enabled) return@withLock ForwardingControl.APPLIED
-        if (withContext(Dispatchers.IO) { OverlayPlatform.setProxyForwarding(enabled) } != 0) {
-            return@withLock ForwardingControl.FAILED
+        if (!BuildConfig.ZEROTIER) return ForwardingControl.OFFLINE
+        val request = ++stockForwardingRequest
+        return tunChanges.withLock {
+            val plan = tunPlan
+            val engine = data.engineInstance ?: return@withLock ForwardingControl.OFFLINE
+            val attachment = ownedAttachment
+            if (overlayApplyUnknown || plan?.overlayEnabled != true || engine.profile.id == 0L) return@withLock ForwardingControl.OFFLINE
+            fun current() = request == stockForwardingRequest && data.engineInstance === engine &&
+                data.state == io.github.bryanheby.meowz.android.vpn.ServiceState.Connected && prepare(this) == null &&
+                tunPlan === plan && attachment == ownedAttachment && engine.ownsTunAttachment(attachment)
+            if (!current()) return@withLock ForwardingControl.INDETERMINATE
+            if (proxyForwarding != enabled) {
+                if (withContext(Dispatchers.IO) { OverlayPlatform.setProxyForwarding(enabled) } != 0) {
+                    return@withLock ForwardingControl.FAILED
+                }
+                // Record the native result for a queued opposite command, but
+                // do not publish or acknowledge a superseded request.
+                if (data.engineInstance === engine && attachment == ownedAttachment) proxyForwarding = enabled
+                if (!current()) return@withLock ForwardingControl.INDETERMINATE
+            }
+            publishForwarding()
+            ForwardingControl.APPLIED
         }
-        proxyForwarding = enabled
-        publishForwarding()
-        ForwardingControl.APPLIED
     }
 
     override fun onDestroy() {
