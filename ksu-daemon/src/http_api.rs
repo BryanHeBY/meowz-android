@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
@@ -53,7 +53,10 @@ pub fn build_router(engine: Arc<EngineManager>, auth: PeerAuthConfig) -> Router 
         // Profiles
         .route("/ksu/profiles", get(list_profiles))
         .route("/ksu/profiles/subscription", post(add_subscription))
-        .route("/ksu/profiles/local", post(add_local))
+        .route(
+            "/ksu/profiles/local",
+            post(add_local).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
         .route(
             "/ksu/profiles/{id}",
             get(get_profile).put(update_profile).delete(delete_profile),
@@ -62,16 +65,31 @@ pub fn build_router(engine: Arc<EngineManager>, auth: PeerAuthConfig) -> Router 
         .route("/ksu/profiles/{id}/select", post(select_profile))
         .route("/ksu/profiles/{id}/duplicate", post(duplicate_profile))
         .route("/ksu/profiles/{id}/refresh", post(refresh_profile))
-        .route("/ksu/profiles/{id}/yaml", put(update_yaml))
-        .route("/ksu/profiles/{id}/revert-yaml", post(revert_yaml))
+        .route(
+            "/ksu/profiles/{id}/yaml",
+            put(update_yaml).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
+        .route(
+            "/ksu/profiles/{id}/revert-yaml",
+            post(revert_yaml).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
         .route(
             "/ksu/profiles/{id}/selected-proxy",
             put(save_selected_proxy),
         )
         // Validation & overrides
-        .route("/ksu/config/validate", post(validate_config))
-        .route("/ksu/config/validate-structure", post(validate_structure))
-        .route("/ksu/config/preview-overrides", post(preview_overrides))
+        .route(
+            "/ksu/config/validate",
+            post(validate_config).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
+        .route(
+            "/ksu/config/validate-structure",
+            post(validate_structure).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
+        .route(
+            "/ksu/config/preview-overrides",
+            post(preview_overrides).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
         .route("/ksu/overrides/global", get(load_global_override))
         .route(
             "/ksu/overrides/global/section",
@@ -296,7 +314,7 @@ async fn update_profile(
     Path(id): Path<i64>,
     Json(req): Json<KsuUpdateProfileRequest>,
 ) -> Response {
-    match ctx.engine.store.update_profile_meta(id, req.name, req.url) {
+    match ctx.engine.update_profile_meta(id, req.name, req.url).await {
         Ok(profile) => Json(profile).into_response(),
         Err(err) => store_error_response(err),
     }
@@ -309,8 +327,8 @@ async fn set_auto_update(
 ) -> Response {
     match ctx
         .engine
-        .store
-        .set_profile_auto_update(id, req.enabled, req.interval_hours)
+        .set_auto_update(id, req.enabled, req.interval_hours)
+        .await
     {
         Ok(profile) => Json(profile).into_response(),
         Err(err) => store_error_response(err),
@@ -318,19 +336,10 @@ async fn set_auto_update(
 }
 
 async fn select_profile(State(ctx): State<AppContext>, Path(id): Path<i64>) -> Response {
-    if let Err(err) = ctx.engine.store.select_profile(id) {
-        return store_error_response(err);
+    match ctx.engine.select_profile(id).await {
+        Ok(status) => Json(status).into_response(),
+        Err(err) => store_error_response(err),
     }
-    if ctx.engine.is_running() {
-        if let Err(err) = ctx.engine.restart(Some(id)).await {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "restart_failed",
-                format!("{err:#}"),
-            );
-        }
-    }
-    Json(ctx.engine.status()).into_response()
 }
 
 async fn duplicate_profile(
@@ -355,6 +364,7 @@ async fn refresh_profile(
         Ok(Some(p)) => p,
         Ok(None) => {
             return Json(KsuRefreshResponse {
+                outcome: "skipped".into(),
                 result: "Removed".into(),
                 profile: None,
             })
@@ -370,6 +380,7 @@ async fn refresh_profile(
     };
     if existing.url.trim().is_empty() {
         return Json(KsuRefreshResponse {
+            outcome: "skipped".into(),
             result: "Local".into(),
             profile: Some(existing),
         })
@@ -392,22 +403,22 @@ async fn refresh_profile(
             "Subscription validation failed",
         );
     }
-    match ctx.engine.store.apply_refreshed_profile(
-        id,
-        &yaml,
-        Some(user_info),
-        &existing.url,
-        existing.last_updated,
-        &existing.yaml_content,
-        only_if_unedited,
-    ) {
-        Ok((result, profile)) => {
-            if result == "Updated" && ctx.engine.running_profile_id().await == Some(id) {
-                if let Err(err) = ctx.engine.reload().await {
-                    return runtime_error_response("reload_failed", err);
+    match ctx
+        .engine
+        .refresh_profile(&existing, &yaml, user_info, only_if_unedited)
+        .await
+    {
+        Ok(response) => Json(response).into_response(),
+        Err(StoreError::Io(_)) => {
+            let status = ctx.engine.status();
+            let message = match status.runtime.last_error_code.as_deref() {
+                Some("profile_restored") => "Subscription failed, previous profile restarted",
+                Some("profile_restore_failed") => {
+                    "Subscription failed and the previous profile could not restart"
                 }
-            }
-            Json(KsuRefreshResponse { result, profile }).into_response()
+                _ => "Subscription validation or commit failed",
+            };
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "refresh_failed", message)
         }
         Err(err) => store_error_response(err),
     }
@@ -418,29 +429,37 @@ async fn update_yaml(
     Path(id): Path<i64>,
     Json(req): Json<KsuUpdateYamlRequest>,
 ) -> Response {
-    match ctx.engine.store.update_profile_yaml(id, &req.yaml_content) {
-        Ok(profile) => {
-            if ctx.engine.running_profile_id().await == Some(id) {
-                if let Err(err) = ctx.engine.reload().await {
-                    return runtime_error_response("reload_failed", err);
-                }
-            }
-            Json(profile).into_response()
-        }
+    match ctx
+        .engine
+        .edit_profile(id, Some(&req.yaml_content), &req.expected)
+        .await
+    {
+        Ok(profile) => Json(profile).into_response(),
         Err(err) => store_error_response(err),
     }
 }
 
-async fn revert_yaml(State(ctx): State<AppContext>, Path(id): Path<i64>) -> Response {
-    match ctx.engine.store.revert_profile_yaml(id) {
-        Ok(profile) => {
-            if ctx.engine.running_profile_id().await == Some(id) {
-                if let Err(err) = ctx.engine.reload().await {
-                    return runtime_error_response("reload_failed", err);
-                }
+async fn revert_yaml(
+    State(ctx): State<AppContext>,
+    Path(id): Path<i64>,
+    body: axum::body::Bytes,
+) -> Response {
+    let expected = if body.is_empty() {
+        Default::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(expected) => expected,
+            Err(_) => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_input",
+                    "Invalid expected profile",
+                )
             }
-            Json(profile).into_response()
         }
+    };
+    match ctx.engine.edit_profile(id, None, &expected).await {
+        Ok(profile) => Json(profile).into_response(),
         Err(err) => store_error_response(err),
     }
 }
@@ -457,10 +476,7 @@ async fn save_selected_proxy(
 }
 
 async fn delete_profile(State(ctx): State<AppContext>, Path(id): Path<i64>) -> Response {
-    if ctx.engine.running_profile_id().await == Some(id) {
-        ctx.engine.stop().await;
-    }
-    match ctx.engine.store.delete_profile(id) {
+    match ctx.engine.delete_profile(id).await {
         Ok(()) => Json(KsuOkResponse { ok: true }).into_response(),
         Err(err) => store_error_response(err),
     }
@@ -550,12 +566,11 @@ async fn save_override_section_inner(
             );
         }
     };
-    match ctx.engine.store.save_override_section(
-        profile_id,
-        section,
-        &req.expected_json,
-        &req.candidate_json,
-    ) {
+    match ctx
+        .engine
+        .save_override_section(profile_id, section, &req.expected_json, &req.candidate_json)
+        .await
+    {
         Ok(json) => Json(KsuJsonPayloadResponse { json: Some(json) }).into_response(),
         Err(err) => store_error_response(err),
     }

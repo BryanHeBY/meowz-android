@@ -264,6 +264,8 @@ impl Default for StoredSettings {
 #[serde(rename_all = "camelCase")]
 struct ProfileMeta {
     id: i64,
+    #[serde(default)]
+    document: Option<uuid::Uuid>,
     name: String,
     url: String,
     selected: bool,
@@ -277,6 +279,14 @@ struct ProfileMeta {
     auto_update: bool,
     #[serde(default = "default_interval_hours")]
     update_interval_hours: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileDocument {
+    yaml_content: String,
+    yaml_backup: String,
+    applied_yaml: String,
 }
 
 const fn default_true() -> bool {
@@ -522,13 +532,12 @@ impl Store {
 
     fn load_profiles_index_unlocked(&self) -> Result<ProfilesIndex> {
         let path = self.profiles_index_path();
-        if !path.exists() {
+        let Some(text) = read_optional_text(&path)? else {
             return Ok(ProfilesIndex {
                 next_id: 1,
                 profiles: Vec::new(),
             });
-        }
-        let text = read_text_nofollow(&path)?;
+        };
         let mut idx: ProfilesIndex =
             serde_json::from_str(&text).context("parse state/profiles.json")?;
         idx.ensure_next_id();
@@ -539,13 +548,29 @@ impl Store {
         write_json_atomic(&self.profiles_index_path(), idx)
     }
 
-    fn hydrate_profile_unlocked(&self, meta: &ProfileMeta) -> KsuProfileDto {
-        let yaml_content = read_text_nofollow(&self.profile_yaml_path(meta.id)).unwrap_or_default();
-        let yaml_backup =
-            read_text_nofollow(&self.profile_backup_path(meta.id)).unwrap_or_default();
-        let applied_yaml =
-            read_text_nofollow(&self.profile_applied_path(meta.id)).unwrap_or_default();
-        KsuProfileDto {
+    fn document_path(&self, id: i64, version: uuid::Uuid) -> PathBuf {
+        self.data_dir.join(format!("profiles/{id}.{version}.json"))
+    }
+
+    fn hydrate_profile_unlocked(&self, meta: &ProfileMeta) -> Result<KsuProfileDto> {
+        let ProfileDocument {
+            yaml_content,
+            yaml_backup,
+            applied_yaml,
+        } = match meta.document {
+            Some(version) => {
+                let raw = read_text_nofollow(&self.document_path(meta.id, version))?;
+                serde_json::from_str(&raw).context("parse profile document")?
+            }
+            None => ProfileDocument {
+                yaml_content: read_text_nofollow(&self.profile_yaml_path(meta.id))?,
+                yaml_backup: read_optional_text(&self.profile_backup_path(meta.id))?
+                    .unwrap_or_default(),
+                applied_yaml: read_optional_text(&self.profile_applied_path(meta.id))?
+                    .unwrap_or_default(),
+            },
+        };
+        Ok(KsuProfileDto {
             id: meta.id,
             name: meta.name.clone(),
             url: meta.url.clone(),
@@ -560,38 +585,37 @@ impl Store {
             auto_update: meta.auto_update,
             update_interval_hours: meta.update_interval_hours,
             applied_yaml,
-        }
+        })
     }
 
     pub fn list_profiles(&self) -> Result<Vec<KsuProfileDto>> {
         let _guard = self.lock.lock();
         let idx = self.load_profiles_index_unlocked()?;
-        Ok(idx
-            .profiles
+        idx.profiles
             .iter()
             .map(|m| self.hydrate_profile_unlocked(m))
-            .collect())
+            .collect()
     }
 
     pub fn get_profile(&self, id: i64) -> Result<Option<KsuProfileDto>> {
         let _guard = self.lock.lock();
         let idx = self.load_profiles_index_unlocked()?;
-        Ok(idx
-            .profiles
+        idx.profiles
             .iter()
             .find(|m| m.id == id)
-            .map(|m| self.hydrate_profile_unlocked(m)))
+            .map(|m| self.hydrate_profile_unlocked(m))
+            .transpose()
     }
 
     pub fn get_selected_profile(&self) -> Result<Option<KsuProfileDto>> {
         let _guard = self.lock.lock();
         let idx = self.load_profiles_index_unlocked()?;
-        Ok(idx
-            .profiles
+        idx.profiles
             .iter()
             .find(|m| m.selected)
             .or_else(|| idx.profiles.first())
-            .map(|m| self.hydrate_profile_unlocked(m)))
+            .map(|m| self.hydrate_profile_unlocked(m))
+            .transpose()
     }
 
     pub fn add_profile(
@@ -617,6 +641,7 @@ impl Store {
         let selected = idx.profiles.is_empty();
         write_text_atomic(&self.profile_yaml_path(id), &yaml_content)?;
         let meta = ProfileMeta {
+            document: None,
             id,
             name,
             url,
@@ -629,7 +654,7 @@ impl Store {
             auto_update,
             update_interval_hours: update_interval_hours.max(1),
         };
-        let dto = self.hydrate_profile_unlocked(&meta);
+        let dto = self.hydrate_profile_unlocked(&meta)?;
         idx.profiles.push(meta);
         self.save_profiles_index_unlocked(&idx)?;
         Ok(dto)
@@ -657,7 +682,7 @@ impl Store {
         meta.name = name;
         meta.url = url;
         meta.last_updated = now_millis().max(meta.last_updated.saturating_add(1));
-        let dto = self.hydrate_profile_unlocked(meta);
+        let dto = self.hydrate_profile_unlocked(meta)?;
         self.save_profiles_index_unlocked(&idx)?;
         Ok(dto)
     }
@@ -677,7 +702,7 @@ impl Store {
             .ok_or_else(|| StoreError::NotFound(format!("Profile {id} not found")))?;
         meta.auto_update = enabled;
         meta.update_interval_hours = interval_hours.max(1);
-        let dto = self.hydrate_profile_unlocked(meta);
+        let dto = self.hydrate_profile_unlocked(meta)?;
         self.save_profiles_index_unlocked(&idx)?;
         Ok(dto)
     }
@@ -692,7 +717,7 @@ impl Store {
         for meta in &mut idx.profiles {
             meta.selected = meta.id == id;
             if meta.selected {
-                selected_dto = Some(self.hydrate_profile_unlocked(meta));
+                selected_dto = Some(self.hydrate_profile_unlocked(meta)?);
             }
         }
         self.save_profiles_index_unlocked(&idx)?;
@@ -715,12 +740,13 @@ impl Store {
         let Some(src) = idx.profiles.iter().find(|m| m.id == id).cloned() else {
             return Ok(None);
         };
-        let src_yaml = read_text_nofollow(&self.profile_yaml_path(id)).unwrap_or_default();
+        let src_yaml = self.hydrate_profile_unlocked(&src)?.yaml_content;
         idx.ensure_next_id();
         let new_id = idx.next_id;
         idx.next_id += 1;
         write_text_atomic(&self.profile_yaml_path(new_id), &src_yaml)?;
         let meta = ProfileMeta {
+            document: None,
             id: new_id,
             name,
             url: src.url,
@@ -733,101 +759,158 @@ impl Store {
             auto_update: src.auto_update,
             update_interval_hours: src.update_interval_hours,
         };
-        let dto = self.hydrate_profile_unlocked(&meta);
+        let dto = self.hydrate_profile_unlocked(&meta)?;
         idx.profiles.push(meta);
         self.save_profiles_index_unlocked(&idx)?;
         Ok(Some(dto))
     }
 
-    pub fn update_profile_yaml(
+    /// Publish content, backup, effective YAML, metadata and selection with
+    /// a single index rename. Failed writes cannot alter the previous version.
+    pub fn publish_profile(
         &self,
-        id: i64,
-        yaml_content: &str,
+        candidate: &KsuProfileDto,
+        select: bool,
+        changed: bool,
+    ) -> Result<KsuProfileDto, StoreError> {
+        self.publish_profile_with(candidate, select, changed, |idx| {
+            self.save_profiles_index_unlocked(idx)
+        })
+    }
+
+    fn publish_profile_with(
+        &self,
+        candidate: &KsuProfileDto,
+        select: bool,
+        changed: bool,
+        commit: impl FnOnce(&ProfilesIndex) -> Result<()>,
     ) -> Result<KsuProfileDto, StoreError> {
         let _guard = self.lock.lock();
         let mut idx = self.load_profiles_index_unlocked()?;
+        let id = candidate.id;
+        if select {
+            for meta in &mut idx.profiles {
+                meta.selected = meta.id == id;
+            }
+        }
         let meta = idx
             .profiles
             .iter_mut()
             .find(|m| m.id == id)
             .ok_or_else(|| StoreError::NotFound(format!("Profile {id} not found")))?;
-        let current_yaml = read_text_nofollow(&self.profile_yaml_path(id)).unwrap_or_default();
-        let backup_path = self.profile_backup_path(id);
-        if !backup_path.exists() && !current_yaml.is_empty() {
-            write_text_atomic(&backup_path, &current_yaml)?;
+        if meta.url != candidate.url || meta.last_updated != candidate.last_updated {
+            return Err(StoreError::RevisionConflict {
+                expected: candidate.last_updated as u64,
+                current: meta.last_updated as u64,
+                message: "Profile changed while preparing candidate".into(),
+            });
         }
-        write_text_atomic(&self.profile_yaml_path(id), yaml_content)?;
-        meta.last_updated = now_millis().max(meta.last_updated.saturating_add(1));
-        let dto = self.hydrate_profile_unlocked(meta);
-        self.save_profiles_index_unlocked(&idx)?;
+        let old_document = meta.document;
+        let version = uuid::Uuid::new_v4();
+        let path = self.document_path(id, version);
+        let doc = ProfileDocument {
+            yaml_content: candidate.yaml_content.clone(),
+            yaml_backup: candidate.yaml_backup.clone(),
+            applied_yaml: candidate.applied_yaml.clone(),
+        };
+        write_json_atomic(&path, &doc)?;
+        meta.document = Some(version);
+        if changed {
+            meta.last_updated = now_millis().max(meta.last_updated.saturating_add(1));
+            meta.user_info = candidate.user_info.clone();
+        }
+        let dto = self.hydrate_profile_unlocked(meta)?;
+        if let Err(err) = commit(&idx) {
+            let _ = fs::remove_file(path);
+            return Err(err.into());
+        }
+        // Only obsolete content is removed, never the last indexed document.
+        if let Some(old) = old_document {
+            let _ = fs::remove_file(self.document_path(id, old));
+        } else {
+            for old in [
+                self.profile_yaml_path(id),
+                self.profile_backup_path(id),
+                self.profile_applied_path(id),
+            ] {
+                let _ = fs::remove_file(old);
+            }
+        }
         Ok(dto)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn apply_refreshed_profile(
+    pub fn prepare_refresh(
         &self,
-        id: i64,
-        yaml_content: &str,
+        expected: &KsuProfileDto,
+        yaml: &str,
         user_info: Option<KsuSubscriptionUserInfoDto>,
-        expected_url: &str,
-        expected_last_updated: i64,
-        expected_yaml: &str,
         only_if_unedited: bool,
     ) -> Result<(String, Option<KsuProfileDto>), StoreError> {
-        if yaml_content.trim().is_empty() {
+        if yaml.trim().is_empty() {
             return Err(StoreError::InvalidInput(
                 "Subscription payload must not be empty".into(),
             ));
         }
-        let _guard = self.lock.lock();
-        let mut idx = self.load_profiles_index_unlocked()?;
-        let Some(meta) = idx.profiles.iter_mut().find(|m| m.id == id) else {
+        let Some(mut profile) = self.get_profile(expected.id)? else {
             return Ok(("Removed".into(), None));
         };
-        if only_if_unedited && (!meta.auto_update || self.profile_backup_path(id).exists()) {
-            return Ok(("Skipped".into(), Some(self.hydrate_profile_unlocked(meta))));
+        if only_if_unedited && (!profile.auto_update || !profile.yaml_backup.is_empty()) {
+            return Ok(("Skipped".into(), Some(profile)));
         }
-        let current_yaml = read_text_nofollow(&self.profile_yaml_path(id)).unwrap_or_default();
-        if meta.url != expected_url
-            || meta.last_updated != expected_last_updated
-            || current_yaml != expected_yaml
+        if profile.url != expected.url
+            || profile.last_updated != expected.last_updated
+            || profile.yaml_content != expected.yaml_content
         {
-            return Ok((
-                "Superseded".into(),
-                Some(self.hydrate_profile_unlocked(meta)),
+            return Ok(("Superseded".into(), Some(profile)));
+        }
+        profile.yaml_content = yaml.to_owned();
+        profile.yaml_backup.clear();
+        if let Some(info) = user_info {
+            profile.user_info = info;
+        }
+        Ok(("Updated".into(), Some(profile)))
+    }
+
+    pub fn edited_candidate(
+        &self,
+        id: i64,
+        yaml: Option<&str>,
+        expected: &crate::protocol::KsuExpectedProfile,
+    ) -> Result<KsuProfileDto, StoreError> {
+        let mut profile = self
+            .get_profile(id)?
+            .ok_or_else(|| StoreError::NotFound(format!("Profile {id} not found")))?;
+        if expected
+            .expected_url
+            .as_ref()
+            .is_some_and(|url| *url != profile.url)
+            || expected
+                .expected_yaml
+                .as_ref()
+                .is_some_and(|yaml| *yaml != profile.yaml_content)
+            || expected
+                .expected_last_updated
+                .is_some_and(|rev| rev != profile.last_updated)
+        {
+            return Err(StoreError::RevisionConflict {
+                expected: expected.expected_last_updated.unwrap_or_default() as u64,
+                current: profile.last_updated as u64,
+                message: "Profile changed since it was opened".into(),
+            });
+        }
+        if let Some(yaml) = yaml {
+            if profile.yaml_backup.is_empty() {
+                profile.yaml_backup = profile.yaml_content.clone();
+            }
+            profile.yaml_content = yaml.to_owned();
+        } else if !profile.yaml_backup.is_empty() {
+            profile.yaml_content = std::mem::take(&mut profile.yaml_backup);
+        } else {
+            return Err(StoreError::InvalidInput(
+                "Profile backup unavailable".into(),
             ));
         }
-        write_text_atomic(&self.profile_yaml_path(id), yaml_content)?;
-        let _ = fs::remove_file(self.profile_backup_path(id));
-        if let Some(info) = user_info {
-            meta.user_info = info;
-        }
-        meta.last_updated = now_millis().max(meta.last_updated.saturating_add(1));
-        let dto = self.hydrate_profile_unlocked(meta);
-        self.save_profiles_index_unlocked(&idx)?;
-        Ok(("Updated".into(), Some(dto)))
-    }
-
-    pub fn revert_profile_yaml(&self, id: i64) -> Result<KsuProfileDto, StoreError> {
-        let _guard = self.lock.lock();
-        let idx = self.load_profiles_index_unlocked()?;
-        let meta = idx
-            .profiles
-            .iter()
-            .find(|m| m.id == id)
-            .ok_or_else(|| StoreError::NotFound(format!("Profile {id} not found")))?;
-        let backup_path = self.profile_backup_path(id);
-        if backup_path.exists() {
-            let backup = read_text_nofollow(&backup_path)?;
-            write_text_atomic(&self.profile_yaml_path(id), &backup)?;
-            let _ = fs::remove_file(&backup_path);
-        }
-        Ok(self.hydrate_profile_unlocked(meta))
-    }
-
-    pub fn save_applied_yaml(&self, id: i64, applied_yaml: &str) -> Result<()> {
-        let _guard = self.lock.lock();
-        write_text_atomic(&self.profile_applied_path(id), applied_yaml)
+        Ok(profile)
     }
 
     pub fn save_selected_proxy(&self, id: i64, proxy_name: String) -> Result<(), StoreError> {
@@ -846,6 +929,11 @@ impl Store {
     pub fn delete_profile(&self, id: i64) -> Result<(), StoreError> {
         let _guard = self.lock.lock();
         let mut idx = self.load_profiles_index_unlocked()?;
+        let document = idx
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.document);
         let before = idx.profiles.len();
         idx.profiles.retain(|m| m.id != id);
         if idx.profiles.len() == before {
@@ -857,6 +945,9 @@ impl Store {
             }
         }
         self.save_profiles_index_unlocked(&idx)?;
+        if let Some(version) = document {
+            let _ = fs::remove_file(self.document_path(id, version));
+        }
         let _ = fs::remove_file(self.profile_yaml_path(id));
         let _ = fs::remove_file(self.profile_backup_path(id));
         let _ = fs::remove_file(self.profile_applied_path(id));
@@ -1273,6 +1364,57 @@ mod tests {
         assert_eq!(cfg.firewall_backend, "iptables");
         assert_eq!(cfg.bypass_mark, 0x0040_0000);
         assert_eq!(cfg.intercept_mark, 0x0080_0000);
+    }
+
+    #[test]
+    fn failed_profile_index_commit_preserves_content_backup_and_applied_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let a = store
+            .add_profile(
+                "A".into(),
+                "url".into(),
+                "original".into(),
+                Default::default(),
+                true,
+                24,
+            )
+            .unwrap();
+        let mut edit = store
+            .edited_candidate(a.id, Some("edit"), &Default::default())
+            .unwrap();
+        edit.applied_yaml = "last working".into();
+        let current = store.publish_profile(&edit, false, true).unwrap();
+        let (_, candidate) = store.prepare_refresh(&current, "new", None, false).unwrap();
+        let result = store.publish_profile_with(&candidate.unwrap(), true, true, |_| {
+            anyhow::bail!("index failure")
+        });
+        assert!(result.is_err());
+        let reopened = Store::open(dir.path())
+            .unwrap()
+            .get_selected_profile()
+            .unwrap()
+            .unwrap();
+        assert_eq!(reopened.yaml_content, "edit");
+        assert_eq!(reopened.yaml_backup, "original");
+        assert_eq!(reopened.applied_yaml, "last working");
+        assert_eq!(reopened.last_updated, current.last_updated);
+        let stale = crate::protocol::KsuExpectedProfile {
+            expected_yaml: Some("original".into()),
+            ..Default::default()
+        };
+        for yaml in [Some("late"), None] {
+            assert!(matches!(
+                store.edited_candidate(a.id, yaml, &stale),
+                Err(StoreError::RevisionConflict { .. })
+            ));
+        }
+        let reverted = store
+            .edited_candidate(a.id, None, &Default::default())
+            .unwrap();
+        let saved = store.publish_profile(&reverted, false, true).unwrap();
+        assert_eq!(saved.yaml_content, "original");
+        assert!(saved.yaml_backup.is_empty());
     }
 
     #[test]

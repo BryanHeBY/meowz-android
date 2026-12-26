@@ -397,6 +397,7 @@ pub struct KsuRefreshRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KsuRefreshResponse {
+    pub outcome: String,
     pub result: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<KsuProfileDto>,
@@ -406,6 +407,16 @@ pub struct KsuRefreshResponse {
 #[serde(rename_all = "camelCase")]
 pub struct KsuUpdateYamlRequest {
     pub yaml_content: String,
+    #[serde(flatten)]
+    pub expected: KsuExpectedProfile,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KsuExpectedProfile {
+    pub expected_yaml: Option<String>,
+    pub expected_url: Option<String>,
+    pub expected_last_updated: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -98,23 +98,25 @@ async fn run_serve(
     let router = build_router(Arc::clone(&engine), auth);
 
     let shutdown = CancellationToken::new();
-    engine.spawn_auto_updater(shutdown.clone());
+    let updater = engine.spawn_auto_updater(shutdown.clone());
 
-    if store
+    let boot = if store
         .load_settings()
         .is_ok_and(|s| s.settings.start_on_boot)
     {
         let start_engine = Arc::clone(&engine);
         let stopping = shutdown.clone();
-        tokio::spawn(async move {
+        Some(tokio::spawn(async move {
             if stopping.is_cancelled() {
                 return;
             }
             if let Err(err) = start_engine.start(None).await {
                 warn!("start-on-boot engine launch failed: {err:#}");
             }
-        });
-    }
+        }))
+    } else {
+        None
+    };
 
     info!("meowz-daemon listening on {}", socket_path.display());
 
@@ -134,10 +136,19 @@ async fn run_serve(
     .await;
 
     shutdown.cancel();
+    // A task in the middle of applying a candidate must finish under the lease.
+    let startup = if let Some(boot) = boot {
+        boot.await
+    } else {
+        Ok(())
+    };
+    let updates = updater.await;
     engine.stop().await;
     let cleanup = cleanup_owned_network_state(&data_dir, &cfg);
     let unlink = std::fs::remove_file(&socket_path);
     cleanup?;
+    startup?;
+    updates?;
     serving?;
     unlink?;
     Ok(())

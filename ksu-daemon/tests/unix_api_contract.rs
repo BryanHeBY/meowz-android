@@ -941,3 +941,71 @@ async fn port_conflict_reports_409_port_in_use_without_killing_owner_or_mutating
 
     server_task.abort();
 }
+
+#[tokio::test]
+async fn failed_selection_stale_edit_and_unreadable_daily_history_are_visible() {
+    let _guard = ENGINE_TEST_LOCK.lock().await;
+    let (dir, sock, engine, server_task) = spawn_test_daemon(true, false).await;
+    let (status, _) = send_unix(
+        &sock,
+        Method::PATCH,
+        "/ksu/settings",
+        Some(json!({
+            "mode": "system_proxy", "systemProxyAutoSet": false,
+            "mixedPort": free_local_port(), "tproxyPort": free_local_port()
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let a = engine
+        .store
+        .add_profile(
+            "A".into(),
+            String::new(),
+            MINIMAL_TEST_YAML.into(),
+            Default::default(),
+            false,
+            24,
+        )
+        .unwrap();
+    let b = engine
+        .store
+        .add_profile(
+            "B".into(),
+            String::new(),
+            "rules: [invalid".into(),
+            Default::default(),
+            false,
+            24,
+        )
+        .unwrap();
+    let active = engine.start(Some(a.id)).await.unwrap();
+    let (status, _) = send_unix(
+        &sock,
+        Method::POST,
+        &format!("/ksu/profiles/{}/select", b.id),
+        None,
+    )
+    .await;
+    assert!(!status.is_success());
+    let after = engine.status();
+    assert_eq!(after.runtime.run_id, active.runtime.run_id);
+    assert_eq!(after.runtime.profile_id, Some(a.id));
+    assert_eq!(after.selected_profile_id, Some(a.id));
+    let (status, _) = send_unix(
+        &sock,
+        Method::PUT,
+        &format!("/ksu/profiles/{}/yaml", a.id),
+        Some(json!({"yamlContent":MINIMAL_TEST_YAML, "expectedYaml":"stale"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(engine.status().runtime.run_id, active.runtime.run_id);
+    let path = dir.path().join("state/daily_traffic.json");
+    std::fs::write(&path, "malformed").unwrap();
+    let (status, error) = send_unix(&sock, Method::GET, "/ksu/traffic/daily", None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(error["error"], "traffic_read_failed");
+    engine.stop().await;
+    server_task.abort();
+}

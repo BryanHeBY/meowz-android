@@ -55,6 +55,7 @@ use crate::protocol::{
     KsuSettingsDto, KsuSettingsPatch, KsuStatusResponse, KsuSubscriptionUserInfoDto,
     KsuTrafficSummaryDto, KsuTunAddressesDto, DAEMON_VERSION, ENGINE_VERSION,
 };
+use crate::protocol::{KsuExpectedProfile, KsuProfileDto, KsuRefreshResponse};
 use crate::storage::{now_millis, DaemonConfig, Store, StoreError};
 
 const PROVIDER_STARTUP_WINDOW: Duration = Duration::from_secs(3);
@@ -279,6 +280,8 @@ impl InstalledApps {
 }
 
 struct RunningHandle {
+    profile: KsuProfileDto,
+    clash_router: axum::Router,
     run_id: String,
     profile_id: i64,
     actual_mode: KsuProxyMode,
@@ -365,6 +368,9 @@ impl EngineManager {
             .map(|p| p.id);
         let mut runtime = snap.to_dto();
         if runtime.state == KsuServiceState::Stopped {
+            runtime.run_id = None;
+            runtime.profile_id = None;
+            runtime.profile_name.clear();
             runtime.pending_cleanup = crate::android_net::pending_cleanup(self.store.data_dir());
             if !runtime.pending_cleanup.is_empty() {
                 let cause = runtime.last_error.unwrap_or_default();
@@ -411,31 +417,145 @@ impl EngineManager {
 
     pub async fn restart(self: &Arc<Self>, profile_id: Option<i64>) -> Result<KsuStatusResponse> {
         let _guard = self.lifecycle_lock.lock().await;
-        let current_profile = self.running.lock().await.as_ref().map(|h| h.profile_id);
-        self.stop_locked().await;
-        self.start_locked(profile_id.or(current_profile)).await
+        let profile = self.resolve_profile(profile_id)?;
+        self.replace_running_locked(profile, false).await?;
+        Ok(self.status())
     }
 
     pub async fn reload(self: &Arc<Self>) -> Result<KsuStatusResponse> {
         let _guard = self.lifecycle_lock.lock().await;
-        let current_profile = self.running.lock().await.as_ref().map(|h| h.profile_id);
-        if let Some(pid) = current_profile {
-            // Pre-validate the candidate profile BEFORE stopping the running
-            // engine so an invalid YAML leaves the last good version running.
-            self.prevalidate_profile_for_reload(pid)?;
-            self.stop_locked().await;
-            self.start_locked(Some(pid)).await
+        if self.running_profile_id().await.is_some() {
+            self.replace_running_locked(self.resolve_profile(None)?, false)
+                .await?;
+        }
+        Ok(self.status())
+    }
+
+    fn resolve_profile(&self, id: Option<i64>) -> Result<KsuProfileDto, StoreError> {
+        let profile = match id {
+            Some(id) => self.store.get_profile(id)?,
+            None => self.store.get_selected_profile()?,
+        };
+        profile.ok_or_else(|| StoreError::NotFound("Profile not found".into()))
+    }
+
+    pub async fn select_profile(
+        self: &Arc<Self>,
+        id: i64,
+    ) -> Result<KsuStatusResponse, StoreError> {
+        let _guard = self.lifecycle_lock.lock().await;
+        let profile = self.resolve_profile(Some(id))?;
+        if self.running_profile_id().await.is_some() {
+            self.replace_running_locked(profile, false).await?;
         } else {
-            Ok(self.status())
+            self.prevalidate_candidate(&profile).await?;
+            self.store.select_profile(id)?;
+        }
+        Ok(self.status())
+    }
+
+    pub async fn edit_profile(
+        self: &Arc<Self>,
+        id: i64,
+        yaml: Option<&str>,
+        expected: &KsuExpectedProfile,
+    ) -> Result<KsuProfileDto, StoreError> {
+        let _guard = self.lifecycle_lock.lock().await;
+        let candidate = self.store.edited_candidate(id, yaml, expected)?;
+        self.commit_edit_locked(candidate).await
+    }
+
+    pub async fn refresh_profile(
+        self: &Arc<Self>,
+        expected: &KsuProfileDto,
+        yaml: &str,
+        user_info: KsuSubscriptionUserInfoDto,
+        only_if_unedited: bool,
+    ) -> Result<KsuRefreshResponse, StoreError> {
+        let _guard = self.lifecycle_lock.lock().await;
+        let (result, candidate) =
+            self.store
+                .prepare_refresh(expected, yaml, Some(user_info), only_if_unedited)?;
+        if result != "Updated" {
+            return Ok(KsuRefreshResponse {
+                result,
+                profile: candidate,
+                outcome: "skipped".into(),
+            });
+        }
+        let profile = self
+            .commit_edit_locked(candidate.expect("Updated includes candidate"))
+            .await?;
+        let outcome = if self.running_profile_id().await == Some(profile.id) {
+            "applied"
+        } else {
+            "saved"
+        };
+        Ok(KsuRefreshResponse {
+            result,
+            profile: Some(profile),
+            outcome: outcome.into(),
+        })
+    }
+
+    async fn commit_edit_locked(
+        self: &Arc<Self>,
+        candidate: KsuProfileDto,
+    ) -> Result<KsuProfileDto, StoreError> {
+        if self.running_profile_id().await == Some(candidate.id) {
+            self.replace_running_locked(candidate, true)
+                .await
+                .map_err(StoreError::from)
+        } else {
+            self.prevalidate_candidate(&candidate).await?;
+            self.store.publish_profile(&candidate, false, true)
         }
     }
 
-    fn prevalidate_profile_for_reload(&self, profile_id: i64) -> Result<()> {
+    pub async fn delete_profile(self: &Arc<Self>, id: i64) -> Result<(), StoreError> {
+        let _guard = self.lifecycle_lock.lock().await;
+        if self.running_profile_id().await == Some(id) {
+            self.stop_locked().await;
+        }
+        self.store.delete_profile(id)
+    }
+
+    /// Serialize metadata edits with activation. A late subscription download
+    /// is compared again inside this same critical section before publishing.
+    pub async fn update_profile_meta(
+        &self,
+        id: i64,
+        name: String,
+        url: String,
+    ) -> Result<KsuProfileDto, StoreError> {
+        let _guard = self.lifecycle_lock.lock().await;
+        self.store.update_profile_meta(id, name, url)
+    }
+
+    pub async fn save_override_section(
+        &self,
+        id: Option<i64>,
+        section: crate::config_patch::OverrideSection,
+        expected: &str,
+        candidate: &str,
+    ) -> Result<String, StoreError> {
+        let _guard = self.lifecycle_lock.lock().await;
+        self.store
+            .save_override_section(id, section, expected, candidate)
+    }
+
+    pub async fn set_auto_update(
+        &self,
+        id: i64,
+        enabled: bool,
+        interval: u32,
+    ) -> Result<KsuProfileDto, StoreError> {
+        let _guard = self.lifecycle_lock.lock().await;
+        self.store.set_profile_auto_update(id, enabled, interval)
+    }
+
+    async fn prevalidate_candidate(&self, profile: &KsuProfileDto) -> Result<()> {
         let stored = self.store.load_settings()?;
-        let profile = self
-            .store
-            .get_profile(profile_id)?
-            .ok_or_else(|| anyhow!("Profile {profile_id} not found"))?;
         build_per_app_policy(&stored.settings.per_app, &self.packages)?;
         let global_ov = self.store.load_override(None)?;
         let profile_ov = self.store.load_override(Some(profile.id))?;
@@ -453,14 +573,28 @@ impl EngineManager {
         } else {
             DnsUpstreams::Inherit
         };
-        let (effective_yaml, _) = prepare_runtime_yaml(
+        let (effective_yaml, flags) = prepare_runtime_yaml(
             &profile.yaml_content,
             &effective_ov,
             &effective_dns_mode,
             &stored.settings,
         )?;
-        let _ = meowz_config::parse_raw_yaml(&effective_yaml)
-            .context("parse effective runtime YAML")?;
+        let raw = meowz_config::parse_raw_yaml(&effective_yaml)
+            .map_err(|_| anyhow!("Candidate configuration rejected during parsing"))?;
+        meowz_config::resolve_outbound_tcp_keepalive(&raw)?;
+        let geoip = flags
+            .require_geoip
+            .then(|| load_prepared_fallback_geoip(self.store.home_dir()))
+            .transpose()?;
+        meowz_config::build_embedded_config_with_dns(
+            raw,
+            self.store.home_dir(),
+            PROVIDER_STARTUP_WINDOW,
+            flags.dns_proxy_checks,
+            geoip.as_ref(),
+        )
+        .await
+        .map_err(|_| anyhow!("Candidate configuration rejected by engine"))?;
         Ok(())
     }
 
@@ -584,29 +718,69 @@ impl EngineManager {
     }
 
     async fn start_locked(self: &Arc<Self>, profile_id: Option<i64>) -> Result<KsuStatusResponse> {
-        let existing_profile = self.running.lock().await.as_ref().map(|h| h.profile_id);
-        if let Some(existing) = existing_profile {
-            if profile_id.is_none() || profile_id == Some(existing) {
+        if let Some(current) = self.running_profile_id().await {
+            if profile_id.is_none() || profile_id == Some(current) {
                 return Ok(self.status());
             }
+        }
+        self.replace_running_locked(self.resolve_profile(profile_id)?, false)
+            .await?;
+        Ok(self.status())
+    }
+
+    async fn replace_running_locked(
+        self: &Arc<Self>,
+        candidate: KsuProfileDto,
+        changed: bool,
+    ) -> Result<KsuProfileDto> {
+        let previous = self
+            .running
+            .lock()
+            .await
+            .as_ref()
+            .map(|h| h.profile.clone());
+        if previous.is_some() {
+            // A bad candidate must not tear down the working installation.
+            self.prevalidate_candidate(&candidate).await?;
             self.stop_locked().await;
         }
+        match self.start_candidate_locked(candidate, Some(changed)).await {
+            Ok(profile) => Ok(profile),
+            Err(err) => {
+                let Some(previous) = previous else {
+                    return Err(err);
+                };
+                // The previous document and selection remain authoritative
+                // until the new engine has started and its index has committed.
+                let restored = self.start_candidate_locked(previous, None).await.is_ok();
+                let message = if restored {
+                    "Candidate failed, previous profile restarted"
+                } else {
+                    "Candidate failed, previous profile could not restart"
+                };
+                let mut snap = self.runtime_state.write();
+                snap.last_error = Some(message.into());
+                snap.last_error_code = Some(
+                    if restored {
+                        "profile_restored"
+                    } else {
+                        "profile_restore_failed"
+                    }
+                    .into(),
+                );
+                Err(anyhow!(message))
+            }
+        }
+    }
 
+    async fn start_candidate_locked(
+        self: &Arc<Self>,
+        mut profile: KsuProfileDto,
+        publish: Option<bool>,
+    ) -> Result<KsuProfileDto> {
         crate::android_net::cleanup_owned_network_state(self.store.data_dir(), &self.daemon_cfg)
             .context("Cannot start with cleanup pending")?;
-        let stored = self.store.load_settings()?;
-        let settings = stored.settings;
-        let profile = match profile_id {
-            Some(id) => self
-                .store
-                .get_profile(id)?
-                .ok_or_else(|| anyhow!("Profile {id} not found"))?,
-            None => self
-                .store
-                .get_selected_profile()?
-                .ok_or_else(|| anyhow!("No profile selected"))?,
-        };
-
+        let settings = self.store.load_settings()?.settings;
         let run_id = Uuid::new_v4().to_string();
         {
             let mut snap = self.runtime_state.write();
@@ -626,7 +800,21 @@ impl EngineManager {
 
         let result = self.boot_engine(&profile, &settings, run_id.clone()).await;
         match result {
-            Ok(handle) => {
+            Ok(mut handle) => {
+                if let Some(changed) = publish {
+                    match self.store.publish_profile(&handle.profile, true, changed) {
+                        Ok(saved) => {
+                            profile = saved;
+                            handle.profile = profile.clone();
+                        }
+                        Err(err) => {
+                            *self.running.lock().await = Some(handle);
+                            self.stop_locked().await;
+                            return Err(err.into());
+                        }
+                    }
+                }
+                *self.active_clash_router.write() = Some(handle.clash_router.clone());
                 let actual_mode = handle.actual_mode;
                 let fw_v4 = handle
                     .tproxy_firewall
@@ -676,10 +864,14 @@ impl EngineManager {
                         other: ByteTotalsDto::default(),
                     });
                 }
-                Ok(self.status())
+                Ok(profile)
             }
             Err(err) => {
-                let message = format!("{err:#}");
+                let message = if profile.url.trim().is_empty() {
+                    format!("{err:#}")
+                } else {
+                    "Subscription profile failed during startup".into()
+                };
                 let error_code = if err.downcast_ref::<PortConflictError>().is_some() {
                     "port_in_use"
                 } else {
@@ -698,7 +890,13 @@ impl EngineManager {
                     snap.last_error = Some(message);
                     snap.last_error_code = Some(error_code.into());
                 }
-                Err(err)
+                if !profile.url.trim().is_empty()
+                    && err.downcast_ref::<PortConflictError>().is_none()
+                {
+                    Err(anyhow!("Subscription profile failed during startup"))
+                } else {
+                    Err(err)
+                }
             }
         }
     }
@@ -1181,9 +1379,9 @@ impl EngineManager {
             return Err(err);
         }
 
-        // Mount Clash router AFTER listeners bind successfully.
-        *self.active_clash_router.write() = Some(api_server.trusted_local_router());
-        let _ = self.store.save_applied_yaml(profile.id, &effective_yaml);
+        // The router is published after the durable profile selection commits.
+        let mut installed = profile.clone();
+        installed.applied_yaml = effective_yaml;
         meowz_common::logbook::engine_started("KernelSU daemon configuration");
         meowz_config::proxy_provider::spawn_deferred_initial_fetches(&proxy_providers);
 
@@ -1280,14 +1478,16 @@ impl EngineManager {
         }
 
         info!(
-            "MeowZ engine started (mode={}, profile='{}')",
+            "MeowZ engine started (mode={}, profile_id={})",
             settings.mode.as_wire(),
-            profile.name
+            profile.id
         );
 
         let require_geoip = effective_flags.require_geoip;
         let dns_proxy_checks = effective_flags.dns_proxy_checks;
         Ok(RunningHandle {
+            profile: installed,
+            clash_router: api_server.trusted_local_router(),
             run_id,
             profile_id: profile.id,
             actual_mode: settings.mode,
@@ -1833,7 +2033,10 @@ impl EngineManager {
         Ok((yaml, user_info))
     }
 
-    pub fn spawn_auto_updater(self: &Arc<Self>, shutdown: CancellationToken) {
+    pub fn spawn_auto_updater(
+        self: &Arc<Self>,
+        shutdown: CancellationToken,
+    ) -> tokio::task::JoinHandle<()> {
         let mgr = Arc::clone(self);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(15 * 60));
@@ -1854,7 +2057,12 @@ impl EngineManager {
                             if now.saturating_sub(profile.last_updated) < interval_ms {
                                 continue;
                             }
-                            match mgr.fetch_subscription(&profile.url).await {
+                            let downloaded = tokio::select! {
+                                biased;
+                                () = shutdown.cancelled() => return,
+                                result = mgr.fetch_subscription(&profile.url) => result,
+                            };
+                            match downloaded {
                                 Ok((yaml, info)) => {
                                     if yaml.trim().is_empty() {
                                         warn!("auto-update rejected empty payload for profile {}", profile.id);
@@ -1866,21 +2074,11 @@ impl EngineManager {
                                         mgr.store.record_fault("SUBSCRIPTION_INVALID", 1);
                                         continue;
                                     }
-                                    match mgr.store.apply_refreshed_profile(
-                                        profile.id,
-                                        &yaml,
-                                        Some(info),
-                                        &profile.url,
-                                        profile.last_updated,
-                                        &profile.yaml_content,
-                                        true,
-                                    ) {
-                                        Ok((result, _)) if result == "Updated" => {
-                                            info!("auto-updated profile {}", profile.id);
-                                        }
-                                        Ok(_) => {}
-                                        Err(err) => {
-                                            error!("auto-update disk save failed for profile {}: {err}", profile.id);
+                                    if shutdown.is_cancelled() {return;}
+                                    match mgr.refresh_profile(&profile,&yaml,info,true).await {
+                                        Ok(response) => info!("Profile {} refresh: {}",profile.id,response.outcome),
+                                        Err(_) => {
+                                            error!("Auto-update validation or activation failed for profile {}",profile.id);
                                             mgr.store.record_fault("SUBSCRIPTION_SAVE_FAILED", 1);
                                         }
                                     }
@@ -1893,7 +2091,7 @@ impl EngineManager {
                     }
                 }
             }
-        });
+        })
     }
 }
 
@@ -2148,32 +2346,14 @@ mod tests {
             .unwrap();
 
         // Empty body rejected.
-        assert!(store
-            .apply_refreshed_profile(
-                p.id,
-                "   ",
-                None,
-                &p.url,
-                p.last_updated,
-                &p.yaml_content,
-                false
-            )
-            .is_err());
+        assert!(store.prepare_refresh(&p, "   ", None, false).is_err());
 
         // URL changed mid-flight A -> B: late A payload returns Superseded.
         let _b = store
             .update_profile_meta(p.id, "Sub".into(), "https://b.example/sub".into())
             .unwrap();
         let (res, _) = store
-            .apply_refreshed_profile(
-                p.id,
-                "mixed-port: 7891\n",
-                None,
-                "https://a.example/sub",
-                p.last_updated,
-                &p.yaml_content,
-                false,
-            )
+            .prepare_refresh(&p, "mixed-port: 7891\n", None, false)
             .unwrap();
         assert_eq!(res, "Superseded");
         assert_eq!(
@@ -2183,19 +2363,12 @@ mod tests {
 
         // Local YAML edit mid-flight returns Superseded.
         let cur = store.get_profile(p.id).unwrap().unwrap();
-        let _edited = store
-            .update_profile_yaml(p.id, "mixed-port: 7892\n")
+        let edit = store
+            .edited_candidate(p.id, Some("mixed-port: 7892\n"), &Default::default())
             .unwrap();
+        store.publish_profile(&edit, false, true).unwrap();
         let (res2, _) = store
-            .apply_refreshed_profile(
-                p.id,
-                "mixed-port: 7893\n",
-                None,
-                &cur.url,
-                cur.last_updated,
-                &cur.yaml_content,
-                false,
-            )
+            .prepare_refresh(&cur, "mixed-port: 7893\n", None, false)
             .unwrap();
         assert_eq!(res2, "Superseded");
         assert_eq!(
@@ -2215,6 +2388,70 @@ mod tests {
             assert!(!text.contains("SECRET"));
         }
         assert_eq!(safe.chain().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn post_boot_publish_conflict_restarts_previous_profile_without_overwriting_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        store
+            .patch_settings(KsuSettingsPatch {
+                mode: Some("system_proxy".into()),
+                mixed_port: Some(port.into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let add = |name: &str| {
+            store
+                .add_profile(
+                    name.into(),
+                    String::new(),
+                    "mode: rule\nrules: [\"MATCH,DIRECT\"]\n".into(),
+                    Default::default(),
+                    false,
+                    24,
+                )
+                .unwrap()
+        };
+        let a = add("A");
+        let b = add("B");
+        let mgr = EngineManager::new(
+            store.clone(),
+            Arc::new(DaemonConfig::default()),
+            Arc::new(PackageUidCache::new(dir.path().join("packages.list"))),
+        );
+        mgr.start(Some(a.id)).await.unwrap();
+        let applied = store.get_selected_profile().unwrap().unwrap().applied_yaml;
+        assert!(!applied.is_empty());
+        // Simulate a competing writer of B after candidate capture. The CAS
+        // check runs only after the replacement listener has been started.
+        store
+            .update_profile_meta(b.id, "new B".into(), String::new())
+            .unwrap();
+        assert!(mgr.replace_running_locked(b.clone(), false).await.is_err());
+        let status = mgr.status();
+        assert_eq!(
+            status.runtime.last_error_code.as_deref(),
+            Some("profile_restored")
+        );
+        assert_eq!(status.runtime.state, KsuServiceState::Connected);
+        assert_eq!(status.runtime.profile_id, Some(a.id));
+        let reopened = Store::open(dir.path()).unwrap();
+        assert_eq!(
+            reopened
+                .get_selected_profile()
+                .unwrap()
+                .unwrap()
+                .applied_yaml,
+            applied
+        );
+        assert_eq!(reopened.get_profile(b.id).unwrap().unwrap().name, "new B");
+        mgr.stop().await;
     }
 
     #[tokio::test]
