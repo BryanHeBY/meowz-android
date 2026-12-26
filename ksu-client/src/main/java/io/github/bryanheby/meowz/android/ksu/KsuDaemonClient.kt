@@ -127,25 +127,46 @@ class KsuDaemonClient(
 
     // Timeout-specific clients share their socket binding's connection pool.
     // A different socket path must not inherit this daemon's incompatible version.
-    private data class Protocol(val pool: okhttp3.ConnectionPool, val compatible: Boolean)
-    @Volatile private var protocol: Protocol? = null
+    // The pool identifies a socket binding, not an individual probe. A new
+    // ping replaces the slot before doing I/O. Only that exact slot can
+    // publish its result, including the automatic check before a first write.
+    private class Protocol(val pool: okhttp3.ConnectionPool, val compatible: Boolean?)
+    private val protocolLock = Any()
+    private var protocol: Protocol? = null
+
+    private fun beginPingLocked(client: OkHttpClient): Protocol {
+        val pool = client.connectionPool
+        if (pool !== standardClient().connectionPool) throw IOException("stale_connection")
+        // Keep an explicit rejection until a newer valid reply replaces it.
+        // Never carry a prior grant across a failed or cancelled probe.
+        val rejected = protocol?.let { it.pool === pool && it.compatible == false } == true
+        return Protocol(pool, if (rejected) false else null).also { protocol = it }
+    }
 
     // The tile can be the first caller in a fresh process. Verify before its first mutation,
     // using the exact peer-checked client that will write, including timeout-specific clones.
     private fun checkProtocol(client: OkHttpClient, request: Request) {
         if (request.url.encodedPath == "/ksu/ping") return
-        val known = protocol?.takeIf { it.pool === client.connectionPool }
-        if (known?.compatible == false) throw unsupportedProtocol()
-        if (request.method == "GET" || baseUrl != DEFAULT_BASE_URL) return
-        if (known == null) {
+        val probe = synchronized(protocolLock) {
+            val known = protocol?.takeIf { it.pool === client.connectionPool }
+            if (known?.compatible == false) throw unsupportedProtocol()
+            if (request.method == "GET" || baseUrl != DEFAULT_BASE_URL) return
+            if (known?.compatible == true) null else beginPingLocked(client)
+        }
+        if (probe != null) {
             val ping = Request.Builder().url(url("ksu", "ping").build()).build()
             client.newCall(ping).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) throw toHttpException(response.code, body)
-                recordProtocol(client, decode(KsuPingResponse.serializer(), body))
+                recordProtocol(probe, decode(KsuPingResponse.serializer(), body))
             }
         }
-        if (client.connectionPool !== standardClient().connectionPool) throw IOException("stale_connection")
+        synchronized(protocolLock) {
+            val current = protocol
+            if (client.connectionPool !== standardClient().connectionPool ||
+                current?.pool !== client.connectionPool || current.compatible != true
+            ) throw IOException("stale_connection")
+        }
     }
 
     private fun unsupportedProtocol() = KsuHttpException(
@@ -155,13 +176,14 @@ class KsuDaemonClient(
 
     suspend fun ping(): KsuPingResponse {
         val client = standardClient()
+        val probe = synchronized(protocolLock) { beginPingLocked(client) }
         val resp = execute(Request.Builder().url(url("ksu", "ping").build()).build(), client) {
             decode(KsuPingResponse.serializer(), it)
         }
-        return recordProtocol(client, resp)
+        return recordProtocol(probe, resp)
     }
 
-    private fun recordProtocol(client: OkHttpClient, resp: KsuPingResponse): KsuPingResponse {
+    private fun recordProtocol(probe: Protocol, resp: KsuPingResponse): KsuPingResponse {
         if (!resp.ok || resp.pid <= 0 || resp.daemonVersion.isBlank()) {
             throw KsuHttpException(
                 code = 200,
@@ -170,8 +192,11 @@ class KsuDaemonClient(
                 message = "Daemon ping rejected: ok=${resp.ok}, pid=${resp.pid}, version='${resp.daemonVersion}'",
             )
         }
-        if (client.connectionPool === standardClient().connectionPool) {
-            protocol = Protocol(client.connectionPool, resp.protocolVersion == 1)
+        synchronized(protocolLock) {
+            if (protocol !== probe || probe.pool !== standardClient().connectionPool) {
+                throw IOException("stale_connection")
+            }
+            protocol = Protocol(probe.pool, resp.protocolVersion == 1)
         }
         if (resp.protocolVersion != 1) throw unsupportedProtocol()
         return resp

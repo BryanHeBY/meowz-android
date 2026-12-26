@@ -3,6 +3,10 @@ package io.github.bryanheby.meowz.android.ksu
 import io.github.bryanheby.meowz.android.api.MeowzAndroidApi
 import io.github.bryanheby.meowz.android.logbook.LogbookLevel
 import io.github.bryanheby.meowz.android.traffic.TrafficGroup
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -10,8 +14,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -245,6 +251,67 @@ class KsuDaemonClientTest {
         assertEquals("/ksu/ping", server.takeRequest().path)
         assertEquals("/ksu/runtime/stop", server.takeRequest().path)
         current.dispatcher.executorService.shutdown()
+    }
+
+    @Test
+    fun `late compatible ping cannot authorize a write after a newer incompatible ping`() =
+        checkOverlappingPings(oldVersion = 1, latestVersion = 99)
+
+    @Test
+    fun `late incompatible ping cannot block a write after a newer compatible ping`() =
+        checkOverlappingPings(oldVersion = 99, latestVersion = 1)
+
+    private fun checkOverlappingPings(oldVersion: Int, latestVersion: Int) = runBlocking {
+        // Keep the production base URL and protocol guard. Only redirect transport
+        // to the fixture, using the same pool for both pings and the actual POST.
+        val socket = okHttp.newBuilder().addInterceptor { chain ->
+            chain.proceed(chain.request().newBuilder().url(server.url(chain.request().url.encodedPath)).build())
+        }.build()
+        val guarded = KsuDaemonClient(clientProvider = { socket })
+        val firstEntered = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = when (request.path) {
+                "/ksu/ping" -> {
+                    val version = if (firstEntered.count > 0) {
+                        firstEntered.countDown()
+                        releaseFirst.await(10, TimeUnit.SECONDS)
+                        oldVersion
+                    } else latestVersion
+                    MockResponse().setBody("""{"ok":true,"pid":42,"daemonVersion":"1","protocolVersion":$version}""")
+                }
+                "/ksu/runtime/stop" -> MockResponse().setBody("""{"revision":7,"runtime":{"state":"stopped"}}""")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val older = async(Dispatchers.IO) { runCatching { guarded.ping() } }
+        try {
+            assertTrue(firstEntered.await(5, TimeUnit.SECONDS))
+            val latest = runCatching { guarded.ping() }
+            assertTrue("the first ping must still be held", !older.isCompleted)
+            if (latestVersion == 1) {
+                assertEquals(1, latest.getOrThrow().protocolVersion)
+            } else {
+                assertEquals("unsupported_protocol", (latest.exceptionOrNull() as? KsuHttpException)?.errorKind)
+            }
+        } finally {
+            releaseFirst.countDown()
+        }
+        // The old caller may receive stale_connection. Its receipt must have
+        // finished processing before the write so a late cache update is visible.
+        older.await()
+        repeat(2) { assertEquals("/ksu/ping", server.takeRequest(5, TimeUnit.SECONDS)?.path) }
+        val write = runCatching { guarded.stopRuntime() }
+        if (latestVersion == 1) {
+            assertEquals(7L, write.getOrThrow().revision)
+            assertEquals(3, server.requestCount)
+            val post = server.takeRequest(5, TimeUnit.SECONDS)
+            assertEquals("POST", post?.method)
+            assertEquals("/ksu/runtime/stop", post?.path)
+        } else {
+            assertEquals("unsupported_protocol", (write.exceptionOrNull() as? KsuHttpException)?.errorKind)
+            assertEquals(2, server.requestCount)
+        }
     }
 
     @Test
