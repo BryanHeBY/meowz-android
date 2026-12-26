@@ -155,8 +155,8 @@ async fn lock_contention_surfaces_init_errors_and_fault_events() {
         .write(true)
         .open(home.join("logbook/logbook.lock"))
         .unwrap();
-    traffic_lock.try_lock().expect("hold traffic.lock");
-    logbook_lock.try_lock().expect("hold logbook.lock");
+    meowz_common::fs_util::try_lock_exclusive(&traffic_lock).expect("hold traffic.lock");
+    meowz_common::fs_util::try_lock_exclusive(&logbook_lock).expect("hold logbook.lock");
 
     let mixed_port = free_local_port();
     let tproxy_port = free_local_port();

@@ -83,7 +83,7 @@ pub(crate) fn pending(data_dir: &Path) -> bool {
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)?;
-        file.try_lock()?;
+        meowz_common::fs_util::try_lock_exclusive(&file)?;
         let m = file.metadata()?;
         // SAFETY: geteuid has no arguments or failure case.
         let uid = unsafe { libc::geteuid() };
@@ -201,14 +201,17 @@ mod tests {
         // read must report pending without touching the core file lock.
         let applying = JOURNAL_GATE.lock();
         assert_eq!(pending_cleanup(root), ["tproxy"]);
-        file.try_lock().unwrap();
+        use std::os::unix::fs::MetadataExt;
+        let inode = file.metadata().unwrap().ino();
+        meowz_common::fs_util::try_lock_exclusive(&file).unwrap();
         drop(applying);
+        assert_eq!(recover(root).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         assert!(clean().is_err());
         assert_eq!(pending_cleanup(root), ["tproxy"]);
         drop(file);
         clean().unwrap();
         assert!(pending_cleanup(root).is_empty());
-        assert!(path.is_file());
+        assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
         fs::write(&path, b"torn").unwrap();
         assert!(clean().is_err());
         assert_eq!(pending_cleanup(root), ["tproxy"]);

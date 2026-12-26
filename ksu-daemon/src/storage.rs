@@ -1332,9 +1332,15 @@ pub fn lock_data_dir(path: &Path) -> Result<File> {
     if !lock.metadata()?.is_file() {
         anyhow::bail!("Expected regular daemon lock");
     }
-    lock.try_lock()
-        .context("Daemon or offline cleanup already holds this data directory")?;
-    Ok(lock)
+    // Use the same nonblocking flock as the core on Android. The lock is
+    // held by the returned descriptor for the entire serve/cleanup lifetime.
+    match meowz_common::fs_util::try_lock_exclusive(&lock) {
+        Ok(()) => Ok(lock),
+        Err(err @ std::fs::TryLockError::WouldBlock) => {
+            Err(err).context("Daemon or offline cleanup already holds this data directory")
+        }
+        Err(std::fs::TryLockError::Error(err)) => Err(err).context("Failed to lock daemon.lock"),
+    }
 }
 
 pub fn ensure_private_dir(path: &Path) -> Result<()> {
@@ -1449,6 +1455,34 @@ pub fn write_text_atomic(path: &Path, contents: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::protocol::KsuTunPlanDto;
+
+    #[test]
+    fn daemon_lease_interoperates_with_flock_without_replacing_the_file() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon.lock");
+        fs::write(&path, b"existing").unwrap();
+        let peer = File::open(&path).unwrap();
+        let inode = peer.metadata().unwrap().ino();
+        let owner = lock_data_dir(dir.path()).unwrap();
+        // SAFETY: peer owns a separate live descriptor for the same inode.
+        let try_native = || unsafe { libc::flock(peer.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        assert_eq!(try_native(), -1);
+        assert_eq!(io::Error::last_os_error().kind(), io::ErrorKind::WouldBlock);
+        drop(owner);
+        assert_eq!(try_native(), 0);
+        let err = lock_data_dir(dir.path()).unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<std::fs::TryLockError>(),
+            Some(std::fs::TryLockError::WouldBlock)
+        ));
+        drop(peer);
+        let next = lock_data_dir(dir.path()).unwrap();
+        assert_eq!(next.metadata().unwrap().ino(), inode);
+        assert_eq!(fs::read(path).unwrap(), b"existing");
+    }
 
     #[test]
     fn daemon_toml_parses_hex_and_arrays() {
