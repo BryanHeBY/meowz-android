@@ -253,12 +253,16 @@ async fn add_subscription(
             return error_response(
                 StatusCode::BAD_GATEWAY,
                 "subscription_fetch_failed",
-                format!("{err:#}"),
+                err.to_string(),
             );
         }
     };
-    if let Some(err) = ctx.engine.validate_structure(&yaml).await {
-        return error_response(StatusCode::BAD_REQUEST, "invalid_profile", err);
+    if ctx.engine.validate_structure(&yaml).await.is_some() {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_profile",
+            "Subscription validation failed",
+        );
     }
     match ctx.engine.store.add_profile(
         req.name,
@@ -377,12 +381,16 @@ async fn refresh_profile(
             return error_response(
                 StatusCode::BAD_GATEWAY,
                 "subscription_fetch_failed",
-                format!("{err:#}"),
+                err.to_string(),
             );
         }
     };
-    if let Some(err) = ctx.engine.validate_structure(&yaml).await {
-        return error_response(StatusCode::BAD_REQUEST, "invalid_profile", err);
+    if ctx.engine.validate_structure(&yaml).await.is_some() {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_profile",
+            "Subscription validation failed",
+        );
     }
     match ctx.engine.store.apply_refreshed_profile(
         id,

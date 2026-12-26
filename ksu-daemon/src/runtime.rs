@@ -320,6 +320,12 @@ pub struct EngineManager {
     probes: Arc<Mutex<HashMap<i64, ProbeSlot>>>,
 }
 
+// Drop the transport error entirely. Its source chain can contain the
+// full URL, credentials, query parameters, or response body.
+fn subscription_download_error(_: impl std::fmt::Display) -> anyhow::Error {
+    anyhow!("Subscription download failed")
+}
+
 impl EngineManager {
     pub fn new(
         store: Arc<Store>,
@@ -1802,13 +1808,16 @@ impl EngineManager {
         &self,
         url: &str,
     ) -> Result<(String, KsuSubscriptionUserInfoDto)> {
+        if !url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
+            return Err(anyhow!("Invalid subscription address"));
+        }
         let headers = vec![(
             "User-Agent".to_owned(),
             format!("MeowZ-KSU/{ENGINE_VERSION}"),
         )];
         let resp = meowz_config::internal_http::fetch_response(url, None, &headers)
             .await
-            .with_context(|| format!("fetch subscription {url}"))?;
+            .map_err(subscription_download_error)?;
         let user_info = resp
             .header(meowz_config::subscription_userinfo::HEADER)
             .and_then(meowz_config::subscription_userinfo::SubscriptionUserinfo::parse)
@@ -1819,8 +1828,8 @@ impl EngineManager {
                 expire: u.expire,
             })
             .unwrap_or_default();
-        let yaml =
-            String::from_utf8(resp.body).context("subscription payload is not valid UTF-8")?;
+        let yaml = String::from_utf8(resp.body)
+            .map_err(|_| anyhow!("Subscription payload is not valid UTF-8"))?;
         Ok((yaml, user_info))
     }
 
@@ -1852,8 +1861,8 @@ impl EngineManager {
                                         mgr.store.record_fault("SUBSCRIPTION_INVALID", 1);
                                         continue;
                                     }
-                                    if let Some(validation_err) = mgr.validate_structure(&yaml).await {
-                                        warn!("auto-update rejected invalid YAML for profile {}: {validation_err}", profile.id);
+                                    if mgr.validate_structure(&yaml).await.is_some() {
+                                        warn!("auto-update rejected invalid YAML for profile {}", profile.id);
                                         mgr.store.record_fault("SUBSCRIPTION_INVALID", 1);
                                         continue;
                                     }
@@ -1877,7 +1886,7 @@ impl EngineManager {
                                     }
                                 }
                                 Err(err) => {
-                                    warn!("auto-update failed for profile {}: {err:#}", profile.id);
+                                    warn!("auto-update failed for profile {}: {err}", profile.id);
                                 }
                             }
                         }
@@ -2193,6 +2202,19 @@ mod tests {
             store.get_profile(p.id).unwrap().unwrap().yaml_content,
             "mixed-port: 7892\n"
         );
+    }
+
+    #[test]
+    fn subscription_error_drops_sensitive_nested_sources() {
+        let inner =
+            anyhow!("bad https://USER_SECRET:PASS_SECRET@host/PATH_SECRET?token=QUERY_SECRET")
+                .context("nested");
+        let safe = subscription_download_error(inner);
+        for text in [format!("{safe:#}"), format!("{safe:?}"), safe.to_string()] {
+            assert!(text.contains("download"));
+            assert!(!text.contains("SECRET"));
+        }
+        assert_eq!(safe.chain().count(), 1);
     }
 
     #[tokio::test]

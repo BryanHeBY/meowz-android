@@ -737,6 +737,13 @@ async fn subscription_fetch_refresh_and_cli_subcommands_work() {
     let (sub_port, sub_server) = spawn_mock_http_server(Arc::clone(&sub_state)).await;
     let sub_url = format!("http://127.0.0.1:{sub_port}/sub.yaml");
 
+    let (st, rejected) = send_unix(&sock, Method::POST, "/ksu/profiles/subscription", Some(json!({
+        "name":"invalid","url":"bad://USER_SECRET:PASS_SECRET@host/PATH_SECRET?token=QUERY_SECRET"
+    }))).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    assert_eq!(rejected["error"], "subscription_fetch_failed");
+    assert!(!rejected.to_string().contains("SECRET"));
+
     // 1. Add subscription & verify Subscription-Userinfo parsing.
     let (st, added) = send_unix(
         &sock,
