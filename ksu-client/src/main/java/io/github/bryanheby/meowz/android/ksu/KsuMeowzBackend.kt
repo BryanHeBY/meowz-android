@@ -306,7 +306,7 @@ class KsuMeowzBackend(
                 return@withLock Result.failure(e)
             }
             synchronized(stateLock) {
-                if (!isCurrentConnection(conn) || (test != null && activeTest !== test)) {
+                if (!ownsReadbackLocked(conn, test)) {
                     return@withLock Result.failure(IOException("stale_connection"))
                 }
                 if (readbackEpoch.get() != pollStartEpoch) {
@@ -353,13 +353,19 @@ class KsuMeowzBackend(
         applyStatusReadbackLocked(status, conn)
     }
 
+    // A passive poll has a null owner. Neither its success nor its failure
+    // may settle a settings check while that check is waiting for ping.
+    // Authoritative replies to start/stop commands still take precedence.
+    private fun ownsReadbackLocked(conn: Pair<Long, String>, test: ConnectionTest?): Boolean =
+        isCurrentConnection(conn) && activeTest === test
+
     private fun applyPolledStatus(
         status: KsuStatusResponse,
         conn: Pair<Long, String>,
         pollStartEpoch: Long,
         test: ConnectionTest?,
     ): KsuDaemonSnapshot? = synchronized(stateLock) {
-        if (!isCurrentConnection(conn) || (test != null && activeTest !== test)) return@synchronized null
+        if (!ownsReadbackLocked(conn, test)) return@synchronized null
         if (readbackEpoch.get() != pollStartEpoch) {
             // An authoritative mutation/transition response arrived while this
             // poll was in flight; ignore the stale snapshot.
@@ -671,7 +677,10 @@ class KsuMeowzBackend(
             refreshStatusInternal(conn, test = test)
         } catch (e: CancellationException) {
             synchronized(stateLock) {
-                if (isCurrentConnection(conn) && activeTest === test) {
+                if (ownsReadbackLocked(conn, test)) {
+                    // Restoring the stable snapshot must not make earlier passive
+                    // polls current again when both owners are null.
+                    readbackEpoch.incrementAndGet()
                     activeTest = null
                     _snapshot.value = _snapshot.value.copy(connectionStatus = test.previous)
                 }
@@ -679,7 +688,7 @@ class KsuMeowzBackend(
             throw e
         } catch (e: Exception) {
             synchronized(stateLock) {
-                if (!isCurrentConnection(conn) || activeTest !== test) return Result.failure(IOException("stale_connection"))
+                if (!ownsReadbackLocked(conn, test)) return Result.failure(IOException("stale_connection"))
                 applyConnectionFailureLocked(e, conn)
             }
             Result.failure(e)

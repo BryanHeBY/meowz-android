@@ -228,6 +228,85 @@ class KsuMeowzBackendTest {
     }
 
     @Test
+    fun `old connected poll cannot mask a newer failed settings ping`() =
+        checkPollDuringPing(oldPollSucceeded = true)
+
+    @Test
+    fun `old failed poll cannot mask a newer successful settings ping`() =
+        checkPollDuringPing(oldPollSucceeded = false)
+
+    @Test
+    fun `cancelling a check cannot give the earlier poll ownership again`() =
+        checkPollDuringPing(oldPollSucceeded = true, cancelFirst = true)
+
+    private fun checkPollDuringPing(oldPollSucceeded: Boolean, cancelFirst: Boolean = false) = runBlocking {
+        val stable = backend.snapshot.value
+        val polling = CountDownLatch(1)
+        val checking = CountDownLatch(1)
+        val profiles = CountDownLatch(1)
+        val releaseStatus = CountDownLatch(1)
+        val releasePing = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = when (request.path) {
+                "/ksu/status" -> {
+                    if (polling.count == 0L) {
+                        MockResponse().setBody("""{"pid":33,"runtime":{"state":"stopped"}}""")
+                    } else {
+                        polling.countDown()
+                        releaseStatus.await(5, TimeUnit.SECONDS)
+                        if (oldPollSucceeded) {
+                            MockResponse().setBody("""{"pid":22,"runtime":{"state":"connected","runId":"retired"}}""")
+                        } else {
+                            MockResponse().setResponseCode(500)
+                        }
+                    }
+                }
+                "/ksu/profiles" -> {
+                    profiles.countDown()
+                    MockResponse().setBody("""{"profiles":[]}""")
+                }
+                "/ksu/ping" -> {
+                    checking.countDown()
+                    releasePing.await(5, TimeUnit.SECONDS)
+                    if (oldPollSucceeded) MockResponse().setResponseCode(500)
+                    else MockResponse().setBody("""{"ok":true,"pid":33,"daemonVersion":"1"}""")
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        try {
+            backend.refresh()
+            assertTrue(polling.await(5, TimeUnit.SECONDS))
+            val check = async(Dispatchers.IO) { backend.testConnection() }
+            assertTrue(checking.await(5, TimeUnit.SECONDS))
+            if (cancelFirst) check.cancelAndJoin()
+            releaseStatus.countDown()
+            // /profiles starts only after refresh() has consumed the old /status response.
+            assertTrue(profiles.await(5, TimeUnit.SECONDS))
+            if (cancelFirst) {
+                assertEquals(stable, backend.snapshot.value)
+                assertNull(backend.lifecycle.value.runId)
+                return@runBlocking
+            }
+            assertEquals(KsuConnectionStatus.Connecting, backend.snapshot.value.connectionStatus)
+            assertNull(backend.lifecycle.value.runId)
+            releasePing.countDown()
+            if (oldPollSucceeded) {
+                assertTrue(check.await().isFailure)
+                assertTrue(backend.snapshot.value.connectionStatus is KsuConnectionStatus.DaemonError)
+                assertEquals(ServiceState.Idle, backend.state.value)
+            } else {
+                assertEquals(33, check.await().getOrThrow().pid)
+                assertEquals(KsuConnectionStatus.Connected, backend.snapshot.value.connectionStatus)
+                assertEquals(ServiceState.Stopped, backend.state.value)
+            }
+        } finally {
+            releaseStatus.countDown()
+            releasePing.countDown()
+        }
+    }
+
+    @Test
     fun `status poll started before a failed connection test cannot resurrect a retired run`() = runBlocking {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
