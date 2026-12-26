@@ -36,6 +36,21 @@ class HostedPortResumeTest {
     }
 
     @Test
+    fun aWaitingScreenCannotSettleOrCancelRetirementByTimingOut() = kotlinx.coroutines.test.runTest {
+        val old = HostedPortAttemptState(4)
+        assertFalse(old.awaitRetirement(10))
+        old.stop(null)
+        assertFalse(old.awaitRetirement(10))
+        val withdrawn = HostedServiceForwardingReceipt(
+            request, HostedServiceApplicationState.Disabled, HostedServiceCleanupState.Withdrawn,
+        )
+        old.observe(withdrawn, reservationReleased = false)
+        assertFalse(old.awaitRetirement(10))
+        old.observe(withdrawn, reservationReleased = true)
+        assertTrue(old.awaitRetirement(10))
+    }
+
+    @Test
     fun preparationFailureSettlesImmediately() {
         val old = HostedPortAttemptState(4)
         assertFalse(old.settled)

@@ -3,6 +3,7 @@ package org.rusttier.android
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.net.InetAddress
 
 enum class MappedTransport {
@@ -118,8 +119,43 @@ sealed interface PortDraftSaveResult {
     data object Changed : PortDraftSaveResult
 }
 
+/**
+ * Optional host restrictions on the final destination. The callback runs on
+ * packet threads as well as during editing. It must read a nonblocking snapshot,
+ * never consult a resolver, and return false when its installation is unknown.
+ * Supply the same policy in each process that opens this store.
+ */
+fun interface HostedPortTargetPolicy {
+    fun allows(rule: PortMappingDraft): Boolean
+
+    companion object {
+        val General = HostedPortTargetPolicy { true }
+
+        /** A narrow policy for hosts exposing only selected services on their TUN. */
+        fun tunOnly(
+            currentAddress: () -> java.net.Inet4Address?,
+            allowed: (MappedTransport, Int) -> Boolean,
+        ) = HostedPortTargetPolicy { rule ->
+            val local = currentAddress()
+            local != null && !local.isLoopbackAddress && !local.isAnyLocalAddress &&
+                local.hostAddress == rule.targetAddress && rule.service.all { port ->
+                    port != 5037 && port != 5554 && port != 5555 && allowed(rule.transport, port)
+                }
+        }
+    }
+}
+
 /** Local editor drafts stored in the v1 TSV schema. Contains no runtime state or authorization. */
-class RustTierPortDraftStore(private val file: File) {
+class RustTierPortDraftStore @JvmOverloads constructor(
+    private val file: File,
+    private val policy: HostedPortTargetPolicy = HostedPortTargetPolicy.General,
+) {
+    // Saved rules remain inspectable when the host narrows policy. Reject
+    // activation and updates until the rules meet current restrictions.
+    internal fun permits(expanded: List<PortMappingDraft>): Boolean =
+        policy === HostedPortTargetPolicy.General ||
+            runCatching { expanded.all(policy::allows) }.getOrDefault(false)
+
     fun load(): PortDraftSnapshot = try {
         file.inputStream().bufferedReader(Charsets.UTF_8).use { reader ->
             val header = reader.readLine() ?: throw IOException("Missing port draft header")
@@ -159,11 +195,21 @@ class RustTierPortDraftStore(private val file: File) {
     fun save(expected: PortDraftSnapshot, drafts: List<PortMappingDraft>): PortDraftSaveResult =
         save(expected, drafts, expected.sources.text)
 
-    @Synchronized
-    fun save(expected: PortDraftSnapshot, drafts: List<PortMappingDraft>, sourceText: String): PortDraftSaveResult {
+    fun save(expected: PortDraftSnapshot, drafts: List<PortMappingDraft>, sourceText: String): PortDraftSaveResult =
+        synchronized(writes) {
+            // Separate store objects and the VPN process must share the same
+            // compare-and-replace lock. Never lock the renamed data inode.
+            RandomAccessFile(File(file.absolutePath + ".lock"), "rw").use { lock ->
+                lock.channel.lock().use { saveLocked(expected, drafts, sourceText) }
+            }
+        }
+
+    private fun saveLocked(expected: PortDraftSnapshot, drafts: List<PortMappingDraft>, sourceText: String): PortDraftSaveResult {
         val sources = PortSourceSubnets.parse(sourceText) ?: return PortDraftSaveResult.Invalid
         val normalized = drafts.map { draft -> draft.copy(label = draft.label.trim()) }
         if (normalized.any { !it.isValid } || !withinLimits(normalized)) return PortDraftSaveResult.Invalid
+        if (!permits(normalized.filter(PortMappingDraft::enabled).flatMap(PortMappingDraft::expandTransports)))
+            return PortDraftSaveResult.Invalid
         if (hasConflict(normalized)) return PortDraftSaveResult.Conflict
         if (load() != expected || expected.generation == Long.MAX_VALUE) return PortDraftSaveResult.Changed
         val saved = PortDraftSnapshot(expected.generation + 1, normalized, sources)
@@ -204,9 +250,13 @@ class RustTierPortDraftStore(private val file: File) {
             .any { (first, second) -> first.conflictsWith(second) }
 
     companion object {
+        private val writes = Any()
         internal const val FORMAT_VERSION = "v1"
 
         /** Each host supplies its existing app-private, no-backup directory. */
-        fun inStorage(directory: File) = RustTierPortDraftStore(File(directory, "rusttier-port-drafts"))
+        @JvmOverloads
+        fun inStorage(
+            directory: File, policy: HostedPortTargetPolicy = HostedPortTargetPolicy.General,
+        ) = RustTierPortDraftStore(File(directory, "rusttier-port-drafts"), policy)
     }
 }
