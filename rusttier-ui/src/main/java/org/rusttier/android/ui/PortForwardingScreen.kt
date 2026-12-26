@@ -67,6 +67,9 @@ import kotlinx.coroutines.launch
 @Composable
 fun portForwardingSummary(summary: PortForwardSummary): String {
     if (!summary.supported) return stringResource(R.string.rusttier_pf_unsupported)
+    if (summary.effectivePhase == PortForwardPhase.Stopping) {
+        return stringResource(R.string.rusttier_pf_state_stopping)
+    }
     if (summary.effectivePhase == PortForwardPhase.NeedsReapply) {
         return stringResource(R.string.rusttier_pf_summary_needs_reapply)
     }
@@ -116,8 +119,15 @@ fun RustTierPortForwardingRoute(
         if (!saving && !loading) {
             saving = true
             scope.launch {
-                val result = action()
-                saving = false
+                val result = try {
+                    action()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Result.failure(failure)
+                } finally {
+                    saving = false
+                }
                 result.onFailure { error ->
                     val detail = error.message?.takeIf(String::isNotBlank)
                     snackbarHostState.showSnackbar(
@@ -163,9 +173,14 @@ fun PortForwardingScreen(
     val scope = rememberCoroutineScope()
     val rulesRequiredText = stringResource(R.string.rusttier_pf_err_rules_required)
 
-    var editingIndex by remember { mutableStateOf<Int?>(null) }
-    var dialogOpen by remember { mutableStateOf(false) }
-    var deleteIndex by remember { mutableStateOf<Int?>(null) }
+    var edit by remember { mutableStateOf<PortRuleEdit?>(null) }
+    var deletion by remember { mutableStateOf<PortRuleEdit?>(null) }
+    val changedText = stringResource(R.string.rusttier_pf_editor_changed)
+    fun submit(operation: PortRuleEdit, rule: PortForwardRule?) {
+        val updated = operation.applyTo(config, rule)
+        if (updated != null) onSaveConfig(updated)
+        else scope.launch { snackbarHostState.showSnackbar(changedText) }
+    }
     var sourcesText by remember(config.allowedSources) {
         mutableStateOf(config.allowedSources.joinToString(", "))
     }
@@ -192,8 +207,7 @@ fun PortForwardingScreen(
                     IconButton(
                         enabled = editing && config.rules.size < PortForwardValidation.MAX_RULES,
                         onClick = {
-                            editingIndex = null
-                            dialogOpen = true
+                            edit = PortRuleEdit(config, null)
                         },
                     ) {
                         Icon(
@@ -459,8 +473,7 @@ fun PortForwardingScreen(
                     TextButton(
                         enabled = editing && config.rules.size < PortForwardValidation.MAX_RULES,
                         onClick = {
-                            editingIndex = null
-                            dialogOpen = true
+                            edit = PortRuleEdit(config, null)
                         },
                     ) {
                         Text(stringResource(R.string.rusttier_pf_add_rule))
@@ -493,8 +506,7 @@ fun PortForwardingScreen(
                         showToggle = capabilities.supportsPerRuleToggle,
                         showLabel = capabilities.supportsRuleLabels,
                         onClick = {
-                            editingIndex = index
-                            dialogOpen = true
+                            edit = PortRuleEdit(config, index)
                         },
                         onToggle = { checked ->
                             val updated = config.rules.toMutableList().apply {
@@ -502,7 +514,7 @@ fun PortForwardingScreen(
                             }
                             onSaveConfig(config.copy(rules = updated))
                         },
-                        onDelete = { deleteIndex = index },
+                        onDelete = { deletion = PortRuleEdit(config, index) },
                     )
                 }
             }
@@ -600,64 +612,44 @@ fun PortForwardingScreen(
         }
     }
 
-    if (dialogOpen) {
-        val current = editingIndex?.let { config.rules.getOrNull(it) }
+    edit?.let { operation ->
         PortForwardRuleDialog(
-            initial = current,
-            existingRules = config.rules,
-            ignoreIndex = editingIndex,
+            initial = operation.original,
+            existingRules = operation.opened.rules,
+            ignoreIndex = operation.index,
             capabilities = capabilities,
             entranceAddress = activeEntrance,
-            onDismiss = { dialogOpen = false },
+            onDismiss = { edit = null },
             onConfirm = { rule ->
-                dialogOpen = false
-                val updated = config.rules.toMutableList()
-                val idx = editingIndex
-                if (idx != null && idx in updated.indices) {
-                    updated[idx] = rule
-                } else {
-                    updated.add(rule)
-                }
-                onSaveConfig(config.copy(rules = updated))
+                edit = null
+                submit(operation, rule)
             },
         )
     }
 
-    deleteIndex?.let { idx ->
-        val rule = config.rules.getOrNull(idx)
-        if (rule == null) {
-            deleteIndex = null
-        } else {
-            AlertDialog(
-                onDismissRequest = { deleteIndex = null },
-                title = { Text(stringResource(R.string.rusttier_pf_delete_title)) },
-                text = {
-                    Text(
-                        "${rule.protocol.key.uppercase()} ${rule.listenDisplay()} → ${rule.targetDisplay()}",
-                        fontFamily = FontFamily.Monospace,
-                    )
-                },
-                dismissButton = {
-                    TextButton(onClick = { deleteIndex = null }) {
-                        Text(stringResource(android.R.string.cancel))
-                    }
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            deleteIndex = null
-                            val updated = config.rules.filterIndexed { i, _ -> i != idx }
-                            onSaveConfig(config.copy(rules = updated))
-                        },
-                    ) {
-                        Text(
-                            stringResource(R.string.rusttier_pf_delete_confirm),
-                            color = scheme.error,
-                        )
-                    }
-                },
-            )
-        }
+    deletion?.let { operation ->
+        val rule = checkNotNull(operation.original)
+        AlertDialog(
+            onDismissRequest = { deletion = null },
+            title = { Text(stringResource(R.string.rusttier_pf_delete_title)) },
+            text = {
+                Text(
+                    "${rule.protocol.key.uppercase()} ${rule.listenDisplay()} → ${rule.targetDisplay()}",
+                    fontFamily = FontFamily.Monospace,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { deletion = null }) { Text(stringResource(android.R.string.cancel)) }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    deletion = null
+                    submit(operation, null)
+                }) {
+                    Text(stringResource(R.string.rusttier_pf_delete_confirm), color = scheme.error)
+                }
+            },
+        )
     }
 }
 

@@ -1,0 +1,3 @@
+<resources>
+    <string name="rusttier_pf_editor_changed">The rules changed while editing. Reopen the rule to review the current version.</string>
+</resources>

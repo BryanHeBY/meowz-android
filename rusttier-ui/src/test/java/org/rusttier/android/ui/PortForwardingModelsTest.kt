@@ -142,4 +142,25 @@ class PortForwardingModelsTest {
             PortForwardValidation.parseAllowedSources("10.244.4.9/24", hosted).first,
         )
     }
+
+    @Test fun editingAndDeletingUseTheSnapshotThatOpenedTheDialog() {
+        val first = PortForwardRule(PortForwardProtocol.Tcp, 31022, targetPort = 22)
+        val second = first.copy(listenPort = 31023)
+        val initial = PortForwardConfig(rules = listOf(first, second), draftGeneration = 5, preferenceRevision = 9)
+        val edit = PortRuleEdit(initial, 0)
+        val replacement = first.copy(targetPort = 443)
+        for (changed in listOf(
+            initial.copy(rules = listOf(second, first)),
+            initial.copy(rules = listOf(second)),
+            initial.copy(rules = listOf(first.copy(label = "new"), second)),
+            initial.copy(draftGeneration = 6),
+            initial.copy(preferenceRevision = 10),
+        )) {
+            assertNull(edit.applyTo(changed, replacement))
+            assertNull(edit.applyTo(changed, null))
+            assertNull(PortRuleEdit(initial, null).applyTo(changed, replacement))
+        }
+        assertEquals(listOf(replacement, second), edit.applyTo(initial, replacement)?.rules)
+        assertEquals(listOf(second), edit.applyTo(initial, null)?.rules)
+    }
 }

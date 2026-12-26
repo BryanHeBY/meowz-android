@@ -103,7 +103,25 @@ data class PortForwardConfig(
     val rules: List<PortForwardRule> = emptyList(),
     val entranceAddress: String? = null,
     val draftGeneration: Long? = null,
+    val preferenceRevision: Long? = null,
 )
+
+/** A dialog owns a particular draft and rule. Never reinterpret its index in a newer list. */
+internal class PortRuleEdit(val opened: PortForwardConfig, val index: Int?) {
+    val original = index?.let { opened.rules[it] }
+
+    fun applyTo(current: PortForwardConfig, replacement: PortForwardRule?): PortForwardConfig? {
+        if (current != opened) return null
+        val rules = opened.rules.toMutableList()
+        when {
+            index == null && replacement != null -> rules.add(replacement)
+            index == null -> return null
+            replacement == null -> rules.removeAt(index)
+            else -> rules[index] = replacement
+        }
+        return opened.copy(rules = rules)
+    }
+}
 
 data class PortForwardBoundEndpoint(
     val interfaceName: String,
