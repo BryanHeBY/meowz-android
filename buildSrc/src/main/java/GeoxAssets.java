@@ -24,22 +24,47 @@ public final class GeoxAssets {
     private GeoxAssets() {}
 
     public static void prepare(Path dir, Path mirror, boolean offline) throws IOException {
-        install(dir, PINS, name -> {
-            if (mirror != null) return Files.newInputStream(mirror.resolve(name));
-            if (offline) throw new IOException("Missing verified " + name + ". Set -PGEOX_ASSETS_DIR for " + COMMIT);
+        if (mirror != null) {
+            install(dir, PINS, name -> Files.newInputStream(mirror.resolve(name)));
+            return;
+        }
+        if (offline) {
+            install(dir, PINS, name -> {
+                throw new IOException("Missing verified " + name + ". Set -PGEOX_ASSETS_DIR for " + COMMIT);
+            });
+            return;
+        }
+        install(dir, PINS, retrying(name -> {
             var url = URI.create("https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/" + COMMIT + "/" + name);
-            // A transient 503 from the raw host is retryable. Never change the revision on retry.
-            for (int attempt = 1; ; attempt++) {
-                var connection = url.toURL().openConnection();
-                connection.setConnectTimeout(15_000);
-                connection.setReadTimeout(60_000);
+            var connection = url.toURL().openConnection();
+            connection.setConnectTimeout(15_000);
+            connection.setReadTimeout(60_000);
+            return connection.getInputStream();
+        }, Thread::sleep));
+    }
+
+    interface Pause {
+        void sleep(long millis) throws InterruptedException;
+    }
+
+    // CI runners can all hit the raw host at once. Space retries out rather than
+    // sending them into the same 503. Never retry a digest failure or change pins.
+    static Source retrying(Source upstream, Pause pause) {
+        return name -> {
+            for (int attempt = 0; ; attempt++) {
                 try {
-                    return connection.getInputStream();
+                    return upstream.open(name);
                 } catch (IOException failure) {
-                    if (attempt >= 3 || Thread.currentThread().isInterrupted()) throw failure;
+                    if (attempt >= 4 || Thread.currentThread().isInterrupted()) throw failure;
+                    try {
+                        pause.sleep(1000L << attempt);
+                    } catch (InterruptedException cancelled) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException("Interrupted fetching " + name, cancelled);
+                    }
                 }
             }
-        });
+        };
     }
 
     interface Source {

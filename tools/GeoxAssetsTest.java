@@ -17,7 +17,27 @@ public final class GeoxAssetsTest {
         var sha256 = MessageDigest.getInstance("SHA-256");
         values.forEach((name, value) -> pins.put(name, HexFormat.of().formatHex(sha256.digest(value))));
         GeoxAssets.Source valid = name -> new ByteArrayInputStream(values.get(name));
-        GeoxAssets.install(dir, pins, valid);
+        var waits = new java.util.ArrayList<Long>();
+        var delayed = GeoxAssets.retrying(name -> {
+            if (waits.size() < 3) throw new IOException("503");
+            return valid.open(name);
+        }, waits::add);
+        GeoxAssets.install(dir, pins, delayed);
+        if (!waits.equals(java.util.List.of(1000L, 2000L, 4000L))) throw new AssertionError(waits);
+        waits.clear();
+        try {
+            GeoxAssets.retrying(name -> { throw new IOException("503"); }, waits::add).open("country.mmdb");
+            throw new AssertionError("Accepted a failed request");
+        } catch (IOException expected) {
+            if (!waits.equals(java.util.List.of(1000L, 2000L, 4000L, 8000L))) throw new AssertionError(waits);
+        }
+        try {
+            GeoxAssets.retrying(name -> { throw new IOException("503"); },
+                ignored -> { throw new InterruptedException(); }).open("country.mmdb");
+            throw new AssertionError("Retried after cancellation");
+        } catch (IOException expected) {
+            if (!Thread.interrupted()) throw new AssertionError("Lost interrupt");
+        }
         GeoxAssets.install(dir, pins, name -> { throw new AssertionError("Unexpected download"); });
         var first = dir.resolve("country.mmdb");
         var second = dir.resolve("GeoLite2-ASN.mmdb");
