@@ -131,6 +131,11 @@ class KsuMeowzBackend(
     private val reconcilePollsRemaining = AtomicInteger(0)
     private val refreshMutex = Mutex()
 
+    // Only the latest settings check owns the transient Connecting label.
+    // Overlapping checks inherit the last stable status, never another spinner.
+    private class ConnectionTest(val previous: KsuConnectionStatus)
+    private var activeTest: ConnectionTest? = null
+
     @Volatile private var bound = false
     private var trafficJob: Job? = null
     private var trafficConn: Pair<Long, String>? = null
@@ -271,8 +276,12 @@ class KsuMeowzBackend(
         conn: Pair<Long, String> = currentConnection(),
         suppressTransientTimeoutDisconnect: Boolean = false,
         onlyWhileTransitional: Boolean = false,
+        test: ConnectionTest? = null,
     ): Result<KsuDaemonSnapshot> = refreshMutex.withLock {
         if (!isCurrentConnection(conn)) return@withLock Result.failure(IOException("stale_connection"))
+        if (test != null && synchronized(stateLock) { activeTest !== test }) {
+            return@withLock Result.failure(IOException("stale_connection"))
+        }
         if (onlyWhileTransitional &&
             inFlightTransitions.get() == 0 &&
             reconcilePollsRemaining.get() == 0 &&
@@ -284,7 +293,7 @@ class KsuMeowzBackend(
         val pollStartEpoch = readbackEpoch.get()
         try {
             val status = client.status()
-            val snap = applyPolledStatus(status, conn, pollStartEpoch)
+            val snap = applyPolledStatus(status, conn, pollStartEpoch, test)
                 ?: return@withLock Result.failure(IOException("stale_connection"))
             Result.success(snap)
         } catch (e: CancellationException) {
@@ -296,28 +305,43 @@ class KsuMeowzBackend(
             if (suppressTransientTimeoutDisconnect && isTimeoutFailure(e)) {
                 return@withLock Result.failure(e)
             }
-            val status = classifyKsuFailure(e, conn.second)
             synchronized(stateLock) {
-                if (!isCurrentConnection(conn)) {
+                if (!isCurrentConnection(conn) || (test != null && activeTest !== test)) {
                     return@withLock Result.failure(IOException("stale_connection"))
                 }
                 if (readbackEpoch.get() != pollStartEpoch) {
                     return@withLock Result.success(_snapshot.value)
                 }
-                _snapshot.value = _snapshot.value.copy(
-                    connectionStatus = status,
-                    socketPath = conn.second,
-                )
-                _lifecycle.value = VpnLifecycle(
-                    state = ServiceState.Idle,
-                    binding = conn.first,
-                    unixSocketPath = conn.second,
-                )
-                _state.value = ServiceState.Idle
-                stopTrafficStreamLocked()
+                applyConnectionFailureLocked(e, conn)
             }
             Result.failure(e)
         }
+    }
+
+    private fun applyConnectionFailureLocked(error: Exception, conn: Pair<Long, String>) {
+        // A ping can fail while a status poll is still in flight. Fence that
+        // poll before retiring the run and its traffic stream.
+        readbackEpoch.incrementAndGet()
+        activeTest = null
+        lastStatus = null
+        _snapshot.value = _snapshot.value.copy(
+            connectionStatus = classifyKsuFailure(error, conn.second),
+            socketPath = conn.second,
+            pid = null,
+            actualMode = null,
+            actualFirewallV4 = null,
+            actualFirewallV6 = null,
+            systemProxyApplied = false,
+        )
+        _lifecycle.value = VpnLifecycle(
+            state = ServiceState.Idle,
+            binding = conn.first,
+            unixSocketPath = conn.second,
+        )
+        _state.value = ServiceState.Idle
+        stopTrafficStreamLocked()
+        _profileName.value = ""
+        _traffic.value = TrafficStats()
     }
 
     private fun applyAuthoritativeStatus(
@@ -333,8 +357,9 @@ class KsuMeowzBackend(
         status: KsuStatusResponse,
         conn: Pair<Long, String>,
         pollStartEpoch: Long,
+        test: ConnectionTest?,
     ): KsuDaemonSnapshot? = synchronized(stateLock) {
-        if (!isCurrentConnection(conn)) return@synchronized null
+        if (!isCurrentConnection(conn) || (test != null && activeTest !== test)) return@synchronized null
         if (readbackEpoch.get() != pollStartEpoch) {
             // An authoritative mutation/transition response arrived while this
             // poll was in flight; ignore the stale snapshot.
@@ -347,6 +372,7 @@ class KsuMeowzBackend(
         status: KsuStatusResponse,
         conn: Pair<Long, String>,
     ): KsuDaemonSnapshot {
+        activeTest = null
         reconcilePollsRemaining.set(0)
         val prevState = _lifecycle.value.state
         val prevRunId = _lifecycle.value.runId
@@ -461,6 +487,7 @@ class KsuMeowzBackend(
         trafficConn = conn
         trafficRunId = runId
         trafficJob = scope.launch(Dispatchers.IO) {
+            val owner = coroutineContext[Job]
             while (bound &&
                 isCurrentConnection(conn) &&
                 _lifecycle.value.state == ServiceState.Connected &&
@@ -468,8 +495,11 @@ class KsuMeowzBackend(
             ) {
                 try {
                     client.observeTrafficWebSocket().collect { sample ->
-                        if (isCurrentConnection(conn) && _lifecycle.value.runId == runId) {
-                            _traffic.value = sample
+                        synchronized(stateLock) {
+                            // A replacement stream may reuse both the path and run ID.
+                            if (trafficJob === owner && isCurrentConnection(conn) && _lifecycle.value.runId == runId) {
+                                _traffic.value = sample
+                            }
                         }
                     }
                 } catch (e: CancellationException) {
@@ -491,7 +521,7 @@ class KsuMeowzBackend(
                 }
             }
             synchronized(stateLock) {
-                if (trafficConn == conn && trafficRunId == runId) {
+                if (trafficJob === owner) {
                     trafficJob = null
                     trafficConn = null
                     trafficRunId = null
@@ -626,39 +656,31 @@ class KsuMeowzBackend(
 
     override suspend fun testConnection(): Result<KsuDaemonSnapshot> {
         val conn = currentConnection()
-        val epoch = synchronized(stateLock) {
+        val test = synchronized(stateLock) {
             if (!isCurrentConnection(conn)) return Result.failure(IOException("stale_connection"))
+            val check = ConnectionTest(activeTest?.previous ?: _snapshot.value.connectionStatus)
+            activeTest = check
             _snapshot.value = _snapshot.value.copy(
                 connectionStatus = KsuConnectionStatus.Connecting,
                 socketPath = conn.second,
             )
-            readbackEpoch.get()
+            check
         }
         return try {
-            val ping = client.ping()
-            if (!isCurrentConnection(conn)) return Result.failure(IOException("stale_connection"))
-            if (!ping.ok || ping.pid <= 0 || ping.daemonVersion.isBlank()) {
-                throw KsuHttpException(
-                    code = 200,
-                    errorKind = "invalid_ping",
-                    errorCode = "invalid_ping",
-                    message = "Daemon ping rejected: ok=${ping.ok}, pid=${ping.pid}, version='${ping.daemonVersion}'",
-                )
-            }
-            refreshStatusInternal(conn)
+            client.ping() // Validates the daemon identity fields and protocol.
+            refreshStatusInternal(conn, test = test)
         } catch (e: CancellationException) {
+            synchronized(stateLock) {
+                if (isCurrentConnection(conn) && activeTest === test) {
+                    activeTest = null
+                    _snapshot.value = _snapshot.value.copy(connectionStatus = test.previous)
+                }
+            }
             throw e
         } catch (e: Exception) {
-            if (!isCurrentConnection(conn)) return Result.failure(IOException("stale_connection"))
             synchronized(stateLock) {
-                if (isCurrentConnection(conn) && readbackEpoch.get() == epoch &&
-                    _snapshot.value.connectionStatus == KsuConnectionStatus.Connecting
-                ) {
-                    _snapshot.value = _snapshot.value.copy(
-                        connectionStatus = classifyKsuFailure(e, conn.second),
-                        socketPath = conn.second,
-                    )
-                }
+                if (!isCurrentConnection(conn) || activeTest !== test) return Result.failure(IOException("stale_connection"))
+                applyConnectionFailureLocked(e, conn)
             }
             Result.failure(e)
         }
@@ -678,6 +700,7 @@ class KsuMeowzBackend(
         saveSocketPath(normalized)
         synchronized(stateLock) {
             readbackEpoch.incrementAndGet()
+            activeTest = null
             reconcilePollsRemaining.set(0)
             lastTransition = null
             _pendingStart.value = null

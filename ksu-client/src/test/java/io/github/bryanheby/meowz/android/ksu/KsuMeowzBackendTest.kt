@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -136,6 +137,127 @@ class KsuMeowzBackendTest {
         val statusFail = backend.testConnection()
         assertTrue(statusFail.isFailure)
         assertTrue(backend.snapshot.value.connectionStatus is KsuConnectionStatus.DaemonError)
+    }
+
+    @Test
+    fun `missing ping socket retires the live run and closes its traffic WebSocket`() = runBlocking {
+        val opened = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        val client = okHttp.newBuilder().addInterceptor { chain ->
+            if (chain.request().url.encodedPath == "/ksu/ping") throw IOException("connect failed: ENOENT")
+            chain.proceed(chain.request())
+        }.build()
+        val (srv, inst) = newFastBackend(object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = when (request.path) {
+                "/ksu/status" -> MockResponse().setBody(
+                    """{"pid":123,"runtime":{"state":"connected","runId":"live","profileName":"A","actualMode":"tproxy"},"traffic":{"rxRate":22}}""",
+                )
+                "/ksu/profiles" -> MockResponse().setBody("""{"profiles":[]}""")
+                "/traffic" -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        opened.countDown()
+                    }
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        webSocket.close(code, null)
+                        closed.countDown()
+                    }
+                })
+                else -> MockResponse().setResponseCode(404)
+            }
+        }, clientBuilder = { client })
+        try {
+            inst.bind(dummyContext())
+            assertTrue(opened.await(5, TimeUnit.SECONDS))
+            assertEquals("live", inst.lifecycle.value.runId)
+            assertEquals(22L, inst.traffic.value.rxRate)
+            assertTrue(inst.testConnection().isFailure)
+            assertEquals(KsuConnectionStatus.SocketMissing("/dev/meowz/fast.sock"), inst.snapshot.value.connectionStatus)
+            assertEquals(ServiceState.Idle, inst.lifecycle.value.state)
+            assertEquals(ServiceState.Idle, inst.state.value)
+            assertNull(inst.lifecycle.value.runId)
+            assertNull(inst.snapshot.value.actualMode)
+            assertNull(inst.snapshot.value.pid)
+            assertEquals("", inst.profileName.value)
+            assertEquals(0L, inst.traffic.value.rxRate)
+            assertTrue(closed.await(5, TimeUnit.SECONDS))
+        } finally {
+            inst.unbind(dummyContext())
+            srv.shutdown()
+        }
+    }
+
+    @Test
+    fun `cancelled settings check restores the last receipt even when an older status returns late`() = runBlocking {
+        val ping = """{"ok":true,"pid":22,"daemonVersion":"1"}"""
+        server.enqueue(MockResponse().setBody(ping))
+        server.enqueue(MockResponse().setBody("""{"pid":22,"runtime":{"state":"stopped"}}"""))
+        val stable = backend.testConnection().getOrThrow()
+        val firstStatus = CountDownLatch(1)
+        val nextPing = CountDownLatch(1)
+        val releaseStatus = CountDownLatch(1)
+        val releasePing = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path == "/ksu/status") {
+                    firstStatus.countDown()
+                    releaseStatus.await(5, TimeUnit.SECONDS)
+                    return MockResponse().setBody("""{"pid":33,"runtime":{"state":"connected","runId":"stale"}}""")
+                }
+                if (firstStatus.count == 0L) {
+                    nextPing.countDown()
+                    releasePing.await(5, TimeUnit.SECONDS)
+                }
+                return MockResponse().setBody(ping)
+            }
+        }
+        try {
+            val first = async(Dispatchers.IO) { backend.testConnection() }
+            assertTrue(firstStatus.await(5, TimeUnit.SECONDS))
+            val next = async(Dispatchers.IO) { backend.testConnection() }
+            assertTrue(nextPing.await(5, TimeUnit.SECONDS))
+            releaseStatus.countDown()
+            assertTrue(first.await().isFailure)
+            assertEquals(KsuConnectionStatus.Connecting, backend.snapshot.value.connectionStatus)
+            next.cancelAndJoin()
+            assertEquals(stable, backend.snapshot.value)
+            assertEquals(ServiceState.Stopped, backend.state.value)
+        } finally {
+            releaseStatus.countDown()
+            releasePing.countDown()
+        }
+    }
+
+    @Test
+    fun `status poll started before a failed connection test cannot resurrect a retired run`() = runBlocking {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val profiles = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = when (request.path) {
+                "/ksu/status" -> {
+                    entered.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    MockResponse().setBody("""{"runtime":{"state":"connected","runId":"retired"}}""")
+                }
+                "/ksu/profiles" -> {
+                    profiles.countDown() // refresh() requests profiles only after applying the status.
+                    MockResponse().setBody("""{"profiles":[]}""")
+                }
+                else -> MockResponse().setResponseCode(500)
+            }
+        }
+        try {
+            backend.refresh()
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            assertTrue(backend.testConnection().isFailure)
+            release.countDown()
+            assertTrue(profiles.await(5, TimeUnit.SECONDS))
+            assertTrue(backend.snapshot.value.connectionStatus is KsuConnectionStatus.DaemonError)
+            assertEquals(ServiceState.Idle, backend.state.value)
+            assertNull(backend.lifecycle.value.runId)
+        } finally {
+            release.countDown()
+        }
     }
 
     @Test
