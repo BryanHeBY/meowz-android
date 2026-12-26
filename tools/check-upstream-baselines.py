@@ -28,11 +28,11 @@ actual = {
     "rusttierMain": ref,
     "rusttierAndroidSdkTree": revision(args.rusttier, f"{ref}:apps/android/sdk"),
     "rusttierReferenceBridge": hashlib.sha256(reference).hexdigest(),
-    "rusttierAppBridge": hashlib.sha256((root / "core" / bridge).read_bytes()).hexdigest(),
 }
 for name, sha in actual.items():
     print(name, sha, "OK" if sha == pins[name] else "review required")
 if actual != pins:
     raise SystemExit("Review the updated paths before changing comparison heads.")
-if actual["rusttierReferenceBridge"] != actual["rusttierAppBridge"]:
-    print("Bridge delta reviewed separately. The installed JNI does not acquire new commands.")
+if reference != (root / "core" / bridge).read_bytes():
+    raise SystemExit("RustTierHostedSession.kt differs from the comparison SDK")
+print("Hosted session source matches. Native inputs are verified separately.")
