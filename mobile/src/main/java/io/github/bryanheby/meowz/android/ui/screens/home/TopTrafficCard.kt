@@ -164,7 +164,7 @@ fun TopTrafficCard(
             val plural = state.by.countPlural
             if (rows.isNotEmpty() && plural != null) {
                 Text(
-                    text = countLine(plural, rows.size),
+                    text = countLine(plural, report?.totalRows ?: rows.size.toLong()),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.mutedText,
                     maxLines = 1,
@@ -347,9 +347,9 @@ private fun Hint(message: String) {
 
 /** "274 hosts", the number set apart. */
 @Composable
-private fun countLine(@PluralsRes plural: Int, count: Int): AnnotatedString {
+private fun countLine(@PluralsRes plural: Int, count: Long): AnnotatedString {
     val number = NumberFormat.getIntegerInstance(LocalConfiguration.current.locales[0]).format(count)
-    val text = pluralStringResource(plural, count, number)
+    val text = pluralStringResource(plural, count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), number)
     val at = text.indexOf(number)
     val ink = MaterialTheme.meowzAndroid.ink
     return buildAnnotatedString {

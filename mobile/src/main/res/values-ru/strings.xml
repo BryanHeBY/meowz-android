@@ -204,6 +204,9 @@
     <string name="traffic_details_clear_confirm">Удалить трафик по хостам, приложениям, политикам и сетям за последние 62 дня? Суточные итоги сохранятся.</string>
     <string name="traffic_details_unknown">Неизвестно</string>
     <string name="traffic_sort_by">Сортировка</string>
+    <string name="traffic_previous_page">Назад</string>
+    <string name="traffic_next_page">Далее</string>
+    <string name="traffic_page_range">%1$d–%2$d из %3$d</string>
     <string name="traffic_sort_latest">Сначала недавние</string>
     <string name="traffic_sort_oldest">Сначала давние</string>
     <string name="traffic_sort_bytes_high">Больше трафика</string>

@@ -204,6 +204,9 @@
     <string name="traffic_details_clear_confirm">ترافیک ۶۲ روز گذشته بر اساس میزبان، برنامه، سیاست و شبکه حذف شود؟ مجموع‌های روزانه حفظ می‌شوند.</string>
     <string name="traffic_details_unknown">نامشخص</string>
     <string name="traffic_sort_by">مرتب‌سازی</string>
+    <string name="traffic_previous_page">صفحهٔ قبل</string>
+    <string name="traffic_next_page">صفحهٔ بعد</string>
+    <string name="traffic_page_range">%1$d–%2$d از %3$d</string>
     <string name="traffic_sort_latest">جدیدترین دسترسی</string>
     <string name="traffic_sort_oldest">قدیمی‌ترین دسترسی</string>
     <string name="traffic_sort_bytes_high">بیشترین ترافیک</string>

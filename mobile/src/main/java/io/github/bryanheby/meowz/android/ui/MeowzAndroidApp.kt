@@ -931,6 +931,7 @@ private fun TrafficRoute(route: Dest.Traffic, onOpen: (Dest.TrafficDetails) -> U
             onPeriodChange = details::onPeriodChange,
             onGroupChange = details::onGroupChange,
             onOrderChange = details::onOrderChange,
+            onPageChange = { details.onPageChange(detailsState, it) },
             onOpen = { group, row ->
                 if (details.canOpen(group, row, detailsState)) {
                     trafficDrillDown(details.filter, detailsState.period, group, row.name)?.let(onOpen)
@@ -963,6 +964,7 @@ private fun TrafficDetailsRoute(
             onPeriodChange = viewModel::onPeriodChange,
             onGroupChange = viewModel::onGroupChange,
             onOrderChange = viewModel::onOrderChange,
+            onPageChange = { viewModel.onPageChange(state, it) },
             onOpen = { group, row ->
                 if (viewModel.canOpen(group, row, state)) {
                     trafficDrillDown(filter, state.period, group, row.name)?.let(onOpen)

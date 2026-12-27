@@ -192,6 +192,9 @@
     <string name="traffic_details_clear_confirm">删除最近 62 天按主机、应用、策略和网络记录的流量？每日总量会保留。</string>
     <string name="traffic_details_unknown">未知</string>
     <string name="traffic_sort_by">排序方式</string>
+    <string name="traffic_previous_page">上一页</string>
+    <string name="traffic_next_page">下一页</string>
+    <string name="traffic_page_range">%1$d–%2$d / 共 %3$d 条</string>
     <string name="traffic_sort_latest">最近访问</string>
     <string name="traffic_sort_oldest">最早访问</string>
     <string name="traffic_sort_bytes_high">流量最多</string>

@@ -192,6 +192,9 @@
     <string name="traffic_details_clear_confirm">Xóa lưu lượng theo máy chủ, ứng dụng, chính sách và mạng của 62 ngày qua? Tổng theo ngày vẫn được giữ.</string>
     <string name="traffic_details_unknown">Không rõ</string>
     <string name="traffic_sort_by">Sắp xếp</string>
+    <string name="traffic_previous_page">Trang trước</string>
+    <string name="traffic_next_page">Trang sau</string>
+    <string name="traffic_page_range">%1$d–%2$d / %3$d</string>
     <string name="traffic_sort_latest">Gần đây nhất</string>
     <string name="traffic_sort_oldest">Cũ nhất</string>
     <string name="traffic_sort_bytes_high">Lưu lượng nhiều nhất</string>

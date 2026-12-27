@@ -145,8 +145,8 @@ object AppGraph {
         filter = TrafficFilter(host = route.host, app = route.app, policy = route.policy, network = route.network),
         period = TrafficPeriod.entries.firstOrNull { it.name == route.period } ?: TrafficPeriod.Today,
         by = TrafficGroup.entries.firstOrNull { it.name == route.by } ?: TrafficGroup.Host,
-        read = { from, to, by, filter, order ->
-            trafficLedger.read(from, to, by, filter.host, filter.app, filter.policy, filter.network, order)
+        read = { from, to, by, filter, order, limit, offset ->
+            trafficLedger.read(from, to, by, filter.host, filter.app, filter.policy, filter.network, order, limit, offset)
         },
         clearLedger = trafficLedger::clear,
         appLabels = appLabels.labels,

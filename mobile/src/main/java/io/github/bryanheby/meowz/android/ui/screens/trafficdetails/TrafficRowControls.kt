@@ -3,6 +3,8 @@ package io.github.bryanheby.meowz.android.ui.screens.trafficdetails
 import android.text.format.DateUtils
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,6 +36,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.bryanheby.meowz.android.R
 import io.github.bryanheby.meowz.android.traffic.TrafficOrder
@@ -42,6 +45,41 @@ import io.github.bryanheby.meowz.android.ui.theme.meowzAndroid
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+
+@Composable
+internal fun TrafficPageControls(state: TrafficDetailsUiState, onChange: (Int) -> Unit) {
+    val previous = state.previousOffset
+    val next = state.nextOffset
+    val count = state.report?.rows?.size ?: 0
+    if (count == 0 && previous == null) return
+    val multiple = previous != null || next != null
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+        horizontalArrangement = if (multiple) Arrangement.SpaceBetween else Arrangement.Center,
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (multiple) {
+            TextButton(onClick = { previous?.let(onChange) }, enabled = previous != null) {
+                Text(stringResource(R.string.traffic_previous_page))
+            }
+        }
+        if (count > 0) {
+            val last = state.offset.toLong() + count
+            Text(
+                stringResource(R.string.traffic_page_range, state.offset + 1L, last, state.report?.totalRows ?: last),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.meowzAndroid.mutedText,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("traffic_page_range"),
+            )
+        }
+        if (multiple) {
+            TextButton(onClick = { next?.let(onChange) }, enabled = next != null) {
+                Text(stringResource(R.string.traffic_next_page))
+            }
+        }
+    }
+}
 
 private val TrafficOrder.label: Int
     get() = when (sort) {

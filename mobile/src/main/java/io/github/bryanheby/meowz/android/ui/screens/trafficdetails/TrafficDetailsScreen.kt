@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -41,6 +42,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -89,12 +91,15 @@ fun TrafficDetailsScreen(
     onPeriodChange: (TrafficPeriod) -> Unit,
     onGroupChange: (TrafficGroup) -> Unit,
     onOrderChange: (TrafficOrder) -> Unit,
+    onPageChange: (Int) -> Unit,
     onOpen: (TrafficGroup, TrafficRow) -> Unit,
     modifier: Modifier = Modifier,
     filter: TrafficFilter = TrafficFilter(),
     opened: TrafficGroup? = null,
 ) {
     LazyColumn(
+        // Reset only on explicit query/page changes, never on a background poll.
+        state = key(state.requestId) { rememberLazyListState() },
         modifier = modifier.fillMaxSize().testTag("traffic_details"),
         contentPadding = PaddingValues(
             start = 16.dp,
@@ -119,7 +124,7 @@ fun TrafficDetailsScreen(
                 )
             }
         }
-        trafficDetails(state, appIcon, onPeriodChange, onGroupChange, onOrderChange, onOpen)
+        trafficDetails(state, appIcon, onPeriodChange, onGroupChange, onOrderChange, onPageChange, onOpen)
     }
 }
 
@@ -162,6 +167,7 @@ fun LazyListScope.trafficDetails(
     onPeriodChange: (TrafficPeriod) -> Unit,
     onGroupChange: (TrafficGroup) -> Unit,
     onOrderChange: (TrafficOrder) -> Unit,
+    onPageChange: (Int) -> Unit,
     onOpen: (TrafficGroup, TrafficRow) -> Unit,
 ) {
     val report = state.report
@@ -191,6 +197,7 @@ fun LazyListScope.trafficDetails(
     item(key = "ledger_summary") {
         Summary(report)
         TrafficOrderPicker(state.order, report?.supportsLastSeen != false, onOrderChange)
+        TrafficPageControls(state, onPageChange)
     }
     when {
         report == null && state.error != null -> item(key = "ledger_error") {
@@ -227,6 +234,9 @@ fun LazyListScope.trafficDetails(
                 )
             }
         }
+    }
+    if (rows.isNotEmpty() && (state.previousOffset != null || state.nextOffset != null)) {
+        item(key = "ledger_page_bottom") { TrafficPageControls(state, onPageChange) }
     }
     item(key = "ledger_footer") {
         Text(

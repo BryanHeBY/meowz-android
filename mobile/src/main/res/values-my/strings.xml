@@ -197,6 +197,9 @@
     <string name="traffic_details_clear_confirm">လွန်ခဲ့သော ၆၂ ရက်အတွင်း Host၊ အက်ပ်၊ မူဝါဒ နှင့် ကွန်ရက် အလိုက် ဒေတာ အသွားအလာကို ဖျက်မလား။ နေ့စဉ် စုစုပေါင်းများကို ဆက်ထားမည်။</string>
     <string name="traffic_details_unknown">မသိရ</string>
     <string name="traffic_sort_by">စီရန်</string>
+    <string name="traffic_previous_page">ရှေ့စာမျက်နှာ</string>
+    <string name="traffic_next_page">နောက်စာမျက်နှာ</string>
+    <string name="traffic_page_range">%1$d–%2$d / %3$d</string>
     <string name="traffic_sort_latest">နောက်ဆုံးသုံးချိန်</string>
     <string name="traffic_sort_oldest">အရင်ဆုံးသုံးချိန်</string>
     <string name="traffic_sort_bytes_high">ဒေတာအများဆုံး</string>

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -18,6 +19,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -54,12 +56,14 @@ fun TrafficScreen(
     onPeriodChange: (TrafficPeriod) -> Unit,
     onGroupChange: (TrafficGroup) -> Unit,
     onOrderChange: (TrafficOrder) -> Unit,
+    onPageChange: (Int) -> Unit,
     onOpen: (TrafficGroup, TrafficRow) -> Unit,
     modifier: Modifier = Modifier,
     appIcon: suspend (packageName: String) -> Drawable? = { null },
     onRetry: () -> Unit = {},
 ) {
     LazyColumn(
+        state = key(details.requestId) { rememberLazyListState() },
         modifier = modifier.fillMaxSize().testTag("traffic"),
         contentPadding = PaddingValues(
             start = 16.dp,
@@ -101,7 +105,7 @@ fun TrafficScreen(
             SectionHeader(stringResource(R.string.traffic_details_title))
             Spacer(Modifier.height(12.dp))
         }
-        trafficDetails(details, appIcon, onPeriodChange, onGroupChange, onOrderChange, onOpen)
+        trafficDetails(details, appIcon, onPeriodChange, onGroupChange, onOrderChange, onPageChange, onOpen)
     }
 }
 

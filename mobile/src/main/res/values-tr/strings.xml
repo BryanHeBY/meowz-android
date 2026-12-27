@@ -196,6 +196,9 @@
     <string name="traffic_details_clear_confirm">Son 62 günün ana makineye, uygulamaya, politikaya ve ağa göre trafiği silinsin mi? Günlük toplamlar korunur.</string>
     <string name="traffic_details_unknown">Bilinmiyor</string>
     <string name="traffic_sort_by">Sıralama</string>
+    <string name="traffic_previous_page">Önceki</string>
+    <string name="traffic_next_page">Sonraki</string>
+    <string name="traffic_page_range">%1$d–%2$d / %3$d</string>
     <string name="traffic_sort_latest">En yeni erişim</string>
     <string name="traffic_sort_oldest">En eski erişim</string>
     <string name="traffic_sort_bytes_high">En çok trafik</string>

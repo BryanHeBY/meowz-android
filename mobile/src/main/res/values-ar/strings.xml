@@ -224,6 +224,9 @@
     <string name="traffic_details_clear_confirm">حذف حركة البيانات حسب المضيف والتطبيق والسياسة والشبكة لآخر ٦٢ يومًا؟ ستبقى الإجماليات اليومية.</string>
     <string name="traffic_details_unknown">غير معروف</string>
     <string name="traffic_sort_by">ترتيب حسب</string>
+    <string name="traffic_previous_page">السابق</string>
+    <string name="traffic_next_page">التالي</string>
+    <string name="traffic_page_range">%1$d–%2$d من %3$d</string>
     <string name="traffic_sort_latest">الأحدث زيارةً</string>
     <string name="traffic_sort_oldest">الأقدم زيارةً</string>
     <string name="traffic_sort_bytes_high">الأكثر استهلاكًا</string>

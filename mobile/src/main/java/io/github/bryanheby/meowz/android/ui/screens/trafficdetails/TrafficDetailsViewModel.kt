@@ -8,6 +8,7 @@ import io.github.bryanheby.meowz.android.traffic.TrafficOrder
 import io.github.bryanheby.meowz.android.traffic.TrafficReport
 import io.github.bryanheby.meowz.android.traffic.TrafficRow
 import io.github.bryanheby.meowz.android.traffic.TrafficSort
+import io.github.bryanheby.meowz.android.ui.screens.home.TOP_TRAFFIC_ROWS
 import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -83,9 +84,23 @@ data class TrafficDetailsUiState(
     /** Actual order of the displayed rows. Legacy ledgers fall back to bytes. */
     val order: TrafficOrder = TrafficOrder(),
     val nowMillis: Long = 0,
+    val offset: Int = 0,
     internal val requestId: Long = 0,
     internal val days: Pair<Long, Long>? = null,
-)
+) {
+    val previousOffset: Int?
+        get() = if (offset > 0 && (report != null || error != null)) {
+            (offset - TrafficDetailsViewModel.PAGE_SIZE).coerceAtLeast(0)
+        } else null
+
+    val nextOffset: Int?
+        get() {
+            val page = report ?: return null
+            val total = page.totalRows ?: return null
+            val end = offset.toLong() + page.rows.size
+            return if (page.rows.isNotEmpty() && end < total && end <= Int.MAX_VALUE) end.toInt() else null
+        }
+}
 
 /**
  * The engine's traffic ledger for one span of days, grouped by host, app,
@@ -100,7 +115,9 @@ class TrafficDetailsViewModel(
     val filter: TrafficFilter,
     period: TrafficPeriod,
     by: TrafficGroup,
-    private val read: suspend (Long, Long, TrafficGroup, TrafficFilter, TrafficOrder) -> TrafficReport,
+    private val read: suspend (
+        from: Long, to: Long, by: TrafficGroup, filter: TrafficFilter, order: TrafficOrder, limit: Int, offset: Int,
+    ) -> TrafficReport,
     private val clearLedger: suspend () -> Boolean,
     private val appLabels: StateFlow<Map<String, String>> = MutableStateFlow(emptyMap()),
     private val requestAppLabels: (Iterable<String>) -> Unit = {},
@@ -113,6 +130,7 @@ class TrafficDetailsViewModel(
 
     companion object {
         const val POLL_INTERVAL_MS = 15_000L
+        const val PAGE_SIZE = 100
     }
 
     private val page = when {
@@ -121,12 +139,17 @@ class TrafficDetailsViewModel(
         else -> TrafficPage.Detail
     }
     private val preference = orders.observe(page)
+    private val limit = if (ranking) TOP_TRAFFIC_ROWS else PAGE_SIZE
     private data class Request(
         val period: TrafficPeriod,
         val by: TrafficGroup,
         val order: TrafficOrder,
         val id: Long,
-    )
+        val offset: Int = 0,
+    ) {
+        fun reordered(next: TrafficOrder): Request =
+            if (order == next) this else copy(order = next, offset = 0, id = id + 1)
+    }
     private data class Read(
         val request: Request,
         val days: Pair<Long, Long>,
@@ -148,11 +171,18 @@ class TrafficDetailsViewModel(
         var first = true
         while (true) {
             val days = request.period.range(today())
+            if (request.offset > 0 && last?.days != days) {
+                selection.compareAndSet(request, request.copy(offset = 0, id = request.id + 1))
+                return@transformLatest
+            }
             val cached = last?.takeIf { it.request == request && it.days == days }
             if (first || cached == null) emit(cached ?: Read(request, days))
             first = false
             val result = try {
-                val report = read(days.first, days.second, request.by, filter, request.order)
+                val report = read(days.first, days.second, request.by, filter, request.order, limit, request.offset)
+                check(report.offset == request.offset.toLong() && report.rows.size <= limit) {
+                    "Unexpected traffic ledger page"
+                }
                 Read(request, days, report, nowMillis = clock())
             } catch (e: CancellationException) {
                 throw e
@@ -161,6 +191,14 @@ class TrafficDetailsViewModel(
             }
             if (request != selection.value) return@transformLatest
             if (days != request.period.range(today())) continue
+            // Each poll is a fresh snapshot. An expired last page must not
+            // keep showing rows from the previous snapshot or append to them.
+            if (request.offset > 0 && result.error == null && result.report?.rows?.isEmpty() == true &&
+                (result.report.totalRows ?: 0L) <= request.offset
+            ) {
+                selection.compareAndSet(request, request.copy(offset = 0, id = request.id + 1))
+                return@transformLatest
+            }
             if (request.by == TrafficGroup.App && result.error == null) {
                 requestAppLabels(result.report!!.rows.map { it.name })
             }
@@ -174,7 +212,7 @@ class TrafficDetailsViewModel(
         filter.app?.let { requestAppLabels(listOf(it)) }
         viewModelScope.launch {
             preference.collect { order ->
-                selection.update { if (it.order == order) it else it.copy(order = order, id = it.id + 1) }
+                selection.update { it.reordered(order) }
             }
         }
     }
@@ -190,6 +228,7 @@ class TrafficDetailsViewModel(
             requestId = request.id, days = current?.days,
             order = if (fallback) TrafficOrder() else request.order,
             nowMillis = current?.nowMillis ?: 0,
+            offset = request.offset,
         )
     }.stateIn(
         viewModelScope,
@@ -208,15 +247,27 @@ class TrafficDetailsViewModel(
     fun onOrderChange(order: TrafficOrder) {
         if (order.sort == TrafficSort.LastSeen && uiState.value.report?.supportsLastSeen == false) return
         orders.select(page, order)
-        selection.update { if (it.order == preference.value) it else it.copy(order = preference.value, id = it.id + 1) }
+        selection.update { it.reordered(preference.value) }
     }
 
     fun onPeriodChange(period: TrafficPeriod) {
-        selection.update { if (it.period == period) it else it.copy(period = period, id = it.id + 1) }
+        selection.update { if (it.period == period) it else it.copy(period = period, offset = 0, id = it.id + 1) }
     }
 
     fun onGroupChange(group: TrafficGroup) {
-        if (group in filter.groups) selection.update { if (it.by == group) it else it.copy(by = group, id = it.id + 1) }
+        if (group in filter.groups) {
+            selection.update { if (it.by == group) it else it.copy(by = group, offset = 0, id = it.id + 1) }
+        }
+    }
+
+    /** Accept only a neighbour of the displayed page, once per query. */
+    fun onPageChange(shown: TrafficDetailsUiState, offset: Int) {
+        val current = selection.value
+        if (page == TrafficPage.Home || clearing || current.id != shown.requestId ||
+            shown.days != current.period.range(today()) || current.order != preference.value
+        ) return
+        if (offset != shown.previousOffset && offset != shown.nextOffset) return
+        selection.compareAndSet(current, current.copy(offset = offset, id = current.id + 1))
     }
 
     fun clear() {
@@ -226,7 +277,7 @@ class TrafficDetailsViewModel(
             try {
                 val cleared = clearLedger()
                 clearFailed.value = !cleared
-                if (cleared) selection.update { it.copy(id = it.id + 1) }
+                if (cleared) selection.update { it.copy(offset = 0, id = it.id + 1) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

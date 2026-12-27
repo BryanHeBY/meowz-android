@@ -5,6 +5,7 @@ import io.github.bryanheby.meowz.android.traffic.TrafficOrder
 import io.github.bryanheby.meowz.android.traffic.TrafficReport
 import io.github.bryanheby.meowz.android.traffic.TrafficRow
 import io.github.bryanheby.meowz.android.traffic.TrafficSort
+import io.github.bryanheby.meowz.android.ui.screens.home.TOP_TRAFFIC_ROWS
 import java.io.IOException
 import java.time.LocalDate
 import kotlinx.coroutines.CompletableDeferred
@@ -35,6 +36,7 @@ class TrafficDetailsViewModelTest {
     /** Every read, in order. */
     private val reads = mutableListOf<Read>()
     private val requested = mutableListOf<TrafficOrder>()
+    private val pages = mutableListOf<Pair<Int, Int>>()
     private var supportsLastSeen = true
     private var clears = 0
 
@@ -83,8 +85,9 @@ class TrafficDetailsViewModelTest {
             filter = filter,
             period = period,
             by = by,
-            read = { from, to, group, f, order ->
+            read = { from, to, group, f, order, limit, offset ->
                 requested += order
+                pages += limit to offset
                 if (group == TrafficGroup.App) appRead?.await()
                 read(from, to, group, f, order)
             },
@@ -264,6 +267,7 @@ class TrafficDetailsViewModelTest {
         home.onGroupChange(TrafficGroup.Host)
         runCurrent()
         assertEquals(listOf(TrafficOrder(), TrafficOrder()), requested)
+        assertEquals(listOf(TOP_TRAFFIC_ROWS to 0, TOP_TRAFFIC_ROWS to 0), pages)
         assertEquals(TrafficOrder(), home.uiState.value.order)
     }
 
@@ -319,7 +323,7 @@ class TrafficDetailsViewModelTest {
         var calls = 0
         val vm = TrafficDetailsViewModel(
             filter = TrafficFilter(), period = TrafficPeriod.Today, by = TrafficGroup.Host,
-            read = { _, _, _, _, order ->
+            read = { _, _, _, _, order, _, _ ->
                 if (++calls == 2) withContext(NonCancellable) { gate.await() }
                 TrafficReport(rows = listOf(TrafficRow(order.sort.name)), sort = order.sort.wire, order = order.direction)
             },
@@ -344,5 +348,99 @@ class TrafficDetailsViewModelTest {
         runCurrent()
         assertEquals(false, vm.canOpen(TrafficGroup.Host, row, before))
         assertEquals(true, vm.canOpen(TrafficGroup.Host, vm.uiState.value.report!!.rows.single()))
+    }
+
+    private var total = 205
+
+    private fun TestScope.pagedViewModel(): TrafficDetailsViewModel {
+        val vm = TrafficDetailsViewModel(
+            filter = TrafficFilter(app = "org.example"), period = TrafficPeriod.Today, by = TrafficGroup.Host,
+            read = { _, _, _, _, order, limit, offset ->
+                pages += limit to offset
+                failure?.let { throw it }
+                TrafficReport(
+                    sort = order.sort.wire, order = order.direction, totalRows = total.toLong(), offset = offset.toLong(),
+                    rows = (offset until minOf(total, offset + limit)).map { TrafficRow("read-${pages.size}-$it") },
+                )
+            },
+            today = { today },
+            clearLedger = { true },
+        )
+        backgroundScope.launch { vm.uiState.collect {} }
+        runCurrent()
+        return vm
+    }
+
+    @Test
+    fun `next and previous replace the snapshot and reject stale or skipped page clicks`() = runTest {
+        val vm = pagedViewModel()
+        val first = vm.uiState.value
+        assertNull(first.previousOffset)
+        assertEquals(100, first.nextOffset)
+        vm.onPageChange(first, 200)
+        runCurrent()
+        assertEquals(listOf(100 to 0), pages)
+        vm.onPageChange(first, 100)
+        assertEquals(false, vm.canOpen(TrafficGroup.Host, first.report!!.rows.first(), first))
+        runCurrent()
+        val second = vm.uiState.value
+        assertEquals(0, second.previousOffset)
+        assertEquals(200, second.nextOffset)
+        val secondPage = requireNotNull(second.report)
+        assertEquals(100, secondPage.rows.size)
+        assertEquals("read-2-100", secondPage.rows.first().name)
+        vm.onPageChange(second, 200)
+        runCurrent()
+        val last = vm.uiState.value
+        assertEquals(100, last.previousOffset)
+        assertNull(last.nextOffset)
+        assertEquals(5, last.report!!.rows.size)
+        vm.onPageChange(first, 100)
+        runCurrent()
+        assertEquals(last, vm.uiState.value)
+        vm.onPageChange(last, 100)
+        runCurrent()
+        assertEquals("read-4-100", vm.uiState.value.report!!.rows.first().name)
+        assertEquals(listOf(0, 100, 200, 100), pages.map { it.second })
+    }
+
+    @Test
+    fun `changing sort group period or clearing from a later page resets its offset`() = runTest {
+        val vm = pagedViewModel()
+        val actions = listOf<() -> Unit>(
+            { vm.onOrderChange(TrafficOrder(TrafficSort.Name, true)) },
+            { vm.onGroupChange(TrafficGroup.Policy) },
+            { vm.onPeriodChange(TrafficPeriod.ThisMonth) },
+            { vm.clear() },
+        )
+        for (action in actions) {
+            vm.onPageChange(vm.uiState.value, 100)
+            runCurrent()
+            assertEquals(100, vm.uiState.value.offset)
+            action()
+            runCurrent()
+            assertEquals(0, vm.uiState.value.offset)
+            assertEquals(100 to 0, pages.last())
+        }
+    }
+
+    @Test
+    fun `a failed page never shows the previous response and a vanished page returns to the beginning`() = runTest {
+        val vm = pagedViewModel()
+        failure = IOException("read failed")
+        vm.onPageChange(vm.uiState.value, 100)
+        runCurrent()
+        assertNull(vm.uiState.value.report)
+        assertEquals(0, vm.uiState.value.previousOffset)
+        failure = null
+        advanceTimeBy(TrafficDetailsViewModel.POLL_INTERVAL_MS)
+        runCurrent()
+        assertEquals("read-3-100", vm.uiState.value.report!!.rows.first().name)
+        total = 35
+        advanceTimeBy(TrafficDetailsViewModel.POLL_INTERVAL_MS)
+        runCurrent()
+        assertEquals(0, vm.uiState.value.offset)
+        assertEquals(35, vm.uiState.value.report!!.rows.size)
+        assertEquals(listOf(0, 100, 100, 100, 0), pages.map { it.second })
     }
 }
