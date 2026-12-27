@@ -109,7 +109,7 @@ fn inspect(ops: &mut impl TunOps, rule: &OwnedRuleSpec, tproxy: bool) -> io::Res
                     .contains(&RuleAttribute::Priority(rule.route_rule_priority))
                 || entry.attributes.iter().any(|attr| {
                     matches!(attr, RuleAttribute::FwMark(value) if value & rule.intercept_mark != 0)
-                        || matches!(attr, RuleAttribute::FwMask(mask) if *mask == rule.intercept_mark)
+                        || matches!(attr, RuleAttribute::FwMask(mask) if targets_mark(*mask, rule.intercept_mark))
                 })
             {
                 return Err(occupied());
@@ -161,6 +161,12 @@ fn check_mangle(list: &str, tproxy: bool, mark: u32) -> io::Result<()> {
     Ok(())
 }
 
+// A selector can clear our bit alongside other bits, e.g. 0/0x300000.
+// The default full-width mask alone does not identify any particular mark.
+fn targets_mark(mask: u32, mark: u32) -> bool {
+    mask != u32::MAX && mask & mark != 0
+}
+
 // A foreign chain can still match, assign or clear our high mark bit.
 // Parse numeric arguments, not arbitrary decimal text in a UID or comment.
 // Ignore other netd bits and accept both decimal and hexadecimal iptables -S.
@@ -196,7 +202,7 @@ fn uses_mark(line: &str, mark: u32) -> io::Result<bool> {
         // A targeted clear, on the other hand, conflicts even with value zero.
         if (option == "--and-mark" && !value & mark != 0)
             || (option != "--and-mark" && value & mark != 0)
-            || mask == Some(mark)
+            || mask.is_some_and(|m| targets_mark(m, mark))
         {
             return Ok(true);
         }
@@ -290,6 +296,8 @@ mod tests {
             "-j MARK --set-mark 2097152",
             "-j TPROXY --tproxy-mark 0x200001/0x200000",
             "-j MARK --set-xmark 0x0/0x200000",
+            "-j MARK --set-xmark 0x0/0x300000",
+            "-j TPROXY --tproxy-mark 0x100000/0x300000",
             "-j MARK --or-mark 0x200000",
             "-j MARK --and-mark 0xffdfffff",
             "-j MARK --set-mark broken",
@@ -300,7 +308,12 @@ mod tests {
                 "{rule}"
             );
         }
-        assert!(check_mangle(&format!("{policies}-A OUTPUT -m owner --uid-owner 2097152 -j MARK --set-xmark 0x40000/0xfffff\n"),true,0x200000).is_ok());
+        for rule in [
+            "-m owner --uid-owner 2097152 -j MARK --set-xmark 0x40000/0xfffff",
+            "-m mark --mark 0x1000/0xffffffff",
+        ] {
+            assert!(check_mangle(&format!("{policies}-A OUTPUT {rule}\n"), true, 0x200000).is_ok());
+        }
         for output in [
             "",
             "-P OUTPUT ACCEPT\n",

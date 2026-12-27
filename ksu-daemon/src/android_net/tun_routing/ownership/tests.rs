@@ -426,7 +426,14 @@ fn legacy_tproxy_pid_never_authorizes_a_firewall_sweep() {
         assert!(archived_bytes(&path).is_empty());
     };
     for v6 in [false, true] {
+        let mut combined = build_rule(v6, 9498, 0x100000, 250);
+        for attr in &mut combined.attributes {
+            if let RuleAttribute::FwMask(mask) = attr {
+                *mask = 0x300000;
+            }
+        }
         for rule in [
+            combined,
             build_rule(v6, 9600, 0x400000, 252),
             build_rule(v6, 11000, 0x200000, 252),
             build_rule(v6, 11000, 0x400000, 251),

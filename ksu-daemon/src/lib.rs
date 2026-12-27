@@ -1,5 +1,6 @@
 pub mod android_net;
 pub mod cli;
+mod command;
 pub mod config_patch;
 pub mod http_api;
 mod lan;

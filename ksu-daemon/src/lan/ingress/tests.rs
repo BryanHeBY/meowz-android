@@ -155,6 +155,15 @@ fn actual_list_forms_do_not_infer_absence_from_missing_tools_or_truncation() {
     );
     assert!(platform::ipt_listing(owner, policies).unwrap().is_none());
     assert!(platform::ipt_listing(owner, "-P PREROUTING ACCEPT\n").is_err());
+    for bad in [
+        policies.replace("OUTPUT ACCEPT", "OUTPUT ACC"),
+        format!("{policies}-P OUTPUT ACCEPT\n"),
+        format!("{policies}unknown truncated entry\n"),
+        listing.replacen("--comment ", "--comment \"", 1),
+        listing.replacen("-j RETURN", "-j \"RETURN\"", 1),
+    ] {
+        assert!(platform::ipt_listing(owner, &bad).is_err());
+    }
     let nft = &worlds[1].owner;
     assert!(platform::nft_absent(nft, "table ip6 unrelated\n"));
     assert!(!platform::nft_absent(

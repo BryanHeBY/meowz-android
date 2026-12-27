@@ -133,7 +133,7 @@ impl Dump {
     }
 }
 
-fn attribute(data: &[u8], kind: u16) -> io::Result<&[u8]> {
+fn optional(data: &[u8], kind: u16) -> io::Result<Option<&[u8]>> {
     let mut result = None;
     for attr in NlasIterator::new(data) {
         let attr = attr.map_err(|_| ambiguous())?;
@@ -142,7 +142,11 @@ fn attribute(data: &[u8], kind: u16) -> io::Result<&[u8]> {
             return Err(ambiguous());
         }
     }
-    result.ok_or_else(ambiguous)
+    Ok(result)
+}
+
+fn attribute(data: &[u8], kind: u16) -> io::Result<&[u8]> {
+    optional(data, kind)?.ok_or_else(ambiguous)
 }
 
 fn string(data: &[u8], kind: u16) -> io::Result<&str> {
@@ -156,14 +160,38 @@ fn string(data: &[u8], kind: u16) -> io::Result<&str> {
     Ok(value)
 }
 
+// NFT_REG_1..4 alias every fourth register in NFT_REG32_00..15. Match
+// operands on that register, not arbitrary IPs, UIDs or ports in the rule.
+fn register(raw: &[u8]) -> io::Result<usize> {
+    match u32::from_be_bytes(raw.try_into().map_err(|_| ambiguous())?) {
+        r @ 1..=4 => Ok(((r - 1) * 4) as usize),
+        r @ 8..=23 => Ok((r - 8) as usize),
+        _ => Err(ambiguous()),
+    }
+}
+
+fn literal(params: &[u8], key: u16) -> io::Result<Option<u32>> {
+    // NFTA_DATA_VALUE with the native u32 representation of skb->mark.
+    let data = attribute(attribute(params, key)?, 1)?;
+    Ok(data.try_into().ok().map(u32::from_ne_bytes))
+}
+
+#[derive(Clone, Copy, Default)]
+struct MarkOperand {
+    from_mark: bool,
+    masked: bool,
+    assigns_bit: bool,
+}
+
 fn check_rule(attrs: &[u8], mark: u32) -> io::Result<()> {
     // Old MZ uses dedicated tables. Also reject a conflicting foreign
     // meta mark match/set with a literal from cmp, immediate or bitwise.
     if string(attrs, 2)?.contains("MZ_TP") {
         return Err(occupied());
     }
-    let mut meta_mark = false;
-    let mut same_literal = false;
+    let mut regs = [MarkOperand::default(); 16];
+    // Also keep accepting the legacy network-order literal encoding.
+    let uses_bit = |value: u32| value & mark != 0 || value == mark.to_be();
     for expr in NlasIterator::new(attribute(attrs, 4)?) {
         let expr = expr.map_err(|_| ambiguous())?;
         if expr.kind() != 1 {
@@ -172,33 +200,59 @@ fn check_rule(attrs: &[u8], mark: u32) -> io::Result<()> {
         let name = string(expr.value(), 1)?;
         match name {
             "meta" => {
-                let key = attribute(attribute(expr.value(), 2)?, 2)?;
-                meta_mark |= key == 3u32.to_be_bytes(); // NFTA_META_KEY == NFT_META_MARK
-            }
-            "cmp" | "immediate" | "bitwise" => {
-                // NFTA_CMP_DATA, NFTA_IMMEDIATE_DATA, NFTA_BITWISE_{MASK,XOR}.
-                let fields = match name {
-                    "cmp" => &[3][..],
-                    "immediate" => &[2][..],
-                    _ => &[4, 5][..],
-                };
                 let params = attribute(expr.value(), 2)?;
-                for field in fields {
-                    for value in NlasIterator::new(attribute(params, *field)?) {
-                        let value = value.map_err(|_| ambiguous())?;
-                        // NFTA_DATA_VALUE (not a verdict). Mark constants in
-                        // nft registers are native-endian on some targets.
-                        same_literal |= value.kind() == 1
-                            && (value.value() == mark.to_ne_bytes()
-                                || value.value() == mark.to_be_bytes());
-                    }
+                let from_mark = attribute(params, 2)? == 3u32.to_be_bytes(); // NFT_META_MARK
+                if let Some(dest) = optional(params, 1)? {
+                    regs[register(dest)?] = MarkOperand {
+                        from_mark,
+                        ..Default::default()
+                    };
+                } else if from_mark && regs[register(attribute(params, 3)?)?].assigns_bit {
+                    return Err(occupied());
                 }
+            }
+            "immediate" => {
+                let params = attribute(expr.value(), 2)?;
+                let dest = attribute(params, 1)?;
+                if dest != [0; 4] {
+                    // NFT_REG_VERDICT does not carry data.
+                    regs[register(dest)?] = MarkOperand {
+                        assigns_bit: literal(params, 2)?.is_some_and(uses_bit),
+                        ..Default::default()
+                    };
+                }
+            }
+            "cmp" => {
+                let params = attribute(expr.value(), 2)?;
+                let source = regs[register(attribute(params, 1)?)?];
+                if source.from_mark
+                    && (source.masked || uses_bit(literal(params, 3)?.ok_or_else(ambiguous)?))
+                {
+                    return Err(occupied());
+                }
+            }
+            "bitwise" => {
+                // nft computes (source & mask) XOR value. A comparison
+                // against zero may still select our bit. A store that
+                // preserves it while changing netd bits must stay legal.
+                let params = attribute(expr.value(), 2)?;
+                let source = regs[register(attribute(params, 1)?)?];
+                let dest = register(attribute(params, 2)?)?;
+                let (Some(mask), Some(xor)) = (literal(params, 4)?, literal(params, 5)?) else {
+                    if source.from_mark {
+                        return Err(ambiguous());
+                    }
+                    regs[dest] = MarkOperand::default();
+                    continue;
+                };
+                regs[dest] = MarkOperand {
+                    from_mark: source.from_mark,
+                    masked: source.masked || (mask != u32::MAX && uses_bit(mask)) || uses_bit(xor),
+                    assigns_bit: source.assigns_bit || mask & mark == 0 || uses_bit(xor),
+                };
             }
             _ => (),
         }
-    }
-    if meta_mark && same_literal {
-        return Err(occupied());
     }
     Ok(())
 }
@@ -299,22 +353,34 @@ mod tests {
         }
     }
 
+    fn expr(name: &[u8], value: &[Vec<u8>]) -> Vec<u8> {
+        nla(
+            0x8001,
+            &[nla(1, name), nla(0x8002, &value.concat())].concat(),
+        )
+    }
+
+    fn rule_frame(exprs: &[Vec<u8>]) -> Vec<u8> {
+        let attrs = [
+            vec![10, 0, 0, 5],
+            nla(1, b"other\0"),
+            nla(2, b"OUTPUT\0"),
+            nla(0x8004, &exprs.concat()),
+        ]
+        .concat();
+        frame(NFT | 6, NLM_F_MULTIPART, GET_RULE, &attrs)
+    }
+
+    fn num(kind: u16, value: u32) -> Vec<u8> {
+        nla(kind, &value.to_be_bytes())
+    }
+
     #[test]
     fn detect_nft_mark_literals_only_in_a_rule_using_meta_mark() {
-        let expr = |name: &[u8], value: Vec<u8>| {
-            nla(0x8001, &[nla(1, name), nla(0x8002, &value)].concat())
-        };
         let rule = |key: u32, mark: [u8; 4]| {
-            let meta = expr(b"meta\0", nla(2, &key.to_be_bytes()));
-            let cmp = expr(b"cmp\0", nla(0x8003, &nla(1, &mark)));
-            let attrs = [
-                vec![10, 0, 0, 5],
-                nla(1, b"other\0"),
-                nla(2, b"OUTPUT\0"),
-                nla(0x8004, &[meta, cmp].concat()),
-            ]
-            .concat();
-            frame(NFT | 6, NLM_F_MULTIPART, GET_RULE, &attrs)
+            let meta = expr(b"meta\0", &[num(1, 1), num(2, key)]);
+            let cmp = expr(b"cmp\0", &[num(1, 8), nla(0x8003, &nla(1, &mark))]);
+            rule_frame(&[meta, cmp])
         };
         for mark in [0x200000u32.to_ne_bytes(), 0x200000u32.to_be_bytes()] {
             assert_eq!(
@@ -326,5 +392,43 @@ mod tests {
         assert!(!dump(GET_RULE)
             .complete(&rule(3, 0x100000u32.to_ne_bytes()))
             .unwrap());
+    }
+
+    #[test]
+    fn nft_combined_mark_masks_distinguish_compare_clear_and_netd_update() {
+        let data = |field: u16, val: u32| nla(0x8000 | field, &nla(1, &val.to_ne_bytes()));
+        let load = || expr(b"meta\0", &[num(1, 1), num(2, 3)]);
+        let write = || expr(b"meta\0", &[num(2, 3), num(3, 9)]);
+        let bitwise = |mask, xor| {
+            expr(
+                b"bitwise\0",
+                &[num(1, 8), num(2, 9), num(3, 4), data(4, mask), data(5, xor)],
+            )
+        };
+        let compare = |reg, value| expr(b"cmp\0", &[num(1, reg), data(3, value)]);
+        let literal = |reg, value| expr(b"immediate\0", &[num(1, reg), data(2, value)]);
+        for rule in [
+            vec![load(), bitwise(0x300000, 0), compare(9, 0)],
+            vec![load(), bitwise(!0x300000, 0), write()],
+            vec![load(), bitwise(u32::MAX, 0x300000), write()],
+            vec![literal(9, 0x200001), write()],
+            vec![load(), compare(8, 0x200001)],
+        ] {
+            assert_eq!(
+                dump(GET_RULE)
+                    .complete(&rule_frame(&rule))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::AlreadyExists
+            );
+        }
+        for rule in [
+            vec![load(), bitwise(!0x40000, 0x40000), write()],
+            vec![load(), bitwise(0xfffff, 0), compare(9, 0)],
+            vec![load(), compare(9, 0x200000)],
+            vec![literal(8, 0x200000), literal(9, 1), write()],
+        ] {
+            assert!(!dump(GET_RULE).complete(&rule_frame(&rule)).unwrap());
+        }
     }
 }

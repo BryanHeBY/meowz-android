@@ -2,19 +2,12 @@
 //! mean -S listed one ruleset but not the other. Never ignore such a warning.
 use super::ambiguous;
 use std::io;
-use std::process::Command;
 
 pub(in crate::android_net::tun_routing::ownership) fn mangle_listing(
     v6: bool,
 ) -> io::Result<String> {
     listing(v6, |program, args| {
-        let run = |path: &str| Command::new(path).args(args).env("LC_ALL", "C").output();
-        let output = match run(program) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                run(&format!("/system/bin/{program}"))?
-            }
-            result => result?,
-        };
+        let output = crate::command::run(program, args, None)?;
         if !output.status.success() || !output.stderr.is_empty() {
             return Err(ambiguous());
         }

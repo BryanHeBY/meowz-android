@@ -1,10 +1,7 @@
 //! All input to restore/nft is generated from validated values or a live,
 //! strictly tagged rule. Never flush a table or unlink a chain by prefix.
-use std::{
-    ffi::CString,
-    io::{self, Write},
-    process::{Command, Output, Stdio},
-};
+use crate::command::run;
+use std::{ffi::CString, io};
 
 use super::{conflict, Batch, Firewall, Receipt};
 
@@ -41,11 +38,17 @@ impl Firewall for System {
                     // a successful family listing can establish absence.
                     let tables = run("nft", &["list", "tables", owner.family()], None)?;
                     let list = std::str::from_utf8(&tables.stdout).map_err(|_| conflict())?;
-                    if tables.status.success() && nft_absent(owner, list) {
+                    if tables.status.success()
+                        && tables.stderr.is_empty()
+                        && nft_absent(owner, list)
+                    {
                         return Ok(None);
                     }
                 }
                 return Err(io::Error::other("cannot inspect LAN nft table"));
+            }
+            if !output.stderr.is_empty() {
+                return Err(conflict());
             }
             nft_listing(
                 owner,
@@ -55,7 +58,12 @@ impl Firewall for System {
         } else {
             let bin = if owner.v6 { "ip6tables" } else { "iptables" };
             let output = run(bin, &["-t", "mangle", "-S"], None)?;
-            if !output.status.success() {
+            // A successful -S with a mixed-backend warning need not describe
+            // the active table. Never infer absence from that observation.
+            if !output.status.success()
+                || !output.stderr.is_empty()
+                || !output.stdout.ends_with(b"\n")
+            {
                 return Err(io::Error::other("cannot inspect LAN mangle rules"));
             }
             ipt_listing(
@@ -98,43 +106,6 @@ pub(super) fn nft_absent(owner: &Receipt, listing: &str) -> bool {
     listing.lines().all(|line| {
         let fields = line.split_whitespace().collect::<Vec<_>>();
         matches!(fields.as_slice(), ["table", fam, other] if *fam == family && *other != name)
-    })
-}
-
-fn run(bin: &str, args: &[&str], input: Option<&str>) -> io::Result<Output> {
-    let spawn = |path: &str| {
-        Command::new(path)
-            .args(args)
-            .env("LC_ALL", "C")
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-    };
-    let mut child = match spawn(bin) {
-        Err(e) if cfg!(target_os = "android") && e.kind() == io::ErrorKind::NotFound => {
-            spawn(&format!("/system/bin/{bin}"))?
-        }
-        result => result?,
-    };
-    let Some(text) = input else {
-        return child.wait_with_output();
-    };
-    let mut stdin = child.stdin.take().ok_or_else(conflict)?;
-    // Drain both pipes while feeding large dual-stack address lists. Even a
-    // child closing stdin early must be reaped before inspecting its effects.
-    std::thread::scope(|scope| {
-        let writer = scope.spawn(move || stdin.write_all(text.as_bytes()));
-        let output = child.wait_with_output()?;
-        let sent = writer.join().map_err(|_| conflict())?;
-        if output.status.success() {
-            sent?;
-        }
-        Ok(output)
     })
 }
 
@@ -188,27 +159,42 @@ pub(super) fn ipt_listing(owner: &Receipt, text: &str) -> io::Result<Option<Vec<
     let mut prerouting = false;
     let mut output = false;
     for line in text.lines().map(str::trim) {
-        if line.starts_with("-P PREROUTING ") {
-            prerouting = true;
-        }
-        if line.starts_with("-P OUTPUT ") {
-            output = true;
-        }
-        if line.strip_prefix("-N ") == Some(&name) {
-            if chain {
+        if let Some(policy) = line.strip_prefix("-P ") {
+            let (builtin, action) = policy.split_once(' ').ok_or_else(conflict)?;
+            if !matches!(action, "ACCEPT" | "DROP") {
                 return Err(conflict());
             }
-            chain = true;
-        }
-        let Some(spec) = line.strip_prefix("-A ") else {
+            match builtin {
+                "PREROUTING" if !prerouting => prerouting = true,
+                "OUTPUT" if !output => output = true,
+                "POSTROUTING" | "INPUT" | "FORWARD" => {}
+                _ => return Err(conflict()),
+            }
             continue;
-        };
+        }
+        if let Some(declaration) = line.strip_prefix("-N ") {
+            if declaration == name {
+                if chain {
+                    return Err(conflict());
+                }
+                chain = true;
+            } else if declaration.contains(&name) {
+                return Err(conflict());
+            }
+            continue;
+        }
+        let spec = line.strip_prefix("-A ").ok_or_else(conflict)?;
         if !spec.contains(&name) {
             continue;
         }
-        // xtables may quote comments. Our labels, names and match arguments
-        // never contain blanks or escapes.
-        let spec = spec.replace('"', "");
+        // Only the literal tag can be quoted. Arbitrarily stripping quotes
+        // could turn a foreign rule into a synthetic deletion command.
+        let spec = if let Some((prefix, tagged)) = spec.split_once("--comment \"") {
+            let (tag, rest) = tagged.split_once("\" -j ").ok_or_else(conflict)?;
+            format!("{prefix}--comment {tag} -j {rest}")
+        } else {
+            spec.to_owned()
+        };
         let Some((source, args)) = spec.split_once(' ') else {
             return Err(conflict());
         };
