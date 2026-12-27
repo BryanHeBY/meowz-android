@@ -274,5 +274,57 @@ async fn lock_contention_surfaces_init_errors_and_fault_events() {
         .unwrap()
         .rows
         .is_empty());
+
+    // The offline KSU reader and the running engine must return the same
+    // page. Make bytes and recency disagree so sorting a top-N slice fails.
+    let (st, restarted) = send_unix(
+        &sock,
+        Method::POST,
+        "/ksu/runtime/start",
+        Some(json!({ "profileId": pid })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "restart failed: {restarted}");
+    let start = i64::from(day) * 86_400_000;
+    let app = "org.example.browser".into();
+    let route = traffic_ledger::Route::from("DIRECT");
+    for (host, bytes, seen) in [
+        ("heavy.test", 500, None),
+        ("earlier.test", 20, Some(start + 100)),
+        ("recent.test", 1, Some(start + 200)),
+    ] {
+        traffic_ledger::mark().add_at(&host.into(), &app, &route, bytes, 0, 1, seen);
+    }
+    let query = format!(
+        "from={}&to={}&by=host&app=org.example.browser&sort=lastSeen&order=desc&limit=1&offset=1",
+        traffic_ledger::date_of_day(day - 1),
+        traffic_ledger::date_of_day(day + 1)
+    );
+    let (st, live) = send_unix(
+        &sock,
+        Method::GET,
+        &format!("/traffic/ledger?{query}"),
+        None,
+    )
+    .await;
+    engine.stop().await;
+    assert_eq!(st, StatusCode::OK, "{live}");
+    let (st, offline) = send_unix(
+        &sock,
+        Method::GET,
+        &format!("/ksu/traffic/ledger?{query}"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{offline}");
+    for page in [&live, &offline] {
+        assert_eq!(page["totalRows"], 3, "{page}");
+        assert_eq!(page["offset"], 1);
+        assert_eq!(page["upload"], 521);
+        assert_eq!(page["requests"], 3);
+        assert_eq!(page["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(page["rows"][0]["name"], "earlier.test");
+        assert_eq!(page["rows"][0]["lastSeen"], start + 100);
+    }
     server_task.abort();
 }
