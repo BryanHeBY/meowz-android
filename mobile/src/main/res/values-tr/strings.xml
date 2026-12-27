@@ -388,6 +388,9 @@
     <string name="logs_title">Günlükler</string>
     <string name="logs_empty">Henüz günlük kaydı yok</string>
     <string name="logs_auto_scroll">Otomatik kaydırma</string>
+    <string name="logs_newest_bottom">Yeniler altta</string>
+    <string name="logs_newest_top">Yeniler üstte</string>
+    <string name="logs_pause_scroll">Otomatik kaydırmayı duraklat</string>
 
     <!-- Connections -->
     <string name="connections_title">Bağlantılar</string>

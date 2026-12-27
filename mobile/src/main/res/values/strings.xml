@@ -408,6 +408,9 @@
     <string name="logs_title">Logs</string>
     <string name="logs_empty">No logs yet</string>
     <string name="logs_auto_scroll">Auto-scroll</string>
+    <string name="logs_newest_bottom">Newest last</string>
+    <string name="logs_newest_top">Newest first</string>
+    <string name="logs_pause_scroll">Pause auto-scroll</string>
 
     <!-- Connections -->
     <string name="connections_title">Connections</string>

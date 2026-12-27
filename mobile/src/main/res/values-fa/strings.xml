@@ -396,6 +396,9 @@
     <string name="logs_title">گزارش‌ها</string>
     <string name="logs_empty">هنوز گزارشی وجود ندارد</string>
     <string name="logs_auto_scroll">پیمایش خودکار</string>
+    <string name="logs_newest_bottom">جدیدترین در پایین</string>
+    <string name="logs_newest_top">جدیدترین در بالا</string>
+    <string name="logs_pause_scroll">توقف پیمایش خودکار</string>
 
     <!-- Connections -->
     <string name="connections_title">اتصال‌ها</string>

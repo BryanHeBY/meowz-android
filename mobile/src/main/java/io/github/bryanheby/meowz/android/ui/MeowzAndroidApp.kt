@@ -84,6 +84,7 @@ import io.github.bryanheby.meowz.android.ui.screens.home.TOP_TRAFFIC_GROUPS
 import io.github.bryanheby.meowz.android.ui.screens.logbook.LogbookActions
 import io.github.bryanheby.meowz.android.ui.screens.logbook.LogbookScreen
 import io.github.bryanheby.meowz.android.ui.screens.logbook.LogbookViewModel
+import io.github.bryanheby.meowz.android.ui.screens.logs.LogOrder
 import io.github.bryanheby.meowz.android.ui.screens.logs.LogsActions
 import io.github.bryanheby.meowz.android.ui.screens.logs.LogsScreen
 import io.github.bryanheby.meowz.android.ui.screens.logs.LogsViewModel
@@ -1359,13 +1360,34 @@ private fun LogsRoute(onBack: () -> Unit) {
     val viewModel: LogsViewModel = viewModel(factory = AppGraph.viewModelFactory)
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var autoScroll by rememberSaveable { mutableStateOf(true) }
+    val context = LocalContext.current
+    val prefs = remember(context) {
+        context.getSharedPreferences("live_logs", android.content.Context.MODE_PRIVATE)
+    }
+    var order by remember(prefs) { mutableStateOf(LogOrder.restore(prefs.getString("order", null))) }
 
     MeowzAndroidScaffold(
         title = stringResource(R.string.logs_title),
         navigationIcon = { BackButton(onBack) },
-        actions = { LogsActions(autoScroll) { autoScroll = !autoScroll } },
+        actions = {
+            LogsActions(
+                autoScroll = autoScroll,
+                order = order,
+                onToggleOrder = {
+                    order = order.toggle()
+                    prefs.edit().putString("order", order.name).apply()
+                },
+                onToggleAutoScroll = { autoScroll = !autoScroll },
+            )
+        },
     ) { padding ->
-        LogsScreen(state = state, onRetry = viewModel::retry, autoScroll = autoScroll, contentPadding = padding)
+        LogsScreen(
+            state = state,
+            onRetry = viewModel::retry,
+            autoScroll = autoScroll,
+            order = order,
+            contentPadding = padding,
+        )
     }
 }
 

@@ -1,24 +1,27 @@
 package io.github.bryanheby.meowz.android.ui.screens.logs
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.VerticalAlignBottom
+import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -55,11 +58,38 @@ import kotlinx.coroutines.flow.stateIn
 data class LogsUiState(
     val logs: List<LogEntry> = emptyList(),
     val status: ControllerStatus = ControllerStatus.Loading,
-)
+    // Payload and time can both repeat. Even a full window of 500 identical
+    // lines must produce a distinct state and a distinct key for the next one.
+    val newestId: Long = logs.size.toLong(),
+) {
+    internal fun receive(entry: LogEntry?): LogsUiState = if (entry == null) {
+        // A successful websocket upgrade carries no line.
+        copy(status = ControllerStatus.Ready)
+    } else {
+        LogsUiState((logs + entry).takeLast(500), ControllerStatus.Ready, newestId + 1)
+    }
+
+    /** Presentation always indexes from the newest edge. Storage stays chronological. */
+    internal fun rowKey(index: Int): Long = newestId - index
+    internal fun row(index: Int): LogEntry = logs[logs.lastIndex - index]
+}
+
+internal enum class LogOrder(val reverseLayout: Boolean) {
+    NewestAtBottom(true),
+    NewestAtTop(false),
+    ;
+
+    fun toggle(): LogOrder = if (this == NewestAtTop) NewestAtBottom else NewestAtTop
+
+    companion object {
+        fun restore(saved: String?): LogOrder = entries.firstOrNull { it.name == saved } ?: NewestAtBottom
+    }
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LogsViewModel(controller: ControllerAccess, apiForSession: (ControllerSession) -> MeowzAndroidApi) : ViewModel() {
     private val reload = MutableStateFlow(0L)
+    private var newestId = 0L
 
     val uiState: StateFlow<LogsUiState> = controller.lifecycle.flatMapLatest { vpn ->
         val session = vpn.session ?: return@flatMapLatest flowOf(LogsUiState(status = vpn.controllerStatus))
@@ -67,23 +97,24 @@ class LogsViewModel(controller: ControllerAccess, apiForSession: (ControllerSess
             flow {
                 var connected = false
                 var failures = 0
-                var lines = emptyList<LogEntry>()
-                emit(LogsUiState())
+                var window = LogsUiState(newestId = newestId)
+                emit(window)
                 try {
                     apiForSession(session).logStream { error, backoff ->
                         controller.requireCurrent(session)
-                        if (connected) emit(LogsUiState(lines, ControllerStatus.Stale))
+                        if (connected) emit(window.copy(status = ControllerStatus.Stale))
                         (connected || ++failures < MAX_STARTUP_ATTEMPTS) &&
                             controller.retryTransport(session, error, backoff)
                     }.collect { event ->
                         controller.requireCurrent(session)
                         connected = true
-                        event.entry?.let { lines = (lines + it).takeLast(MAX_LINES) }
-                        emit(LogsUiState(lines, ControllerStatus.Ready))
+                        window = window.receive(event.entry)
+                        newestId = window.newestId
+                        emit(window)
                     }
                 } catch (_: IOException) {
                     controller.requireCurrent(session)
-                    emit(LogsUiState(lines, if (connected) ControllerStatus.Stale else ControllerStatus.Failed))
+                    emit(window.copy(status = if (connected) ControllerStatus.Stale else ControllerStatus.Failed))
                 }
             }
         }.buffer(0)
@@ -92,16 +123,16 @@ class LogsViewModel(controller: ControllerAccess, apiForSession: (ControllerSess
     fun retry() { reload.update { it + 1 } }
 
     private companion object {
-        const val MAX_LINES = 500
         const val MAX_STARTUP_ATTEMPTS = 4
     }
 }
 
 @Composable
-fun LogsScreen(
+internal fun LogsScreen(
     state: LogsUiState,
     onRetry: () -> Unit,
     autoScroll: Boolean,
+    order: LogOrder,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
 ) {
@@ -109,9 +140,11 @@ fun LogsScreen(
     val listState = rememberLazyListState()
 
     val hasStatus = state.status != ControllerStatus.Ready
-    LaunchedEffect(logs.lastOrNull(), autoScroll, hasStatus) {
+    LaunchedEffect(state.newestId, autoScroll, order, hasStatus) {
         if (autoScroll && logs.isNotEmpty()) {
-            listState.animateScrollToItem(if (hasStatus) logs.size else logs.lastIndex)
+            // Item zero always lies at the live edge. Request the next layout
+            // directly rather than restarting an animation for every message.
+            listState.requestScrollToItem(0)
         }
     }
 
@@ -135,7 +168,9 @@ fun LogsScreen(
 
     LazyColumn(
         state = listState,
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize().testTag("logs_list"),
+        reverseLayout = order.reverseLayout,
+        verticalArrangement = Arrangement.Top,
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
@@ -143,8 +178,10 @@ fun LogsScreen(
             bottom = contentPadding.calculateBottomPadding() + 16.dp,
         ),
     ) {
-        if (hasStatus) item { ControllerMessage(state.status, onRetry) }
-        itemsIndexed(logs) { _, entry ->
+        // Keep the controller notice visually above the rows in either direction.
+        if (hasStatus && !order.reverseLayout) item(key = "status") { ControllerMessage(state.status, onRetry) }
+        items(count = logs.size, key = state::rowKey) { index ->
+            val entry = state.row(index)
             val colors = MaterialTheme.meowzAndroid
             val tint = when (entry.type.lowercase()) {
                 "error" -> colors.danger
@@ -159,15 +196,28 @@ fun LogsScreen(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
             )
         }
+        if (hasStatus && order.reverseLayout) item(key = "status") { ControllerMessage(state.status, onRetry) }
     }
 }
 
 @Composable
-fun LogsActions(autoScroll: Boolean, onToggleAutoScroll: () -> Unit) {
-    IconButton(onClick = onToggleAutoScroll) {
+internal fun LogsActions(
+    autoScroll: Boolean,
+    order: LogOrder,
+    onToggleOrder: () -> Unit,
+    onToggleAutoScroll: () -> Unit,
+) {
+    TextButton(onClick = onToggleOrder, modifier = Modifier.testTag("logs_order")) {
+        Text(stringResource(if (order.reverseLayout) R.string.logs_newest_bottom else R.string.logs_newest_top))
+    }
+    IconButton(onClick = onToggleAutoScroll, modifier = Modifier.testTag("logs_follow")) {
         Icon(
-            imageVector = if (autoScroll) Icons.Filled.Pause else Icons.Filled.VerticalAlignBottom,
-            contentDescription = stringResource(R.string.logs_auto_scroll),
+            imageVector = when {
+                autoScroll -> Icons.Filled.Pause
+                order.reverseLayout -> Icons.Filled.VerticalAlignBottom
+                else -> Icons.Filled.VerticalAlignTop
+            },
+            contentDescription = stringResource(if (autoScroll) R.string.logs_pause_scroll else R.string.logs_auto_scroll),
         )
     }
 }

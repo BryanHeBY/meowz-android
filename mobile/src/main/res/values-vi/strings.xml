@@ -380,6 +380,9 @@
     <string name="logs_title">Nhật ký</string>
     <string name="logs_empty">Chưa có nhật ký</string>
     <string name="logs_auto_scroll">Tự động cuộn</string>
+    <string name="logs_newest_bottom">Mới ở dưới</string>
+    <string name="logs_newest_top">Mới ở trên</string>
+    <string name="logs_pause_scroll">Tạm dừng tự động cuộn</string>
 
     <!-- Connections -->
     <string name="connections_title">Kết nối</string>

@@ -385,6 +385,9 @@
     <string name="logs_title">မှတ်တမ်းများ</string>
     <string name="logs_empty">မှတ်တမ်း မရှိသေးပါ</string>
     <string name="logs_auto_scroll">အလိုအလျောက် လှိမ့်ရန်</string>
+    <string name="logs_newest_bottom">အသစ် အောက်တွင်</string>
+    <string name="logs_newest_top">အသစ် အပေါ်တွင်</string>
+    <string name="logs_pause_scroll">အလိုအလျောက် လှိမ့်ခြင်းကို ခေတ္တရပ်ရန်</string>
 
     <!-- Connections -->
     <string name="connections_title">ချိတ်ဆက်မှုများ</string>

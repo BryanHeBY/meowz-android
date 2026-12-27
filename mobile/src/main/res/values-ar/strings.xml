@@ -432,6 +432,9 @@
     <string name="logs_title">السجلات</string>
     <string name="logs_empty">لا توجد سجلات بعد</string>
     <string name="logs_auto_scroll">تمرير تلقائي</string>
+    <string name="logs_newest_bottom">الأحدث أسفل</string>
+    <string name="logs_newest_top">الأحدث أعلى</string>
+    <string name="logs_pause_scroll">إيقاف التمرير التلقائي مؤقتًا</string>
 
     <!-- Connections -->
     <string name="connections_title">الاتصالات</string>

@@ -404,6 +404,9 @@
     <string name="logs_title">Журнал</string>
     <string name="logs_empty">Записей пока нет</string>
     <string name="logs_auto_scroll">Автопрокрутка</string>
+    <string name="logs_newest_bottom">Новые снизу</string>
+    <string name="logs_newest_top">Новые сверху</string>
+    <string name="logs_pause_scroll">Приостановить автопрокрутку</string>
 
     <!-- Connections -->
     <string name="connections_title">Соединения</string>
