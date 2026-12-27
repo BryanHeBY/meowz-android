@@ -46,6 +46,52 @@ class TrafficReportTest {
     }
 
     @Test
+    fun `legacy name ordering matches SQLite UTF-8 NOCASE then BINARY across pages`() {
+        // UTF-16 orders the emoji's leading surrogate before the fullwidth A.
+        // SQLite uses UTF-8 and only folds the ASCII letters in this fixture.
+        val names = listOf("😀", "😀a", "Ａ", "😀A", "Z", "a", "A", "Ä", "ä")
+        val report = TrafficReport(rows = names.map { TrafficRow(it) })
+        val ascending = listOf("A", "a", "Z", "Ä", "ä", "Ａ", "😀", "😀A", "😀a")
+        for (asc in listOf(true, false)) {
+            val order = TrafficOrder(TrafficSort.Name, asc)
+            val pages = (names.indices step 3).flatMap { report.ordered(order, limit = 3, start = it).rows }
+            assertEquals(if (asc) ascending else ascending.reversed(), pages.map { it.name })
+        }
+    }
+
+    @Test
+    fun `numeric ties use ascending SQLite binary names in both directions`() {
+        val rows = listOf("😀", "Ａ", "a", "Z").map { TrafficRow(it, requests = 1, upload = 5) }
+        val legacy = TrafficReport(rows = rows)
+        val timed = legacy.copy(
+            rows = rows.map { it.copy(lastSeen = 123) },
+            sort = "bytes", order = "desc", totalRows = 4,
+        )
+        for (sort in listOf(TrafficSort.Bytes, TrafficSort.Requests, TrafficSort.LastSeen)) {
+            val report = if (sort == TrafficSort.LastSeen) timed else legacy
+            for (asc in listOf(true, false)) {
+                val sorted = report.ordered(TrafficOrder(sort, asc))
+                assertEquals(listOf("Z", "a", "Ａ", "😀"), sorted.rows.map { it.name })
+            }
+        }
+    }
+
+    @Test
+    fun `a partial or invalid ordering echo never identifies an old full report`() {
+        val malformed = listOf(
+            TrafficReport(sort = "bytes"),
+            TrafficReport(order = "asc"),
+            TrafficReport(totalRows = 0),
+            TrafficReport(rows = listOf(TrafficRow("a", lastSeen = 123))),
+            original.copy(sort = "unknown"),
+            original.copy(order = "unknown"),
+        )
+        for (report in malformed) {
+            assertThrows(IOException::class.java) { report.ordered(TrafficOrder()) }
+        }
+    }
+
+    @Test
     fun `a newer response must match requested window even when the sort key matches`() {
         val page = original.copy(totalRows = 6, offset = 3)
         assertEquals(page, page.ordered(TrafficOrder(), limit = 3, start = 3))

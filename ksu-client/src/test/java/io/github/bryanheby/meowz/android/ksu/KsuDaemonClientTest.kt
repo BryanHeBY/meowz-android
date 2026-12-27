@@ -5,6 +5,7 @@ import io.github.bryanheby.meowz.android.logbook.LogbookLevel
 import io.github.bryanheby.meowz.android.traffic.TrafficGroup
 import io.github.bryanheby.meowz.android.traffic.TrafficOrder
 import io.github.bryanheby.meowz.android.traffic.TrafficSort
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -212,6 +213,66 @@ class KsuDaemonClientTest {
         assertEquals(1, diag.events.size)
         assertNotNull(diag.events.single().toModel())
         assertEquals("/ksu/diagnostics", server.takeRequest().path)
+    }
+
+    @Test
+    fun `an old daemon ignoring page arguments returns the same filtered page as a current daemon`() = runBlocking {
+        // The legacy endpoint returns the full byte ranking. The two highest
+        // request counts sit *outside* its first two rows.
+        server.enqueue(MockResponse().setBody(
+            """
+            {"upload":100,"requests":10,"rows":[
+              {"name":"a","upload":40,"requests":1},{"name":"b","upload":30,"requests":2},
+              {"name":"c","upload":20,"requests":3},{"name":"d","upload":10,"requests":4}
+            ]}
+            """.trimIndent(),
+        ))
+        server.enqueue(MockResponse().setBody(
+            """
+            {"upload":100,"requests":10,"sort":"requests","order":"desc","offset":2,"totalRows":4,
+             "rows":[{"name":"b","upload":30,"requests":2},{"name":"a","upload":40,"requests":1}]}
+            """.trimIndent(),
+        ))
+        for (current in listOf(false, true)) {
+            val report = client.readTrafficLedger(
+                "2026-11-30", "2026-12-01", TrafficGroup.Host,
+                app = "org.example", policy = "A&B + 中文", network = "Wi-Fi",
+                order = TrafficOrder(TrafficSort.Requests), limit = 2, offset = 2,
+            )
+            val url = server.takeRequest().requestUrl!!
+            assertEquals("A&B + 中文", url.queryParameter("policy"))
+            assertEquals("org.example", url.queryParameter("app"))
+            assertEquals("Wi-Fi", url.queryParameter("interface"))
+            assertEquals("requests", url.queryParameter("sort"))
+            assertEquals("desc", url.queryParameter("order"))
+            assertEquals("2", url.queryParameter("limit"))
+            assertEquals("2", url.queryParameter("offset"))
+            assertEquals(current, report.supportsLastSeen)
+            assertEquals(listOf("b", "a"), report.rows.map { it.name })
+            assertTrue(report.rows.all { it.lastSeen == null })
+            assertEquals(4L, report.totalRows)
+            assertEquals(2L, report.offset)
+            assertEquals(100L, report.upload)
+            assertEquals(10L, report.requests)
+        }
+    }
+
+    @Test
+    fun `stale windows and ledger errors cannot masquerade as legacy fallback`() = runBlocking {
+        val replies = listOf(
+            """{"sort":"bytes","order":"desc","totalRows":2,"offset":0,"rows":[{"name":"old"}]}""",
+            """{"sort":"requests","order":"desc","totalRows":2,"offset":1,"rows":[{"name":"other"}]}""",
+            """{"sort":"bytes","order":"desc","totalRows":2,"offset":1,"rows":[]}""",
+            """{"rows":[],"error":"ledger busy"}""",
+        )
+        for ((index, reply) in replies.withIndex()) {
+            server.enqueue(MockResponse().setBody(reply))
+            val error = runCatching {
+                client.readTrafficLedger("2026-12-01", "2026-12-01", TrafficGroup.App, limit = 1, offset = 1)
+            }.exceptionOrNull()
+            assertTrue(error is IOException)
+            assertEquals(index + 1, server.requestCount)
+        }
     }
 
     @Test

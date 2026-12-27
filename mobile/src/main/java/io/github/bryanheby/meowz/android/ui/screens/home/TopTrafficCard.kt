@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -69,6 +70,10 @@ val TOP_TRAFFIC_GROUPS: List<TrafficGroup> = listOf(TrafficGroup.App, TrafficGro
 
 /** The rows the card lists, largest first. */
 const val TOP_TRAFFIC_ROWS = 5
+
+/** A new grouping has no snapshot yet. A completed empty result is distinct. */
+internal val TrafficDetailsUiState.awaitingTopTraffic: Boolean
+    get() = report == null && error == null
 
 /**
  * Home's last card: today's largest apps, hosts or policies from the
@@ -120,8 +125,12 @@ fun TopTrafficCard(
         }
         Spacer(Modifier.height(12.dp))
         when {
-            report == null && state.error != null ->
-                Hint(stringResource(R.string.traffic_details_error, state.error))
+            state.awaitingTopTraffic -> Box(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp).testTag("home_top_traffic_loading"),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+            }
             rows.isEmpty() && state.error != null ->
                 Hint(stringResource(R.string.traffic_details_error, state.error))
             rows.isEmpty() -> Hint(stringResource(R.string.traffic_details_empty))

@@ -68,12 +68,19 @@ data class TrafficReport(
         if (supportsLastSeen) {
             // A new producer must prove this exact page. A successful HTTP
             // status alone must not let an old query replace a new one.
+            if (TrafficSort.entries.none { it.wire == sort } || (order != "asc" && order != "desc")) {
+                throw java.io.IOException("Unknown traffic ledger ordering")
+            }
             val count = totalRows ?: throw java.io.IOException("Missing traffic ledger count")
             val expected = (count - start).coerceAtLeast(0L).coerceAtMost(limit?.toLong() ?: Long.MAX_VALUE)
             if (count < 0 || offset != start.toLong() || expected != rows.size.toLong()) {
                 throw java.io.IOException("Incomplete traffic ledger response")
             }
             if (sort == request.sort.wire && order == request.direction) return this
+        } else if (sort != null || order != null || totalRows != null || rows.any { it.lastSeen != null }) {
+            // A legacy full response has none of the new fields. A partial
+            // echo cannot prove that it is safe to sort and page locally.
+            throw java.io.IOException("Incomplete traffic ledger response")
         }
         val effective = if (request.sort == TrafficSort.LastSeen && !supportsLastSeen) TrafficOrder() else request
         if (offset != 0L || (totalRows != null && totalRows != rows.size.toLong())) {
@@ -89,7 +96,7 @@ data class TrafficReport(
                 }
                 TrafficSort.Bytes -> a.total.compareTo(b.total)
                 TrafficSort.Requests -> a.requests.compareTo(b.requests)
-                TrafficSort.Name -> sqliteName(a.name, b.name)
+                TrafficSort.Name -> sqliteName(a.name, b.name, noCase = true)
             }
             val secondary = when (effective.sort) {
                 TrafficSort.Bytes -> b.requests.compareTo(a.requests)
@@ -99,8 +106,8 @@ data class TrafficReport(
             when {
                 primary != 0 -> sign * primary
                 secondary != 0 -> secondary
-                effective.sort == TrafficSort.Name -> sign * a.name.compareTo(b.name)
-                else -> a.name.compareTo(b.name)
+                effective.sort == TrafficSort.Name -> sign * sqliteName(a.name, b.name)
+                else -> sqliteName(a.name, b.name)
             }
         }
         val first = start.coerceAtMost(sorted.size)
@@ -115,12 +122,17 @@ data class TrafficReport(
     }
 }
 
-// Match SQLite NOCASE (ASCII folding only) on old full-report readers.
-private fun sqliteName(a: String, b: String): Int {
-    fun fold(c: Char) = if (c in 'A'..'Z') c.lowercaseChar() else c
-    for (i in 0 until minOf(a.length, b.length)) {
-        val diff = fold(a[i]).compareTo(fold(b[i]))
+// SQLite compares UTF-8 bytes, including the final BINARY tie-breaker.
+// Code point order matches valid UTF-8 without allocating byte arrays on
+// every comparison. NOCASE folds ASCII only, preserving each UTF-16 width.
+private fun sqliteName(a: String, b: String, noCase: Boolean = false): Int {
+    fun fold(c: Int) = if (noCase && c in 'A'.code..'Z'.code) c + ('a' - 'A') else c
+    var i = 0
+    while (i < a.length && i < b.length) {
+        val left = Character.codePointAt(a, i)
+        val diff = fold(left).compareTo(fold(Character.codePointAt(b, i)))
         if (diff != 0) return diff
+        i += Character.charCount(left)
     }
     return a.length.compareTo(b.length)
 }
