@@ -402,9 +402,32 @@ struct RunningHandle {
     session_meter: Arc<Mutex<SessionNetworkMeter>>,
 }
 
+// A sample without its policy cannot attest that an edited source list
+// or a withdrawal has taken effect. Keep them in one snapshot for /status.
+#[derive(Default)]
+struct LanReceipt {
+    applied: KsuSettingsDto,
+    rows: Vec<crate::protocol::LanStatus>,
+}
+
+impl LanReceipt {
+    fn matches(&self, desired: &KsuSettingsDto) -> bool {
+        let live = &self.applied;
+        live.forward_enabled == desired.forward_enabled
+            && live.allow_lan == desired.allow_lan
+            && (!live.forward_enabled
+                || (live.forward_interfaces == desired.forward_interfaces
+                    && live.tproxy_port == desired.tproxy_port
+                    && live.mode == desired.mode))
+            && (!live.allow_lan
+                || (live.lan_interfaces == desired.lan_interfaces
+                    && live.mixed_port == desired.mixed_port))
+    }
+}
+
 pub struct EngineManager {
     inventory: RwLock<Vec<crate::lan::discovery::Interface>>,
-    lan_rows: RwLock<Vec<crate::protocol::LanStatus>>,
+    lan_rows: RwLock<LanReceipt>,
     pub store: Arc<Store>,
     pub daemon_cfg: Arc<DaemonConfig>,
     pub packages: Arc<PackageUidCache>,
@@ -466,12 +489,23 @@ impl EngineManager {
             .flatten()
             .map(|p| p.id);
         let mut runtime = snap.to_dto();
-        runtime.lan_interfaces =
-            if runtime.state == KsuServiceState::Connected && !self.lan_rows.read().is_empty() {
-                self.lan_rows.read().clone()
+        {
+            let receipt = self.lan_rows.read();
+            let live = runtime.state == KsuServiceState::Connected;
+            let confirmed = receipt.matches(&stored.settings);
+            if live && !confirmed {
+                runtime.pending_cleanup.push("lan_update".into());
+            }
+            runtime.lan_interfaces = if live
+                && confirmed
+                && !receipt.rows.is_empty()
+                && (stored.settings.allow_lan || stored.settings.forward_enabled)
+            {
+                receipt.rows.clone()
             } else {
                 crate::lan::inactive(&self.inventory.read(), &stored.settings)
             };
+        }
         if runtime.state == KsuServiceState::Stopped {
             runtime.run_id = None;
             runtime.profile_id = None;
@@ -533,8 +567,12 @@ impl EngineManager {
 
     pub async fn restart(self: &Arc<Self>, profile_id: Option<i64>) -> Result<KsuStatusResponse> {
         let _guard = self.lifecycle_lock.lock().await;
+        if self.running_profile_id().await.is_none() {
+            // A restart during boot backoff must retain retry semantics and
+            // the recovery gate until the previous state is actually retired.
+            return self.start_or_retry_locked(profile_id).await;
+        }
         self.cancel_resume();
-        self.clear_wait();
         let profile = self.resolve_profile(profile_id)?;
         self.replace_running_locked(profile, false).await?;
         Ok(self.status())
@@ -743,8 +781,11 @@ impl EngineManager {
     pub async fn apply_settings_patch(
         self: &Arc<Self>,
         patch: KsuSettingsPatch,
+        caller: crate::peer_auth::PeerRole,
     ) -> std::result::Result<KsuStatusResponse, StoreError> {
         let _guard = self.lifecycle_lock.lock().await;
+        let deferred = patch.next_route_mode.is_some();
+        let immediate = patch.route_mode.is_some() || patch.clear_route_mode == Some(true);
         let policy = patch
             .per_app
             .as_ref()
@@ -753,6 +794,12 @@ impl EngineManager {
             .map_err(|e| StoreError::InvalidInput(format!("Per-app policy unresolved: {e}")))?;
         let (updated, prev) = self.store.patch_settings(patch)?;
         let next = &updated.settings;
+        if immediate || deferred {
+            // Audit only the authenticated socket role, normalized enum and
+            // revision numbers. Request bodies may contain private data.
+            info!(?caller, deferred, from_revision=updated.revision-1, to_revision=updated.revision,
+                previous=?prev.route_mode, saved=?next.route_mode, "Route preference persisted");
+        }
         {
             let mut snap = self.runtime_state.write();
             snap.desired_mode = next.mode;
@@ -781,7 +828,7 @@ impl EngineManager {
                     }));
             if restart_needed {
                 self.stop_locked().await;
-                if let Err(err) = self.start_locked(Some(pid)).await {
+                if let Err(err) = self.start_or_retry_locked(Some(pid)).await {
                     let msg = format!("{err:#}");
                     warn!("restart after settings change failed: {msg}");
                     apply_error = Some(msg);
@@ -789,7 +836,7 @@ impl EngineManager {
             } else {
                 let mut guard = self.running.lock().await;
                 if let Some(handle) = guard.as_mut() {
-                    if prev.route_mode != next.route_mode {
+                    if immediate {
                         let mode = parse_tunnel_mode(next.route_mode.as_deref());
                         handle.tunnel.set_mode(mode);
                     }
@@ -841,16 +888,34 @@ impl EngineManager {
             if let Some(h) = guard.as_mut() {
                 h.lan.settings = next.clone();
                 let observed = Self::sample_interfaces().await;
-                if !self.refresh_lan(h, observed.clone()).await {
-                    // A failed live change restores the previous verified
-                    // selection, never a previous generation of kernel rules.
-                    self.store.revert_settings(updated.revision, prev.clone())?;
-                    h.lan.settings = prev.clone();
-                    let restored = self.refresh_lan(h, observed).await;
-                    drop(guard);
-                    if !restored && crate::lan::ingress::pending(self.store.data_dir()) {
+                let mut result = self.refresh_lan(h, observed.clone()).await;
+                let mut rejected = false;
+                if let Some(restored) = result.rollback(&prev, next) {
+                    // The other card, mode, ports and per-app policy may already
+                    // have committed. Roll back only this failed field group.
+                    if let Err(e) = self
+                        .store
+                        .revert_settings(updated.revision, restored.clone())
+                    {
+                        drop(guard);
                         self.stop_locked().await;
+                        return Err(e);
                     }
+                    rejected = true;
+                    if !result.withdrawal_pending {
+                        h.lan.settings = restored;
+                        result = self.refresh_lan(h, observed).await;
+                    }
+                }
+                drop(guard);
+                if result.withdrawal_pending {
+                    self.stop_locked().await;
+                    let mut status = self.status();
+                    status.apply_error =
+                        Some("Forwarding withdrawal failed; check pending cleanup".into());
+                    return Ok(status);
+                }
+                if rejected {
                     let mut status = self.status();
                     status.apply_error =
                         Some("LAN update rejected; check interface and listener state".into());
@@ -963,20 +1028,6 @@ impl EngineManager {
         let result = self.boot_engine(&profile, &settings, run_id.clone()).await;
         match result {
             Ok(mut handle) => {
-                if let Some(changed) = publish {
-                    match self.store.publish_profile(&handle.profile, true, changed) {
-                        Ok(saved) => {
-                            profile = saved;
-                            handle.profile = profile.clone();
-                        }
-                        Err(err) => {
-                            *self.running.lock().await = Some(handle);
-                            self.stop_locked().await;
-                            return Err(err.into());
-                        }
-                    }
-                }
-                *self.active_clash_router.write() = Some(handle.clash_router.clone());
                 let actual_mode = handle.actual_mode;
                 let fw_v4 = handle
                     .tproxy_firewall
@@ -996,8 +1047,33 @@ impl EngineManager {
                 let started_at = now_millis();
                 if settings.allow_lan || settings.forward_enabled {
                     let links = Self::sample_interfaces().await;
-                    self.refresh_lan(&mut handle, links).await;
+                    if self
+                        .refresh_lan(&mut handle, links)
+                        .await
+                        .withdrawal_pending
+                    {
+                        *self.running.lock().await = Some(handle);
+                        self.stop_locked().await;
+                        return Err(StartIssue::Recovery.into());
+                    }
                 }
+                // Do not publish the profile or router until the old LAN
+                // lease has verifiably retired. Recovery otherwise boots B
+                // from disk while the rollback is running A.
+                if let Some(changed) = publish {
+                    match self.store.publish_profile(&handle.profile, true, changed) {
+                        Ok(saved) => {
+                            profile = saved;
+                            handle.profile = profile.clone();
+                        }
+                        Err(err) => {
+                            *self.running.lock().await = Some(handle);
+                            self.stop_locked().await;
+                            return Err(err.into());
+                        }
+                    }
+                }
+                *self.active_clash_router.write() = Some(handle.clash_router.clone());
                 *self.running.lock().await = Some(handle);
                 {
                     let mut snap = self.runtime_state.write();
@@ -1780,7 +1856,7 @@ impl EngineManager {
                 let profile = h.profile.clone();
                 drop(running);
                 self.stop_locked().await;
-                if let Err(err) = self.start_candidate_locked(profile, None).await {
+                if let Err(err) = self.reattach_locked(profile).await {
                     warn!("Failed to reapply TUN route exemptions: {err}");
                 }
             }
@@ -1815,7 +1891,7 @@ impl EngineManager {
         handle.api_shutdown.cancel();
 
         // 2. Remove OS traffic-diversion guards first; retain retry state on teardown error.
-        self.lan_rows.write().clear();
+        *self.lan_rows.write() = LanReceipt::default();
         if let Err(e) = handle.lan.stop(self.store.data_dir()).await {
             warn!(stage="lan_retire",kind=?e.kind(),"Forwarding withdrawal pending");
         }
@@ -2585,6 +2661,25 @@ mod tests {
             !map_prepare_err("address already in use".into(), addr, "UDP", "tproxy")
                 .is::<PortConflictError>()
         );
+    }
+
+    #[test]
+    fn lan_receipts_require_the_applied_policy_even_while_disabling() {
+        let receipt = LanReceipt::default();
+        let mut changed = KsuSettingsDto {
+            forward_enabled: true,
+            ..Default::default()
+        };
+        assert!(!receipt.matches(&changed));
+        let live = LanReceipt {
+            applied: changed.clone(),
+            rows: Vec::new(),
+        };
+        changed.route_mode = Some("rule".into());
+        assert!(live.matches(&changed));
+        changed.tproxy_port += 1;
+        assert!(!live.matches(&changed));
+        assert!(!live.matches(&KsuSettingsDto::default()));
     }
 
     #[test]

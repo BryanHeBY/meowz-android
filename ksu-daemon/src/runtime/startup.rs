@@ -141,6 +141,36 @@ fn backoff(attempt: u32, elapsed: Duration) -> Option<Duration> {
     (elapsed + delay < WINDOW).then_some(delay)
 }
 
+/// Automatic route reattachment may reuse the installed document, but it
+/// must never write a new selection or resurrect an edited/deleted profile.
+enum Attempt {
+    Boot,
+    Requested(Option<i64>),
+    Reattach(Box<KsuProfileDto>),
+}
+
+impl Attempt {
+    async fn run_locked(&self, mgr: &Arc<EngineManager>) -> Result<KsuStatusResponse> {
+        match self {
+            Self::Boot => {
+                mgr.ready_for_boot()?;
+                mgr.start_locked(None).await
+            }
+            Self::Requested(id) => mgr.start_locked(*id).await,
+            Self::Reattach(previous) => {
+                let selected = mgr.resolve_profile(None).map_err(|_| StartIssue::Profile)?;
+                // A rename or a metadata-only refresh must not prevent a
+                // previously running tunnel from following the new routes.
+                if selected.id != previous.id || selected.yaml_content != previous.yaml_content {
+                    return Err(StartIssue::Profile.into());
+                }
+                mgr.start_candidate_locked(selected, None).await?;
+                Ok(mgr.status())
+            }
+        }
+    }
+}
+
 impl EngineManager {
     fn ready_for_boot(&self) -> Result<()> {
         #[cfg(target_os = "android")]
@@ -181,7 +211,7 @@ impl EngineManager {
             Ok(s) if s.settings.start_on_boot => {
                 let token = CancellationToken::new();
                 *self.resume.lock() = Some(token.clone());
-                self.wait_for_start(None, true, Instant::now(), 0, Duration::ZERO, token);
+                self.wait_for_start(Attempt::Boot, Instant::now(), 0, Duration::ZERO, token);
             }
             Ok(_) => {}
             Err(_) => self
@@ -196,20 +226,40 @@ impl EngineManager {
         profile_id: Option<i64>,
     ) -> Result<KsuStatusResponse> {
         let _guard = self.lifecycle_lock.lock().await;
+        if self.running_profile_id().await.is_some() {
+            // A live replacement owns its own restore/rollback result.
+            // Don't overwrite it with a cold-start failure or a new attempt.
+            return self.start_locked(profile_id).await;
+        }
+        self.start_or_retry_locked(profile_id).await
+    }
+
+    pub(super) async fn start_or_retry_locked(
+        self: &Arc<Self>,
+        profile_id: Option<i64>,
+    ) -> Result<KsuStatusResponse> {
+        self.attempt_locked(Attempt::Requested(profile_id)).await
+    }
+
+    pub(super) async fn reattach_locked(
+        self: &Arc<Self>,
+        profile: KsuProfileDto,
+    ) -> Result<KsuStatusResponse> {
+        self.attempt_locked(Attempt::Reattach(Box::new(profile)))
+            .await
+    }
+
+    async fn attempt_locked(self: &Arc<Self>, plan: Attempt) -> Result<KsuStatusResponse> {
         self.cancel_resume();
         let start = Instant::now();
-        let result = self.start_locked(profile_id).await;
-        if self.running_profile_id().await.is_some() {
-            return result;
-        }
-        match result {
+        match plan.run_locked(self).await {
             Ok(status) => Ok(status),
             Err(err) => {
                 let token = CancellationToken::new();
                 let err = public_start_error(err, false);
                 if let Some(delay) = self.retry_delay(&err, start, 0) {
                     *self.resume.lock() = Some(token.clone());
-                    self.wait_for_start(profile_id, false, start, 1, delay, token);
+                    self.wait_for_start(plan, start, 1, delay, token);
                     Ok(self.status())
                 } else {
                     Err(err)
@@ -254,8 +304,7 @@ impl EngineManager {
 
     fn wait_for_start(
         self: &Arc<Self>,
-        profile_id: Option<i64>,
-        boot: bool,
+        plan: Attempt,
         start: Instant,
         mut attempt: u32,
         mut delay: Duration,
@@ -279,23 +328,22 @@ impl EngineManager {
                         .failure(&StartIssue::Timeout.into());
                     break;
                 }
-                let ready = if boot {
-                    if !mgr
-                        .store
-                        .load_settings()
-                        .is_ok_and(|s| s.settings.start_on_boot)
-                    {
-                        mgr.clear_wait();
-                        break;
+                if matches!(plan, Attempt::Boot) {
+                    match mgr.store.load_settings() {
+                        Ok(state) if state.settings.start_on_boot => {}
+                        Ok(_) => {
+                            mgr.clear_wait();
+                            break;
+                        }
+                        Err(_) => {
+                            mgr.runtime_state
+                                .write()
+                                .failure(&StartIssue::Profile.into());
+                            break;
+                        }
                     }
-                    mgr.ready_for_boot()
-                } else {
-                    Ok(())
-                };
-                let result = match ready {
-                    Ok(()) => mgr.start_locked(profile_id).await,
-                    Err(e) => Err(e),
-                };
+                }
+                let result = plan.run_locked(&mgr).await;
                 let Err(err) = result else { break };
                 let err = public_start_error(err, false);
                 let Some(next) = mgr.retry_delay(&err, start, attempt) else {
@@ -326,6 +374,73 @@ impl EngineManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn route_reattachment_retries_transient_failures_but_not_an_outdated_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        store
+            .patch_settings(KsuSettingsPatch {
+                mode: Some("system_proxy".into()),
+                per_app: Some(KsuPerAppDto {
+                    mode: "proxy".into(),
+                    packages: vec!["test.package".into()],
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let add = |name: &str| {
+            store
+                .add_profile(
+                    name.into(),
+                    String::new(),
+                    "rules: [\"MATCH,DIRECT\"]\n".into(),
+                    Default::default(),
+                    false,
+                    24,
+                )
+                .unwrap()
+        };
+        let previous = add("Original");
+        let other = add("Other");
+        let mgr = EngineManager::new(
+            store.clone(),
+            Arc::new(DaemonConfig::default()),
+            Arc::new(PackageUidCache::new(dir.path().join("packages.list"))),
+        );
+        let guard = mgr.lifecycle_lock.lock().await;
+        let delay = mgr.retry_delay(&StartIssue::NetworkChanged.into(), Instant::now(), 0);
+        assert_eq!(delay, Some(Duration::from_secs(2)));
+        assert_eq!(
+            mgr.status().runtime.last_error_code.as_deref(),
+            Some("network_changed")
+        );
+
+        store
+            .update_profile_meta(previous.id, "Renamed".into(), String::new())
+            .unwrap();
+        let waiting = mgr.reattach_locked(previous.clone()).await.unwrap().runtime;
+        assert_eq!(waiting.startup_phase, "retrying");
+        assert_eq!(
+            waiting.last_error_code.as_deref(),
+            Some("packages_unavailable")
+        );
+        store.select_profile(other.id).unwrap();
+        let stale = Attempt::Reattach(Box::new(previous))
+            .run_locked(&mgr)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            stale.downcast_ref::<StartIssue>(),
+            Some(&StartIssue::Profile)
+        );
+        drop(guard);
+        let retired = mgr.stop().await;
+        assert_eq!(retired.selected_profile_id, Some(other.id));
+        assert!(retired.runtime.startup_phase.is_empty());
+        assert!(mgr.resume.lock().is_none());
+    }
+
     #[test]
     fn retry_is_bounded_and_does_not_relabel_network_errors_as_subscriptions() {
         let mut elapsed = Duration::ZERO;

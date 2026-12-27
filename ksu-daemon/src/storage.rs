@@ -601,9 +601,18 @@ impl Store {
                 "Forwarded traffic requires TPROXY".into(),
             ));
         }
-        if patch.clear_route_mode == Some(true) {
+        if patch.next_route_mode.is_some()
+            && (patch.expected_revision.is_none()
+                || patch.clear_route_mode.is_some()
+                || patch.route_mode.is_some())
+        {
+            return Err(StoreError::InvalidInput(
+                "nextRouteMode requires expectedRevision and no live route patch".into(),
+            ));
+        }
+        if patch.clear_route_mode == Some(true) || patch.next_route_mode.as_deref() == Some("") {
             next.route_mode = None;
-        } else if let Some(route_mode) = patch.route_mode {
+        } else if let Some(route_mode) = patch.next_route_mode.or(patch.route_mode) {
             let normalized = route_mode.trim().to_ascii_lowercase();
             match normalized.as_str() {
                 "rule" | "global" | "direct" => next.route_mode = Some(normalized),

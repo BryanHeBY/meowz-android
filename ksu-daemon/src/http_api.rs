@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
@@ -17,7 +17,7 @@ use tower::ServiceExt;
 
 use crate::android_net::PortConflictError;
 use crate::config_patch::{lookup_ip_geo, preview_profile_overrides, OverrideSection};
-use crate::peer_auth::{enforce_manage_policy, PeerAuthConfig};
+use crate::peer_auth::{enforce_manage_policy, PeerAuthConfig, PeerIdentity};
 use crate::protocol::{
     KsuAddLocalRequest, KsuAddSubscriptionRequest, KsuAutoUpdateRequest, KsuDnsApplyRequest,
     KsuDuplicateRequest, KsuErrorBody, KsuFallbackGeoIpResponse, KsuJsonPayloadResponse,
@@ -234,9 +234,10 @@ async fn runtime_reload(State(ctx): State<AppContext>) -> Response {
 
 async fn patch_settings(
     State(ctx): State<AppContext>,
+    ConnectInfo(peer): ConnectInfo<PeerIdentity>,
     Json(patch): Json<KsuSettingsPatch>,
 ) -> Response {
-    match ctx.engine.apply_settings_patch(patch).await {
+    match ctx.engine.apply_settings_patch(patch, peer.role).await {
         Ok(st) => Json(st).into_response(),
         Err(err) => store_error_response(err),
     }

@@ -12,13 +12,17 @@ impl EngineManager {
             .unwrap_or_default()
     }
 
-    pub(super) async fn refresh_lan(&self, h: &mut RunningHandle, links: Vec<Interface>) -> bool {
+    pub(super) async fn refresh_lan(
+        &self,
+        h: &mut RunningHandle,
+        links: Vec<Interface>,
+    ) -> crate::lan::Refresh {
         let families = h
             .tproxy_firewall
             .as_ref()
             .map(|fw| fw.active_backends())
             .unwrap_or_default();
-        let ok = h
+        let result = h
             .lan
             .refresh(
                 self.store.data_dir(),
@@ -28,8 +32,13 @@ impl EngineManager {
                 links,
             )
             .await;
-        *self.lan_rows.write() = h.lan.rows.clone();
-        ok
+        if !result.withdrawal_pending {
+            *self.lan_rows.write() = LanReceipt {
+                applied: h.lan.settings.clone(),
+                rows: h.lan.rows.clone(),
+            };
+        }
+        result
     }
 
     pub fn watch_lan(self: &Arc<Self>, shutdown: CancellationToken) {
@@ -37,10 +46,11 @@ impl EngineManager {
         tokio::spawn(async move {
             loop {
                 let run = mgr.runtime_state.read().run_id.clone();
+                let revision = mgr.store.load_settings().ok().map(|s| s.revision);
                 let links = Self::sample_interfaces().await;
                 *mgr.inventory.write() = links.clone();
-                if let Some(id) = run {
-                    mgr.refresh_running_lan(&id, links).await;
+                if let (Some(id), Some(revision)) = (run, revision) {
+                    mgr.refresh_running_lan(&id, revision, links).await;
                 }
                 tokio::select! {
                     _=shutdown.cancelled()=>break,
@@ -50,10 +60,18 @@ impl EngineManager {
         });
     }
 
-    async fn refresh_running_lan(self: &Arc<Self>, id: &str, links: Vec<Interface>) {
+    async fn refresh_running_lan(self: &Arc<Self>, id: &str, revision: u64, links: Vec<Interface>) {
         let Ok(_guard) = self.lifecycle_lock.try_lock() else {
             return;
         };
+        // An edit can complete while the netlink dump is in flight.
+        if !self
+            .store
+            .load_settings()
+            .is_ok_and(|s| s.revision == revision)
+        {
+            return;
+        }
         let mut current = self.running.lock().await;
         let Some(h) = current.as_mut().filter(|h| h.run_id == id) else {
             return;
@@ -61,14 +79,7 @@ impl EngineManager {
         if !h.lan.settings.allow_lan && !h.lan.settings.forward_enabled {
             return;
         }
-        let ok = self.refresh_lan(h, links).await;
-        if !ok
-            && h.lan
-                .rows
-                .iter()
-                .any(|r| r.forward_error == "firewall_failed")
-            && crate::lan::ingress::pending(self.store.data_dir())
-        {
+        if self.refresh_lan(h, links).await.withdrawal_pending {
             drop(current);
             self.stop_locked().await;
             self.runtime_state

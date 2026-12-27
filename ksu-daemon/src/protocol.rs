@@ -294,6 +294,8 @@ pub struct KsuSettingsPatch {
     pub lan_interfaces: Option<Vec<LanSelection>>,
     pub route_mode: Option<String>,
     pub clear_route_mode: Option<bool>,
+    /// Next start only. The empty string removes the stored override.
+    pub next_route_mode: Option<String>,
     pub per_app: Option<KsuPerAppDto>,
     pub tun_address_plan: Option<KsuTunPlanDto>,
     pub start_on_boot: Option<bool>,

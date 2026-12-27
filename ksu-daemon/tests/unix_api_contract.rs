@@ -316,6 +316,37 @@ rules:
         assert!(started["sessionStats"]["wifiEthernet"]["upload"].is_u64());
         assert!(started["sessionStats"]["wifiEthernet"]["download"].is_u64());
 
+        // Advanced sets a durable preference. It must not silently switch
+        // live routes. The second cycle consumes the saved mode on boot.
+        let (_, live) = send_unix(&sock, Method::GET, "/configs", None).await;
+        assert_eq!(live["mode"], if cycle == 1 { "rule" } else { "global" });
+        let rev = started["revision"].as_u64().unwrap();
+        let (bad, _) = send_unix(
+            &sock,
+            Method::PATCH,
+            "/ksu/settings",
+            Some(json!({"expectedRevision":rev,"routeMode":"direct","nextRouteMode":"global"})),
+        )
+        .await;
+        assert_eq!(bad, StatusCode::BAD_REQUEST);
+        let (st, next) = send_unix(
+            &sock,
+            Method::PATCH,
+            "/ksu/settings",
+            Some(json!({"expectedRevision":rev,"nextRouteMode":if cycle==1 {"global"} else {""}})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(next["revision"], rev + 1);
+        if cycle == 1 {
+            assert_eq!(next["settings"]["routeMode"], "global");
+        } else {
+            assert!(next["settings"]["routeMode"].is_null());
+        }
+        let (_, current) = send_unix(&sock, Method::GET, "/configs", None).await;
+        assert_eq!(current["mode"], live["mode"]);
+        assert_eq!(next["runtime"]["runId"], started["runtime"]["runId"]);
+
         // Root Clash API routes on synthetic Host: meowz.local
         let (st, ver) = send_unix(&sock, Method::GET, "/version", None).await;
         assert_eq!(st, StatusCode::OK, "cycle {cycle} /version failed: {ver}");

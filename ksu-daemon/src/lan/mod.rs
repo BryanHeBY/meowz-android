@@ -230,6 +230,39 @@ struct Applied {
     backends: Backends,
 }
 
+/// Installation failures belong to one card. A healthy active forwarding
+/// lease is also present on disk, so the mere existence of a receipt never
+/// implies that an unrelated listener failure requires a global stop.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Refresh {
+    pub explicit_failed: bool,
+    pub forward_failed: bool,
+    pub withdrawal_pending: bool,
+}
+
+impl Refresh {
+    /// Restore only a changed, failed enable/edit. A user's Off operation
+    /// remains authoritative even when a different part of a batch fails.
+    pub fn rollback(
+        self,
+        before: &KsuSettingsDto,
+        desired: &KsuSettingsDto,
+    ) -> Option<KsuSettingsDto> {
+        let mut restored = desired.clone();
+        if self.explicit_failed && desired.allow_lan {
+            restored.allow_lan = before.allow_lan;
+            restored.lan_interfaces.clone_from(&before.lan_interfaces);
+        }
+        if self.forward_failed && desired.forward_enabled {
+            restored.forward_enabled = before.forward_enabled;
+            restored
+                .forward_interfaces
+                .clone_from(&before.forward_interfaces);
+        }
+        (restored != *desired).then_some(restored)
+    }
+}
+
 pub(crate) struct Runtime {
     ctx: explicit::Context,
     pub origins: Origins,
@@ -277,7 +310,7 @@ impl Runtime {
         bypass: &BypassSnapshot,
         backends: Backends,
         links: Vec<Interface>,
-    ) -> bool {
+    ) -> Refresh {
         let mut p = plan(&links, &self.settings, backends);
         let mut keep = vec![];
         for l in self.listeners.drain(..) {
@@ -288,7 +321,7 @@ impl Runtime {
             }
         }
         self.listeners = keep;
-        let mut ok = true;
+        let mut result = Refresh::default();
         for spec in p.bindings {
             let row = p
                 .rows
@@ -301,7 +334,7 @@ impl Runtime {
                     Err(e) => {
                         tracing::warn!(stage="lan_bind",kind=?e.kind(),"LAN listener unavailable");
                         row.explicit_error = "bind_failed".into();
-                        ok = false;
+                        result.explicit_failed = true;
                         continue;
                     }
                 }
@@ -335,12 +368,13 @@ impl Runtime {
                 Ok(()) => self.applied = Some(installed),
                 Err(err) => {
                     tracing::warn!(stage="lan_forward",kind=?err.kind(),"Ingress reconciliation failed");
+                    result.forward_failed = true;
                     if ingress::cleanup(root).is_err() {
+                        result.withdrawal_pending = true;
                         tracing::warn!("Ingress retirement not confirmed");
                     }
                     self.applied = None;
                     *self.origins.0.write() = Default::default();
-                    ok = false;
                 }
             }
         }
@@ -378,7 +412,7 @@ impl Runtime {
             }
         }
         self.rows = p.rows;
-        ok
+        result
     }
 }
 
@@ -404,6 +438,63 @@ mod tests {
     }
     fn v4() -> Backends {
         (Some(FirewallBackend::Iptables), None)
+    }
+
+    #[test]
+    fn a_failure_on_one_card_never_reactivates_the_other() {
+        let before = KsuSettingsDto {
+            allow_lan: true,
+            forward_enabled: true,
+            lan_interfaces: vec![selected("br0")],
+            forward_interfaces: vec![selected("br0")],
+            ..Default::default()
+        };
+        for explicit_failed in [true, false] {
+            let result = Refresh {
+                explicit_failed,
+                forward_failed: !explicit_failed,
+                ..Default::default()
+            };
+            let mut desired = before.clone();
+            desired.allow_lan = explicit_failed;
+            desired.forward_enabled = !explicit_failed;
+            // The existing failed feature was not edited. The other one stopped.
+            assert_eq!(result.rollback(&before, &desired), None);
+            assert!(!result.withdrawal_pending);
+            // A batch also modifies the failing feature and an unrelated preference.
+            desired.route_mode = Some("global".into());
+            if explicit_failed {
+                desired.lan_interfaces = vec![selected("new0")];
+            } else {
+                desired.forward_interfaces = vec![selected("new1")];
+            }
+            let restored = result.rollback(&before, &desired).unwrap();
+            assert_eq!(restored.allow_lan, desired.allow_lan);
+            assert_eq!(restored.forward_enabled, desired.forward_enabled);
+            assert_eq!(restored.route_mode, desired.route_mode);
+            assert_eq!(restored.lan_interfaces, before.lan_interfaces);
+            assert_eq!(restored.forward_interfaces, before.forward_interfaces);
+        }
+    }
+
+    #[test]
+    fn failed_withdrawal_is_pending_and_never_reenables_forwarding() {
+        let before = KsuSettingsDto {
+            forward_enabled: true,
+            forward_interfaces: vec![selected("br0")],
+            ..Default::default()
+        };
+        let desired = KsuSettingsDto {
+            forward_enabled: false,
+            ..before.clone()
+        };
+        let failure = Refresh {
+            forward_failed: true,
+            withdrawal_pending: true,
+            ..Default::default()
+        };
+        assert!(failure.rollback(&before, &desired).is_none());
+        assert!(failure.withdrawal_pending);
     }
 
     #[test]
