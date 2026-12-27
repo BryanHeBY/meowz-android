@@ -1,0 +1,15 @@
+<resources>
+    <string name="flow_activity">Last activity</string>
+    <string name="flow_start">Start time</string>
+    <string name="flow_bytes">Total traffic</string>
+    <string name="flow_rate">Current rate</string>
+    <string name="flow_observed">Observed %1$s</string>
+    <string name="flow_search">Domain, IP or app</string>
+    <string name="flow_unknown">Unknown</string>
+    <string name="flow_origin">Destination source</string>
+    <string name="flow_explicit">Explicit host</string>
+    <string name="flow_sniff">Sniffed name</string>
+    <string name="flow_fake_ip">Fake-IP mapping</string>
+    <string name="flow_dns">DNS mapping</string>
+    <string name="flow_ip">IP address</string>
+</resources>

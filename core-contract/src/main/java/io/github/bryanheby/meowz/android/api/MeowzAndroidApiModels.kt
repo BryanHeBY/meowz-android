@@ -354,6 +354,8 @@ data class ConnectionMeta(
     val process: String = "",
     /** Linux uid of that app; null when unknown. */
     val uid: Int? = null,
+    /** Evidence selected by the reporting engine, unknown on older engines. */
+    val hostSource: String? = null,
 )
 
 @Serializable
@@ -373,6 +375,8 @@ data class Connection(
      */
     val rule: String = "",
     val rulePayload: String = "",
+    /** UTC Unix milliseconds of the last request or byte, never a poll time. */
+    val lastSeen: Long? = null,
 )
 
 /**

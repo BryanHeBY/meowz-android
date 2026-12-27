@@ -1,0 +1,15 @@
+<resources>
+    <string name="flow_activity">最近活动</string>
+    <string name="flow_start">开始时间</string>
+    <string name="flow_bytes">累计流量</string>
+    <string name="flow_rate">实时速率</string>
+    <string name="flow_observed">最后观测 %1$s</string>
+    <string name="flow_search">搜索域名、IP 或应用</string>
+    <string name="flow_unknown">未知</string>
+    <string name="flow_origin">目标来源</string>
+    <string name="flow_explicit">显式主机名</string>
+    <string name="flow_sniff">协议嗅探</string>
+    <string name="flow_fake_ip">Fake-IP 映射</string>
+    <string name="flow_dns">DNS 映射</string>
+    <string name="flow_ip">目标 IP</string>
+</resources>

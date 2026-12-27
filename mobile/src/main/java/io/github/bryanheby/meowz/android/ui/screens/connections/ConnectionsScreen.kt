@@ -27,6 +27,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,6 +74,7 @@ data class ConnectionRow(
     val connection: Connection,
     /** When a poll last listed it, once it has closed; null while it is open. */
     val lastSeenAtMillis: Long? = null,
+    val bytesPerSecond: Long? = null,
 )
 
 data class ConnectionsUiState(
@@ -96,18 +98,38 @@ data class ConnectionsUiState(
 private fun Connection.matches(query: String, appLabel: String?): Boolean {
     if (query.isBlank()) return true
     return metadata.host.contains(query, ignoreCase = true) ||
+        metadata.sniffHost.contains(query, ignoreCase = true) ||
         metadata.destinationIP.contains(query, ignoreCase = true) ||
         metadata.process.contains(query, ignoreCase = true) ||
         appLabel?.contains(query, ignoreCase = true) == true
 }
 
-/**
- * Open and closed connections in one list, newest start first, so a
- * connection that closes keeps its place and only its status changes.
- */
-internal fun ConnectionLists.rows(): List<ConnectionRow> =
-    (active.map { ConnectionRow(it) } + recent.map { ConnectionRow(it.connection, it.lastSeenAtMillis) })
-        .sortedByDescending { runCatching { Instant.parse(it.connection.start) }.getOrDefault(Instant.MIN) }
+internal enum class ConnectionOrder(val label: Int) {
+    Activity(R.string.flow_activity),
+    Start(R.string.flow_start),
+    Bytes(R.string.flow_bytes),
+    Rate(R.string.flow_rate),
+}
+
+internal fun List<ConnectionRow>.orderedBy(key: ConnectionOrder): List<ConnectionRow> {
+    // Parse once per row, not per comparison. A vanished flow's observation
+    // time only bounds its lifetime; it is not an activity or closure event.
+    val starts = associate { row -> row.connection.id to
+        runCatching { Instant.parse(row.connection.start).toEpochMilli() }.getOrNull() }
+    return sortedWith(compareByDescending<ConnectionRow> {
+        val c = it.connection
+        when (key) {
+            ConnectionOrder.Start -> starts[c.id]
+            ConnectionOrder.Activity -> c.lastSeen
+            ConnectionOrder.Bytes -> c.upload + c.download
+            ConnectionOrder.Rate -> it.bytesPerSecond
+        }
+    }.thenByDescending { starts[it.connection.id] }.thenBy { it.connection.id })
+}
+
+internal fun ConnectionLists.rows(order: ConnectionOrder = ConnectionOrder.Activity): List<ConnectionRow> =
+    (active.map { ConnectionRow(it, bytesPerSecond = rates[it.id]) } +
+        recent.map { ConnectionRow(it.connection, it.lastSeenAtMillis) }).orderedBy(order)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ConnectionsViewModel(
@@ -215,13 +237,30 @@ fun ConnectionsScreen(
         OutlinedTextField(
             value = state.query,
             onValueChange = onQueryChange,
-            placeholder = { Text(stringResource(R.string.connections_filter)) },
+            placeholder = { Text(stringResource(R.string.flow_search)) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         )
         Spacer(Modifier.height(8.dp))
 
-        val rows = state.visibleRows
+        var sort by rememberSaveable { mutableStateOf(ConnectionOrder.Activity) }
+        var menu by remember { mutableStateOf(false) }
+        Box(Modifier.padding(horizontal = 12.dp)) {
+            TextButton(onClick = { menu = true }, modifier = Modifier.testTag("connection_order")) {
+                Text(stringResource(sort.label) + " ↓")
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                ConnectionOrder.entries.forEach { choice ->
+                    DropdownMenuItem(
+                        text = { Text(stringResource(choice.label)) },
+                        onClick = { sort = choice; menu = false },
+                    )
+                }
+            }
+        }
+        val rows = remember(state, sort) {
+            if (sort == ConnectionOrder.Activity) state.visibleRows else state.visibleRows.orderedBy(sort)
+        }
         if (state.status != ControllerStatus.Ready) {
             Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
                 ControllerMessage(state.status, onRetry)
@@ -292,7 +331,7 @@ private fun ConnectionCard(row: ConnectionRow, appLabel: String?, onOpen: () -> 
                 )
             } else {
                 Text(
-                    text = stringResource(R.string.connections_closed_at, Formatters.clockTime(lastSeen)),
+                    text = stringResource(R.string.flow_observed, Formatters.clockTime(lastSeen)),
                     style = MaterialTheme.typography.labelMedium.merge(MeowzAndroidTextStyles.monoDigits),
                     color = colors.mutedText,
                     modifier = Modifier.testTag("connection_status_closed"),
@@ -317,6 +356,7 @@ private fun ConnectionCard(row: ConnectionRow, appLabel: String?, onOpen: () -> 
             text = buildString {
                 append("↑ ${Formatters.bytes(connection.upload)}")
                 append("  ↓ ${Formatters.bytes(connection.download)}")
+                row.bytesPerSecond?.let { append("  ${Formatters.rate(it)}") }
                 if (elapsed.isNotEmpty()) append("  $elapsed")
             },
             style = MaterialTheme.typography.bodySmall.merge(MeowzAndroidTextStyles.monoDigits),
@@ -327,7 +367,19 @@ private fun ConnectionCard(row: ConnectionRow, appLabel: String?, onOpen: () -> 
 
 /** `host:port`, or the destination IP's when the flow has no host name. */
 internal val Connection.address: String
-    get() = "${metadata.host.ifEmpty { metadata.destinationIP }}:${metadata.destinationPort}"
+    get() {
+        // New engines choose the reported authority themselves. Older
+        // controllers may only supply the independently observed sniffHost.
+        val m = metadata
+        val host = when {
+            m.hostSource != null && m.host.isNotBlank() -> m.host
+            m.host.isNotBlank() && m.host != m.destinationIP && m.dnsMode != "mapping" -> m.host
+            m.sniffHost.isNotBlank() -> m.sniffHost
+            else -> m.host.ifBlank { m.destinationIP }
+        }
+        val label = if (':' in host && !host.startsWith("[")) "[$host]" else host
+        return if (m.destinationPort.isEmpty()) label else "$label:${m.destinationPort}"
+    }
 
 /** The app bar's menu: close every open connection, or forget the closed ones. */
 @Composable

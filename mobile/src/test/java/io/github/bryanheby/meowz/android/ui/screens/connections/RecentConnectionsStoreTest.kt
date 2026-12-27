@@ -11,7 +11,52 @@ import org.junit.Test
 class RecentConnectionsStoreTest {
 
     private var now = 1_000L
-    private val store = RecentConnectionsStore(capacity = 2, clock = { now })
+    private val store = RecentConnectionsStore(capacity = 2, clock = { now }, monotonicMs = { now })
+
+    @Test
+    fun `rate needs adjacent observations for the same flow and never follows a closed row`() {
+        store.onSnapshot(listOf(conn("x", 1)))
+        assertTrue(store.lists.value.rates.isEmpty())
+        now += 500
+        store.onSnapshot(listOf(conn("x", 101, 20)))
+        assertEquals(240L, store.lists.value.rates["x"])
+        now += 1_000
+        store.onSnapshot(listOf(conn("x", 101, 20)))
+        assertEquals(0L, store.lists.value.rates["x"])
+        now += 1_000
+        store.onSnapshot(listOf(conn("x", 1)))
+        assertTrue(store.lists.value.rates.isEmpty())
+        now += 60_000
+        store.onSnapshot(listOf(conn("x", 1000)))
+        assertTrue(store.lists.value.rates.isEmpty())
+        store.onSnapshot(emptyList())
+        assertNull(store.lists.value.rows().single().bytesPerSecond)
+    }
+
+    @Test
+    fun `activity is engine time not disappearance or poll and every key has stable ties`() {
+        val a = conn("a", 40, start = "2026-10-01T00:00:00Z").copy(lastSeen = 9)
+        val b = conn("b", 50).copy(lastSeen = 8)
+        val c = conn("c", 5)
+        val snapshot = ConnectionLists(listOf(c, b), listOf(RecentConnection(a, 1)), mapOf("b" to 0, "c" to 10))
+        fun ids(key: ConnectionOrder) = snapshot.rows(key).map { it.connection.id }
+        assertEquals(listOf("a", "b", "c"), ids(ConnectionOrder.Activity))
+        assertEquals(listOf("b", "c", "a"), ids(ConnectionOrder.Start))
+        assertEquals(listOf("b", "a", "c"), ids(ConnectionOrder.Bytes))
+        assertEquals(listOf("c", "b", "a"), ids(ConnectionOrder.Rate))
+    }
+
+    @Test
+    fun `sniffed host remains searchable alongside explicit authority and IPv6`() {
+        val meta = ConnectionMeta(host = "original.test", destinationIP = "2001:db8::7",
+            sniffHost = "Sni.Test", destinationPort = "443", hostSource = "explicit")
+        val c = conn("a").copy(metadata = meta)
+        val state = ConnectionsUiState(rows = listOf(ConnectionRow(c)))
+        for (name in listOf("original", "db8", "sni.test")) assertEquals(1, state.copy(query = name).visibleRows.size)
+        assertEquals("original.test:443", c.address)
+        assertEquals("Sni.Test:443", c.copy(metadata = meta.copy(host = "", hostSource = null)).address)
+        assertEquals("[2001:db8::7]:443", c.copy(metadata = meta.copy(host = "", sniffHost = "")).address)
+    }
 
     @Test
     fun `first snapshot records nothing as recent`() {

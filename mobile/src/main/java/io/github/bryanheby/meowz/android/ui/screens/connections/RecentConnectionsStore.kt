@@ -21,6 +21,7 @@ data class RecentConnection(
 data class ConnectionLists(
     val active: List<Connection> = emptyList(),
     val recent: List<RecentConnection> = emptyList(),
+    val rates: Map<String, Long> = emptyMap(),
 )
 
 /**
@@ -46,6 +47,7 @@ data class ConnectionLists(
 class RecentConnectionsStore(
     private val capacity: Int = CAPACITY,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val monotonicMs: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     init {
         require(capacity > 0)
@@ -80,6 +82,7 @@ class RecentConnectionsStore(
 
     /** When a poll last observed [activeById]; local closes do not refresh it. */
     private var activeSeenAt: Long = 0
+    private var sampledAt: Long? = null
 
     /** Bumped by every local close; a snapshot taken under an older value is stale. */
     private var localEdits: Long = 0
@@ -92,7 +95,20 @@ class RecentConnectionsStore(
             if (ticket != localEdits) return
             val seenAt = clock()
             // Vanished rows are stamped with the previous poll's time, so publish first.
-            publish(activeNow)
+            val tick = monotonicMs()
+            val interval = sampledAt?.let { tick - it }
+            // A first snapshot, a long absence or a counter reset provides
+            // no current rate. Never divide by an assumed polling interval.
+            val rates = buildMap {
+                if (interval != null && interval in 1L..5_000L) for (row in activeNow) {
+                    val old = activeById[row.id] ?: continue
+                    if (row.start != old.start || row.upload < old.upload || row.download < old.download) continue
+                    val delta = (row.upload - old.upload).toDouble() + (row.download - old.download)
+                    put(row.id, (delta * 1_000 / interval).toLong())
+                }
+            }
+            publish(activeNow, rates)
+            sampledAt = tick
             activeSeenAt = seenAt
         }
     }
@@ -122,7 +138,7 @@ class RecentConnectionsStore(
         }
     }
 
-    private fun publish(activeNow: List<Connection>) {
+    private fun publish(activeNow: List<Connection>, rates: Map<String, Long>? = null) {
         val nowIds = activeNow.mapTo(HashSet(activeNow.size)) { it.id }
         val closed = activeById.values.filter { it.id !in nowIds }
         val current = _lists.value
@@ -137,9 +153,8 @@ class RecentConnectionsStore(
             nextRecent = (stamped + nextRecent).take(capacity)
         }
         activeById = activeNow.associateBy { it.id }
-        if (nextRecent != current.recent || activeNow != current.active) {
-            _lists.value = ConnectionLists(active = activeNow, recent = nextRecent)
-        }
+        val measured = rates ?: current.rates.filterKeys { it in nowIds }
+        _lists.value = ConnectionLists(activeNow, nextRecent, measured)
     }
 
     companion object {

@@ -109,6 +109,16 @@ fun ConnectionDetailScreen(
         Section(
             Line(R.string.connection_detail_host, connection.address),
             appLine(connection, state.appLabel),
+            Line(R.string.flow_activity, connection.lastSeen?.let(Formatters::timestamp)
+                ?: stringResource(R.string.flow_unknown)),
+            Line(R.string.flow_origin, stringResource(when (meta.hostSource) {
+                "explicit" -> R.string.flow_explicit
+                "sniff" -> R.string.flow_sniff
+                "fake-ip" -> R.string.flow_fake_ip
+                "dns" -> R.string.flow_dns
+                "ip" -> R.string.flow_ip
+                else -> R.string.flow_unknown
+            })),
             Line(R.string.connection_detail_date, Formatters.dateTime(connection.start)),
             if (lastSeen == null) {
                 Line(R.string.connection_detail_status, stringResource(R.string.connection_detail_active), colors.connected)
@@ -116,7 +126,7 @@ fun ConnectionDetailScreen(
                 Line(
                     label = R.string.connection_detail_status,
                     value = stringResource(R.string.connection_detail_closed),
-                    detail = stringResource(R.string.connections_last_seen, Formatters.timestamp(lastSeen)),
+                    detail = stringResource(R.string.flow_observed, Formatters.timestamp(lastSeen)),
                 )
             },
             Line(
