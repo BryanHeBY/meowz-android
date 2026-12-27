@@ -35,19 +35,27 @@ fi
 
 # A green Gradle task alone can mean that the runner selected zero tests or
 # that a fixture assumption skipped the only test. Require actual results.
-python3 - "$standard,$ksu" <<'PY'
+python3 - "$standard,$ksu" "$app.ui.screens.trafficdetails.TrafficDetailsScreenTest" <<'PY'
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
 
 expected = set(sys.argv[1].split(","))
 ran = set()
+ledger = {edition: set() for edition in ("standard", "ksu")}
 for report in Path(".").glob("*/build/outputs/androidTest-results/connected/**/TEST-*.xml"):
     for test in ET.parse(report).iter("testcase"):
         if any(test.find(state) is not None for state in ("skipped", "error", "failure")):
             raise SystemExit(f"UI acceptance not passed: {test.attrib}")
         ran.add(test.get("classname"))
+        if test.get("classname") == sys.argv[2]:
+            for edition, cases in ledger.items():
+                if edition in report.as_posix().lower():
+                    cases.add(test.get("name"))
 if not expected.issubset(ran):
     raise SystemExit(f"Missing device results for {sorted(expected - ran)}")
+if len(ledger["ksu"]) < 3 or ledger["standard"] != ledger["ksu"]:
+    raise SystemExit(f"Both editions must exercise the shared traffic UI: {ledger}")
+print("Verified traffic UI in both editions:", sorted(ledger["ksu"]))
 print("Verified UI test classes:", sorted(ran))
 PY
