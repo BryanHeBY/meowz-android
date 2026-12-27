@@ -195,6 +195,7 @@ mod tests {
     #[test]
     fn recovery_obeys_the_core_lock_without_an_owned_json_or_backend_probe() {
         use crate::android_net::{cleanup_owned_network_state, pending_cleanup};
+        let _lease_window = crate::TEST_FORK_GATE.blocking_read();
         let _case = JOURNAL_CASE.lock();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();

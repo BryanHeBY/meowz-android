@@ -1531,6 +1531,7 @@ mod tests {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::MetadataExt;
 
+        let _lease_window = crate::TEST_FORK_GATE.blocking_read();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("daemon.lock");
         fs::write(&path, b"existing").unwrap();

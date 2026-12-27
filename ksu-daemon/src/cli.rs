@@ -222,6 +222,7 @@ mod cleanup_tests {
 
     #[tokio::test]
     async fn offline_cleanup_obeys_lease_and_never_assumes_missing_ownership() {
+        let _lease_window = crate::TEST_FORK_GATE.read().await;
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let lease = crate::storage::lock_data_dir(dir).unwrap();
