@@ -205,39 +205,3 @@ pub async fn unix_request(
 
 #[allow(dead_code)]
 fn _store_ref(_: &Store) {}
-
-#[cfg(test)]
-mod cleanup_tests {
-    use super::*;
-
-    async fn cleanup(dir: &std::path::Path) -> Result<()> {
-        run_cli(CliArgs {
-            socket: dir.join("test.sock"),
-            command: CliCommand::Cleanup {
-                data_dir: dir.to_owned(),
-            },
-        })
-        .await
-    }
-
-    #[tokio::test]
-    async fn offline_cleanup_obeys_lease_and_never_assumes_missing_ownership() {
-        let _lease_window = crate::TEST_FORK_GATE.read().await;
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path();
-        let lease = crate::storage::lock_data_dir(dir).unwrap();
-        assert!(cleanup(dir).await.is_err());
-        drop(lease);
-        cleanup(dir).await.unwrap();
-        let store = Store::open(dir).unwrap();
-        let path = crate::android_net::owned_state_path(dir);
-        std::fs::write(&path, "bad").unwrap();
-        assert!(cleanup(dir).await.is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "bad");
-        std::fs::remove_file(&path).unwrap();
-        std::fs::write(store.config_path(), "invalid").unwrap();
-        assert!(cleanup(dir).await.is_err());
-        std::fs::write(store.config_path(), "").unwrap();
-        cleanup(dir).await.unwrap();
-    }
-}

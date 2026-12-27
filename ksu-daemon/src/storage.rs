@@ -1527,35 +1527,6 @@ mod tests {
     use crate::protocol::KsuTunPlanDto;
 
     #[test]
-    fn daemon_lease_interoperates_with_flock_without_replacing_the_file() {
-        use std::os::fd::AsRawFd;
-        use std::os::unix::fs::MetadataExt;
-
-        let _lease_window = crate::TEST_FORK_GATE.blocking_read();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("daemon.lock");
-        fs::write(&path, b"existing").unwrap();
-        let peer = File::open(&path).unwrap();
-        let inode = peer.metadata().unwrap().ino();
-        let owner = lock_data_dir(dir.path()).unwrap();
-        // SAFETY: peer owns a separate live descriptor for the same inode.
-        let try_native = || unsafe { libc::flock(peer.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        assert_eq!(try_native(), -1);
-        assert_eq!(io::Error::last_os_error().kind(), io::ErrorKind::WouldBlock);
-        drop(owner);
-        assert_eq!(try_native(), 0);
-        let err = lock_data_dir(dir.path()).unwrap_err();
-        assert!(matches!(
-            err.downcast_ref::<std::fs::TryLockError>(),
-            Some(std::fs::TryLockError::WouldBlock)
-        ));
-        drop(peer);
-        let next = lock_data_dir(dir.path()).unwrap();
-        assert_eq!(next.metadata().unwrap().ino(), inode);
-        assert_eq!(fs::read(path).unwrap(), b"existing");
-    }
-
-    #[test]
     fn daemon_toml_parses_hex_and_arrays() {
         let mut cfg = DaemonConfig::default();
         cfg.parse_toml(

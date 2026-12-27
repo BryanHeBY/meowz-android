@@ -131,7 +131,6 @@ fn bounded_child_io_reaps_stalled_reader_and_drains_large_writes() {
     use std::process::{Command, Stdio};
     use std::time::Duration;
     let child = |program: &str, args: &[&str]| {
-        let _fork = crate::TEST_FORK_GATE.blocking_write();
         Command::new(program)
             .args(args)
             .stdin(Stdio::piped())

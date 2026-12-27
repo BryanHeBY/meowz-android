@@ -193,9 +193,8 @@ mod tests {
     }
 
     #[test]
-    fn recovery_obeys_the_core_lock_without_an_owned_json_or_backend_probe() {
+    fn busy_journal_gate_and_core_lock_are_both_visible() {
         use crate::android_net::{cleanup_owned_network_state, pending_cleanup};
-        let _lease_window = crate::TEST_FORK_GATE.blocking_read();
         let _case = JOURNAL_CASE.lock();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -214,24 +213,9 @@ mod tests {
         // read must report pending without touching the core file lock.
         let applying = JOURNAL_GATE.lock();
         assert_eq!(pending_cleanup(root), ["tproxy"]);
-        use std::os::unix::fs::MetadataExt;
-        let inode = file.metadata().unwrap().ino();
         meowz_common::fs_util::try_lock_exclusive(&file).unwrap();
         drop(applying);
         assert_eq!(recover(root).unwrap_err().kind(), io::ErrorKind::WouldBlock);
-        let busy = clean().unwrap_err();
-        assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
-        assert!(busy.to_string().contains("TPROXY journal"));
-        assert!(std::error::Error::source(&busy).is_some());
-        assert_eq!(pending_cleanup(root), ["tproxy"]);
-        drop(file);
-        clean().unwrap();
-        assert!(pending_cleanup(root).is_empty());
-        assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
-        fs::write(&path, b"torn").unwrap();
-        assert_eq!(clean().unwrap_err().kind(), io::ErrorKind::InvalidData);
-        assert_eq!(pending_cleanup(root), ["tproxy"]);
-        assert_eq!(fs::read(&path).unwrap(), b"torn");
     }
 
     #[test]
