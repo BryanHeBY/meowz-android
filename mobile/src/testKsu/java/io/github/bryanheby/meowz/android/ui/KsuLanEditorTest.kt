@@ -1,6 +1,7 @@
 package io.github.bryanheby.meowz.android.ui
 
 import io.github.bryanheby.meowz.android.R
+import io.github.bryanheby.meowz.android.contract.KsuCapabilitiesSnapshot
 import io.github.bryanheby.meowz.android.contract.KsuDaemonSnapshot
 import io.github.bryanheby.meowz.android.contract.KsuLanInterface
 import io.github.bryanheby.meowz.android.contract.KsuLanMode
@@ -24,6 +25,31 @@ class KsuLanEditorTest {
             binding = 2,
         ),
     )
+
+    @Test
+    fun `probe support never stands in for a missing installed firewall family`() {
+        val running = snapshot.copy(
+            actualMode = KsuProxyMode.TPROXY,
+            actualFirewallV4 = "iptables",
+            capabilities = KsuCapabilitiesSnapshot(
+                tproxyV6 = true,
+                firewallV4Backend = "nftables",
+                firewallV6Backend = "nftables",
+            ),
+        )
+        assertEquals("iptables" to "none", running.installedFirewallLabels("none"))
+        val v6 = running.copy(actualFirewallV4 = "", actualFirewallV6 = "iptables")
+        assertEquals("none" to "iptables", v6.installedFirewallLabels("none"))
+    }
+
+    @Test
+    fun `pending ingress cleanup takes precedence over the disabled switch only for forwarding`() {
+        val stopped = snapshot.copy(pendingCleanup = listOf("forwarding", "tproxy"))
+        assertFalse(requireNotNull(stopped.lan).forward.enabled)
+        assertTrue(stopped.awaitingWithdrawal(KsuLanMode.FORWARD))
+        assertFalse(stopped.awaitingWithdrawal(KsuLanMode.EXPLICIT))
+        assertFalse(snapshot.awaitingWithdrawal(KsuLanMode.FORWARD))
+    }
 
     @Test
     fun `missing networks retain their selection and each editor owns only one card`() {

@@ -138,6 +138,11 @@ internal fun ksuStartReasonRes(code: String?): Int? = when (code) {
     else -> null
 }
 
+/** Capability probes do not establish that this run installed either family. */
+internal fun KsuDaemonSnapshot.installedFirewallLabels(unavailable: String): Pair<String, String> =
+    (actualFirewallV4?.takeIf(String::isNotBlank) ?: unavailable) to
+        (actualFirewallV6?.takeIf(String::isNotBlank) ?: unavailable)
+
 @Composable
 internal fun KsuHomeBanner() {
     val control = AppGraph.backend.ksuControl ?: return
@@ -211,8 +216,7 @@ internal fun KsuHomeBanner() {
                             )
                         }
                     } else if (running) {
-                        val v4 = snapshot.actualFirewallV4 ?: snapshot.capabilities.firewallV4Backend ?: unavailableLabel
-                        val v6 = snapshot.actualFirewallV6 ?: snapshot.capabilities.firewallV6Backend ?: unavailableLabel
+                        val (v4, v6) = snapshot.installedFirewallLabels(unavailableLabel)
                         Text(
                             text = if (activeMode == KsuProxyMode.TPROXY) {
                                 stringResource(R.string.ksu_firewall_backends, v4, v6)

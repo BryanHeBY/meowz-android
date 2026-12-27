@@ -1,5 +1,6 @@
 package io.github.bryanheby.meowz.android.ksu
 
+import io.github.bryanheby.meowz.android.api.RouteMode
 import io.github.bryanheby.meowz.android.contract.KsuConnectionStatus
 import io.github.bryanheby.meowz.android.contract.KsuLanMode
 import io.github.bryanheby.meowz.android.contract.KsuLanPolicy
@@ -71,6 +72,86 @@ class KsuMeowzBackendTest {
         scope.cancel()
         server.shutdown()
         okHttp.dispatcher.executorService.shutdownNow()
+    }
+
+    @Test
+    fun `reading global mode at boot and refreshing LAN never writes a fallback rule`() = runBlocking {
+        val readback = """{"pid":7,"revision":13,"settings":{"startOnBoot":true,"routeMode":"global"},
+            "runtime":{"state":"stopped","lanInterfaces":[]}}"""
+        repeat(3) { server.enqueue(MockResponse().setBody(readback)) }
+        assertEquals(RouteMode.Global, backend.routeModes.load())
+        repeat(2) { assertEquals(13L, backend.refreshNetworkStatus().getOrThrow().revision) }
+        assertEquals(3, server.requestCount)
+        repeat(3) {
+            val request = server.takeRequest()
+            assertEquals("GET", request.method)
+            assertEquals("/ksu/status", request.path)
+        }
+
+        // A user change is the positive control for a routeMode write
+        // against the exact revision read above.
+        server.enqueue(MockResponse().setBody(
+            """{"pid":7,"revision":14,"settings":{"routeMode":"rule"},"runtime":{"state":"stopped"}}""",
+        ))
+        backend.routeModes.save(RouteMode.Rule)
+        val write = server.takeRequest()
+        assertEquals("PATCH", write.method)
+        assertEquals("/ksu/settings", write.path)
+        val body = KsuJson.parseToJsonElement(write.body.readUtf8()).jsonObject
+        assertEquals(setOf("expectedRevision", "nextRouteMode"), body.keys)
+        assertEquals("13", body["expectedRevision"].toString())
+        assertEquals("\"rule\"", body["nextRouteMode"].toString())
+    }
+
+    @Test
+    fun `saving and clearing next start while connected never requests a live route change`() = runBlocking {
+        server.enqueue(MockResponse().setBody(
+            """{"pid":7,"revision":13,"settings":{"routeMode":"global"},"runtime":{"state":"connected","runId":"4"}}""",
+        ))
+        server.enqueue(MockResponse().setBody(
+            """{"pid":7,"revision":14,"settings":{"routeMode":"direct"},"runtime":{"state":"connected","runId":"4"}}""",
+        ))
+        server.enqueue(MockResponse().setBody(
+            """{"pid":7,"revision":15,"settings":{},"runtime":{"state":"connected","runId":"4"}}""",
+        ))
+        backend.refreshNetworkStatus().getOrThrow()
+        backend.routeModes.save(RouteMode.Direct)
+        backend.routeModes.clear()
+        assertEquals(3, server.requestCount)
+        assertEquals("/ksu/status", server.takeRequest().path)
+        listOf(13 to "direct", 14 to "").forEach { (revision, expected) ->
+            val write = server.takeRequest()
+            assertEquals("PATCH", write.method)
+            assertEquals("/ksu/settings", write.path)
+            val body = KsuJson.parseToJsonElement(write.body.readUtf8()).jsonObject
+            assertEquals(setOf("expectedRevision", "nextRouteMode"), body.keys)
+            assertEquals(revision.toString(), body["expectedRevision"].toString())
+            assertEquals("\"$expected\"", body["nextRouteMode"].toString())
+        }
+    }
+
+    @Test
+    fun `ignored next route mode on older daemon fails even if revision advances`() = runBlocking {
+        for (rev in 13..15) {
+            server.enqueue(MockResponse().setBody(
+                """{"pid":7,"revision":$rev,"settings":{"routeMode":"global"},"runtime":{"state":"connected"}}""",
+            ))
+        }
+        backend.refreshNetworkStatus().getOrThrow()
+        val save = runCatching { backend.routeModes.save(RouteMode.Rule) }.exceptionOrNull()
+        val clear = runCatching { backend.routeModes.clear() }.exceptionOrNull()
+        for (error in listOf(save, clear)) {
+            assertTrue(error is IOException)
+            assertEquals("next_route_mode_not_persisted", error?.message)
+        }
+        assertEquals(3, server.requestCount)
+        assertEquals("GET", server.takeRequest().method)
+        repeat(2) {
+            val write = server.takeRequest()
+            assertEquals("/ksu/settings", write.path)
+            val body = KsuJson.parseToJsonElement(write.body.readUtf8()).jsonObject
+            assertEquals(setOf("expectedRevision", "nextRouteMode"), body.keys)
+        }
     }
 
     @Test

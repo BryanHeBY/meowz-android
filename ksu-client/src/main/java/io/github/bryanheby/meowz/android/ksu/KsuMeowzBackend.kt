@@ -853,10 +853,12 @@ class KsuMeowzBackend(
         expectedFieldValue: T? = null,
         onPersisted: (KsuStatusResponse) -> Unit = {},
         strictConnection: Pair<Long, String>? = null,
+        canChangeRuntime: Boolean = true,
         build: (Long) -> KsuSettingsPatch,
     ): Result<KsuDaemonSnapshot> {
         val conn = strictConnection ?: currentConnection()
-        val tracksTransition = _lifecycle.value.state == ServiceState.Connected
+        val connected = _lifecycle.value.state == ServiceState.Connected
+        val tracksTransition = canChangeRuntime && connected
         if (tracksTransition) beginTransition(conn)
         return try {
             // A loaded editor already owns a revision. Fetching another baseline here
@@ -896,7 +898,7 @@ class KsuMeowzBackend(
             throw e
         } catch (e: Exception) {
             if (isCurrentConnection(conn) && e !is KsuRevisionConflictException) {
-                refreshStatusInternal(conn, suppressTransientTimeoutDisconnect = tracksTransition)
+                refreshStatusInternal(conn, suppressTransientTimeoutDisconnect = connected)
             }
             Result.failure(e)
         } finally {
@@ -1115,16 +1117,25 @@ class KsuMeowzBackend(
             runCatching { client.status().settings.routeMode?.let(RouteMode::fromWire) }
                 .getOrNull()
 
-        override suspend fun save(mode: RouteMode) {
-            patchWithRetry(fieldSelector = { it.routeMode }) { rev ->
-                KsuSettingsPatch(expectedRevision = rev, routeMode = mode.wire)
-            }.getOrThrow()
-        }
+        override suspend fun save(mode: RouteMode) = persistNextRouteMode(mode)
 
-        override suspend fun clear() {
-            patchWithRetry(fieldSelector = { it.routeMode }) { rev ->
-                KsuSettingsPatch(expectedRevision = rev, clearRouteMode = true)
+        override suspend fun clear() = persistNextRouteMode(null)
+
+        private suspend fun persistNextRouteMode(mode: RouteMode?) {
+            // Home changes live routes through /configs. Advanced shares this
+            // store but must never re-route an active session, even on clear.
+            val expected = mode?.wire
+            var matched = false
+            patchWithRetry(
+                fieldSelector = { it.routeMode },
+                onPersisted = { matched = it.settings.routeMode == expected },
+                canChangeRuntime = false,
+            ) { rev ->
+                KsuSettingsPatch(expectedRevision = rev, nextRouteMode = expected.orEmpty())
             }.getOrThrow()
+            // Older daemons can return HTTP 200 for an unknown field. Never
+            // fall back to a legacy write that would change the live tunnel.
+            if (!matched) throw IOException("next_route_mode_not_persisted")
         }
     }
 

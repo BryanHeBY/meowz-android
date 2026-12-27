@@ -137,6 +137,11 @@ internal fun KsuLanSettings(control: KsuDaemonControl) {
     }
 }
 
+// A stopped engine has no live rows. Its durable ingress receipt still
+// takes precedence over a disabled preference until withdrawal is confirmed.
+internal fun KsuDaemonSnapshot.awaitingWithdrawal(mode: KsuLanMode): Boolean =
+    mode == KsuLanMode.FORWARD && "forwarding" in pendingCleanup
+
 @Composable
 private fun LanPolicyCard(
     snapshot: KsuDaemonSnapshot,
@@ -149,6 +154,8 @@ private fun LanPolicyCard(
     val lan = snapshot.lan
     val policy = lan?.policy(mode)
     val desired = policy?.enabled ?: (explicit && snapshot.allowLan)
+    val withdrawing = snapshot.awaitingWithdrawal(mode)
+    val applying = "lan_update" in snapshot.pendingCleanup
     val supported = explicit || snapshot.desiredMode == KsuProxyMode.TPROXY
     val canToggle = editable && (supported || desired)
     val colors = MaterialTheme.meowzAndroid
@@ -172,7 +179,8 @@ private fun LanPolicyCard(
             color = colors.mutedText,
         )
         val notice = when {
-            !online -> R.string.ksu_lan_missing_receipt
+            !online || applying -> R.string.ksu_lan_missing_receipt
+            withdrawing -> R.string.ksu_cleanup_pending
             lan == null -> R.string.ksu_lan_upgrade
             !supported -> R.string.ksu_lan_deny_mode
             explicit && desired && policy?.interfaces.isNullOrEmpty() -> R.string.ksu_lan_legacy
@@ -196,7 +204,7 @@ private fun LanPolicyCard(
                         color = colors.mutedText,
                     )
                 }
-                if (online) LanReceipt(device, mode, desired && name in selected, snapshot.mixedPort)
+                if (online && !withdrawing && !applying) LanReceipt(device, mode, desired && name in selected, snapshot.mixedPort)
             }
             if (supported) {
                 TextButton(

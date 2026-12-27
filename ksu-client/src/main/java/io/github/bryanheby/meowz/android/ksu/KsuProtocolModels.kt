@@ -275,6 +275,9 @@ data class KsuSettingsPatch(
     val perApp: KsuPerAppDto? = null,
     val tunAddressPlan: KsuTunPlanDto? = null,
     val startOnBoot: Boolean? = null,
+    // Persistence only. Null omits the operation, "" restores the profile default.
+    // Legacy routeMode/clearRouteMode also change the live tunnel.
+    val nextRouteMode: String? = null,
 )
 
 @Serializable
