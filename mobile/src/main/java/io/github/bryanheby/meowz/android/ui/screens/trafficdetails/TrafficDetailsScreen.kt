@@ -66,6 +66,7 @@ import androidx.core.graphics.drawable.toBitmap
 import io.github.bryanheby.meowz.android.R
 import io.github.bryanheby.meowz.android.traffic.TrafficGroup
 import io.github.bryanheby.meowz.android.traffic.TrafficNetwork
+import io.github.bryanheby.meowz.android.traffic.TrafficOrder
 import io.github.bryanheby.meowz.android.traffic.TrafficReport
 import io.github.bryanheby.meowz.android.traffic.TrafficRow
 import io.github.bryanheby.meowz.android.ui.theme.MeowzAndroidTextStyles
@@ -87,6 +88,7 @@ fun TrafficDetailsScreen(
     contentPadding: PaddingValues,
     onPeriodChange: (TrafficPeriod) -> Unit,
     onGroupChange: (TrafficGroup) -> Unit,
+    onOrderChange: (TrafficOrder) -> Unit,
     onOpen: (TrafficGroup, TrafficRow) -> Unit,
     modifier: Modifier = Modifier,
     filter: TrafficFilter = TrafficFilter(),
@@ -117,7 +119,7 @@ fun TrafficDetailsScreen(
                 )
             }
         }
-        trafficDetails(state, appIcon, onPeriodChange, onGroupChange, onOpen)
+        trafficDetails(state, appIcon, onPeriodChange, onGroupChange, onOrderChange, onOpen)
     }
 }
 
@@ -150,7 +152,7 @@ private fun AppHeader(packageName: String, label: String?, appIcon: suspend (pac
 
 /**
  * The traffic ledger's items: period and grouping pickers, the period's
- * sums, and its rows, largest first, an app's with its [appIcon]. The
+ * sums, and its ordered rows, an app's with its [appIcon]. The
  * Traffic page shows them under its data usage; a row opens a
  * [TrafficDetailsScreen] narrowed to it.
  */
@@ -159,6 +161,7 @@ fun LazyListScope.trafficDetails(
     appIcon: suspend (packageName: String) -> Drawable?,
     onPeriodChange: (TrafficPeriod) -> Unit,
     onGroupChange: (TrafficGroup) -> Unit,
+    onOrderChange: (TrafficOrder) -> Unit,
     onOpen: (TrafficGroup, TrafficRow) -> Unit,
 ) {
     val report = state.report
@@ -187,6 +190,7 @@ fun LazyListScope.trafficDetails(
     }
     item(key = "ledger_summary") {
         Summary(report)
+        TrafficOrderPicker(state.order, report?.supportsLastSeen != false, onOrderChange)
     }
     when {
         report == null && state.error != null -> item(key = "ledger_error") {
@@ -203,10 +207,11 @@ fun LazyListScope.trafficDetails(
                     Hint(stringResource(R.string.traffic_details_error, state.error))
                 }
             }
-            itemsIndexed(rows, key = { _, row -> "ledger_row:${row.name}" }) { index, row ->
+            itemsIndexed(rows, key = { _, row -> "ledger_row:${state.by.name}:${row.name}" }) { index, row ->
                 LedgerRow(
                     group = state.by,
                     row = row,
+                    nowMillis = state.nowMillis,
                     name = trafficRowName(state.by, row.name, state.appLabels),
                     appIcon = appIcon,
                     first = index == 0,
@@ -366,6 +371,7 @@ private fun Direction(icon: ImageVector, tint: Color, bytes: Long) {
 private fun LedgerRow(
     group: TrafficGroup,
     row: TrafficRow,
+    nowMillis: Long,
     name: String,
     appIcon: suspend (packageName: String) -> Drawable?,
     first: Boolean,
@@ -420,9 +426,10 @@ private fun LedgerRow(
                 }
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    // Requests left, sums right; the sums take a line of their own when both do not fit.
                     horizontalArrangement = Arrangement.SpaceBetween,
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
+                    TrafficLastSeen(row.lastSeen, nowMillis, name)
                     Text(
                         text = pluralStringResource(R.plurals.traffic_requests, row.requests.toQuantity(), row.requests),
                         style = MaterialTheme.typography.bodySmall,

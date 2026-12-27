@@ -11,6 +11,7 @@ internal fun trafficDrillDown(
     group: TrafficGroup,
     rowName: String,
 ): Dest.TrafficDetails? {
+    if (rowName.isEmpty() || group !in filter.groups) return null
     val narrowed = filter.with(group, rowName)
     val next = narrowed.groups.firstOrNull() ?: return null
     return Dest.TrafficDetails(

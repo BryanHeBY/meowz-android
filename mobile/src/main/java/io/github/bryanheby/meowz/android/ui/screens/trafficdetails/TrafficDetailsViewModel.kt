@@ -4,10 +4,12 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.bryanheby.meowz.android.traffic.TrafficGroup
+import io.github.bryanheby.meowz.android.traffic.TrafficOrder
 import io.github.bryanheby.meowz.android.traffic.TrafficReport
 import io.github.bryanheby.meowz.android.traffic.TrafficRow
-import kotlinx.coroutines.CancellationException
+import io.github.bryanheby.meowz.android.traffic.TrafficSort
 import java.time.LocalDate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,6 +80,9 @@ data class TrafficDetailsUiState(
     /** The names of the apps on the page, by package, as they resolve. */
     val appLabels: Map<String, String> = emptyMap(),
     val clearFailed: Boolean = false,
+    /** Actual order of the displayed rows. Legacy ledgers fall back to bytes. */
+    val order: TrafficOrder = TrafficOrder(),
+    val nowMillis: Long = 0,
     internal val requestId: Long = 0,
     internal val days: Pair<Long, Long>? = null,
 )
@@ -95,43 +100,64 @@ class TrafficDetailsViewModel(
     val filter: TrafficFilter,
     period: TrafficPeriod,
     by: TrafficGroup,
-    private val read: suspend (from: Long, to: Long, by: TrafficGroup, filter: TrafficFilter) -> TrafficReport,
+    private val read: suspend (Long, Long, TrafficGroup, TrafficFilter, TrafficOrder) -> TrafficReport,
     private val clearLedger: suspend () -> Boolean,
     private val appLabels: StateFlow<Map<String, String>> = MutableStateFlow(emptyMap()),
     private val requestAppLabels: (Iterable<String>) -> Unit = {},
     private val today: () -> LocalDate = LocalDate::now,
     private val pollIntervalMs: Long = POLL_INTERVAL_MS,
+    private val orders: TrafficOrders = TrafficOrders(),
+    ranking: Boolean = false,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
 
     companion object {
         const val POLL_INTERVAL_MS = 15_000L
     }
 
-    private data class Request(val period: TrafficPeriod, val by: TrafficGroup, val filter: TrafficFilter, val id: Long)
+    private val page = when {
+        ranking -> TrafficPage.Home
+        filter == TrafficFilter() -> TrafficPage.Overview
+        else -> TrafficPage.Detail
+    }
+    private val preference = orders.observe(page)
+    private data class Request(
+        val period: TrafficPeriod,
+        val by: TrafficGroup,
+        val order: TrafficOrder,
+        val id: Long,
+    )
     private data class Read(
         val request: Request,
         val days: Pair<Long, Long>,
         val report: TrafficReport? = null,
         val error: String? = null,
+        val nowMillis: Long = 0,
     )
 
-    private val selection = MutableStateFlow(Request(period, by.takeIf { it in filter.groups } ?: filter.groups.first(), filter, 0))
+    private val selection = MutableStateFlow(
+        Request(period, by.takeIf { it in filter.groups } ?: filter.groups.first(), preference.value, 0),
+    )
     private val clearFailed = MutableStateFlow(false)
     private var clearing = false
 
+    // A resumed screen needs its rows during the first poll so LazyColumn
+    // can restore the visible row by key. Never reuse across queries or days.
+    private var last: Read? = null
     private val reads = selection.transformLatest { request ->
-        var last: Read? = null
+        var first = true
         while (true) {
             val days = request.period.range(today())
-            val cached = last?.takeIf { it.days == days }
-            if (cached == null) emit(Read(request, days))
+            val cached = last?.takeIf { it.request == request && it.days == days }
+            if (first || cached == null) emit(cached ?: Read(request, days))
+            first = false
             val result = try {
-                val report = read(days.first, days.second, request.by, request.filter)
-                Read(request, days, report)
+                val report = read(days.first, days.second, request.by, filter, request.order)
+                Read(request, days, report, nowMillis = clock())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Read(request, days, cached?.report, e.message ?: e.javaClass.simpleName)
+                Read(request, days, cached?.report, e.message ?: e.javaClass.simpleName, clock())
             }
             if (request != selection.value) return@transformLatest
             if (days != request.period.range(today())) continue
@@ -146,29 +172,43 @@ class TrafficDetailsViewModel(
 
     init {
         filter.app?.let { requestAppLabels(listOf(it)) }
+        viewModelScope.launch {
+            preference.collect { order ->
+                selection.update { if (it.order == order) it else it.copy(order = order, id = it.id + 1) }
+            }
+        }
     }
 
     val uiState: StateFlow<TrafficDetailsUiState> = combine(
         selection, reads, appLabels, clearFailed,
     ) { request, read, labels, failed ->
         val current = read.takeIf { it.request == request && it.days == request.period.range(today()) }
+        val fallback = request.order.sort == TrafficSort.LastSeen && current?.report?.supportsLastSeen == false
         TrafficDetailsUiState(
             period = request.period, by = request.by, groups = filter.groups,
             report = current?.report, error = current?.error, appLabels = labels, clearFailed = failed,
             requestId = request.id, days = current?.days,
+            order = if (fallback) TrafficOrder() else request.order,
+            nowMillis = current?.nowMillis ?: 0,
         )
     }.stateIn(
         viewModelScope,
-        SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0),
-        TrafficDetailsUiState(period = period, by = selection.value.by, groups = filter.groups),
+        SharingStarted.WhileSubscribed(5_000),
+        TrafficDetailsUiState(period = period, by = selection.value.by, groups = filter.groups, order = preference.value),
     )
 
     /** A click queued while the old frame is still on screen must not open a new filter. */
-    fun canOpen(group: TrafficGroup, row: TrafficRow): Boolean {
+    fun canOpen(group: TrafficGroup, row: TrafficRow, shown: TrafficDetailsUiState = uiState.value): Boolean {
         val current = selection.value
-        val shown = uiState.value
-        return current.id == shown.requestId && current.by == group &&
-            shown.days == current.period.range(today()) && shown.report?.rows?.contains(row) == true
+        return !clearing && row.name.isNotEmpty() && filter.groups.size > 1 &&
+            current.id == shown.requestId && current.by == group && current.order == preference.value &&
+            shown.days == current.period.range(today()) && uiState.value.report?.rows?.contains(row) == true
+    }
+
+    fun onOrderChange(order: TrafficOrder) {
+        if (order.sort == TrafficSort.LastSeen && uiState.value.report?.supportsLastSeen == false) return
+        orders.select(page, order)
+        selection.update { if (it.order == preference.value) it else it.copy(order = preference.value, id = it.id + 1) }
     }
 
     fun onPeriodChange(period: TrafficPeriod) {

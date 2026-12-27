@@ -9,6 +9,16 @@ import org.junit.Test
 
 class TrafficNavigationTest {
     @Test
+    fun appRankingOpensOnlyThatAppGroupedByHost() {
+        assertEquals(
+            Dest.TrafficDetails(app = "org.example.browser", opened = "App", by = "Host"),
+            trafficDrillDown(TrafficFilter(), TrafficPeriod.Today, TrafficGroup.App, "org.example.browser"),
+        )
+        assertNull(trafficDrillDown(TrafficFilter(), TrafficPeriod.Today, TrafficGroup.App, ""))
+        assertNull(trafficDrillDown(TrafficFilter(app = "one"), TrafficPeriod.Today, TrafficGroup.App, "two"))
+    }
+
+    @Test
     fun opensFirstRemainingGroupInTheSamePeriod() {
         assertEquals(
             Dest.TrafficDetails(period = "LastMonth", by = "App", host = "example.test", opened = "Host"),

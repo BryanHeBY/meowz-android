@@ -459,9 +459,10 @@ private fun HomeRoute(
         AppGraph.trafficDetails(
             Dest.TrafficDetails(by = TOP_TRAFFIC_GROUPS.first().name),
             pollIntervalMs = TOP_TRAFFIC_POLL_MS,
+            ranking = true,
         )
     }
-    val topTrafficState by topTraffic.uiState.collectAsStateWithLifecycle()
+    val topTrafficState = topTraffic.uiState.collectAsStateWithLifecycle().value
     val exitIp: ExitIpViewModel = viewModel(factory = AppGraph.viewModelFactory)
     val exitIpState by exitIp.uiState.collectAsStateWithLifecycle()
     val exitNatState by exitIp.natState.collectAsStateWithLifecycle()
@@ -555,7 +556,9 @@ private fun HomeRoute(
             onTopTrafficGroup = topTraffic::onGroupChange,
             onOpenTraffic = { group -> onOpenTraffic(Dest.Traffic(by = group.name)) },
             onOpenTrafficRow = { group, row ->
-                trafficDrillDown(topTraffic.filter, topTrafficState.period, group, row.name)?.let(onOpenTraffic)
+                if (topTraffic.canOpen(group, row, topTrafficState)) {
+                    trafficDrillDown(topTraffic.filter, topTrafficState.period, group, row.name)?.let(onOpenTraffic)
+                }
             },
         )
     }
@@ -912,7 +915,7 @@ private fun TrafficRoute(route: Dest.Traffic, onOpen: (Dest.TrafficDetails) -> U
         viewModel(factory = AppGraph.viewModelFactory)
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val details = viewModel { AppGraph.trafficDetails(Dest.TrafficDetails(by = route.by ?: TrafficGroup.Host.name)) }
-    val detailsState by details.uiState.collectAsStateWithLifecycle()
+    val detailsState = details.uiState.collectAsStateWithLifecycle().value
 
     MeowzAndroidScaffold(
         title = stringResource(R.string.traffic_title),
@@ -927,8 +930,11 @@ private fun TrafficRoute(route: Dest.Traffic, onOpen: (Dest.TrafficDetails) -> U
             contentPadding = padding,
             onPeriodChange = details::onPeriodChange,
             onGroupChange = details::onGroupChange,
+            onOrderChange = details::onOrderChange,
             onOpen = { group, row ->
-                if (details.canOpen(group, row)) trafficDrillDown(details.filter, detailsState.period, group, row.name)?.let(onOpen)
+                if (details.canOpen(group, row, detailsState)) {
+                    trafficDrillDown(details.filter, detailsState.period, group, row.name)?.let(onOpen)
+                }
             },
         )
     }
@@ -942,7 +948,7 @@ private fun TrafficDetailsRoute(
     onBack: () -> Unit,
 ) {
     val viewModel = viewModel { AppGraph.trafficDetails(route) }
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val state = viewModel.uiState.collectAsStateWithLifecycle().value
     val filter = viewModel.filter
     val opened = TrafficGroup.entries.firstOrNull { it.name == route.opened }
     val title = opened
@@ -956,8 +962,11 @@ private fun TrafficDetailsRoute(
             contentPadding = padding,
             onPeriodChange = viewModel::onPeriodChange,
             onGroupChange = viewModel::onGroupChange,
+            onOrderChange = viewModel::onOrderChange,
             onOpen = { group, row ->
-                if (viewModel.canOpen(group, row)) trafficDrillDown(filter, state.period, group, row.name)?.let(onOpen)
+                if (viewModel.canOpen(group, row, state)) {
+                    trafficDrillDown(filter, state.period, group, row.name)?.let(onOpen)
+                }
             },
             filter = filter,
             opened = opened,

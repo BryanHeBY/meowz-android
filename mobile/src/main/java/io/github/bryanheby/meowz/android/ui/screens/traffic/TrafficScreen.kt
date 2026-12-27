@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import io.github.bryanheby.meowz.android.R
 import io.github.bryanheby.meowz.android.repo.TrafficTotals
 import io.github.bryanheby.meowz.android.traffic.TrafficGroup
+import io.github.bryanheby.meowz.android.traffic.TrafficOrder
 import io.github.bryanheby.meowz.android.traffic.TrafficRow
 import io.github.bryanheby.meowz.android.ui.components.GlassCard
 import io.github.bryanheby.meowz.android.ui.components.SectionHeader
@@ -52,6 +53,7 @@ fun TrafficScreen(
     contentPadding: PaddingValues,
     onPeriodChange: (TrafficPeriod) -> Unit,
     onGroupChange: (TrafficGroup) -> Unit,
+    onOrderChange: (TrafficOrder) -> Unit,
     onOpen: (TrafficGroup, TrafficRow) -> Unit,
     modifier: Modifier = Modifier,
     appIcon: suspend (packageName: String) -> Drawable? = { null },
@@ -99,7 +101,7 @@ fun TrafficScreen(
             SectionHeader(stringResource(R.string.traffic_details_title))
             Spacer(Modifier.height(12.dp))
         }
-        trafficDetails(details, appIcon, onPeriodChange, onGroupChange, onOpen)
+        trafficDetails(details, appIcon, onPeriodChange, onGroupChange, onOrderChange, onOpen)
     }
 }
 

@@ -58,6 +58,7 @@ import io.github.bryanheby.meowz.android.ui.screens.subscribe.SubscribeViewModel
 import io.github.bryanheby.meowz.android.ui.screens.traffic.TrafficViewModel
 import io.github.bryanheby.meowz.android.ui.screens.trafficdetails.TrafficDetailsViewModel
 import io.github.bryanheby.meowz.android.ui.screens.trafficdetails.TrafficFilter
+import io.github.bryanheby.meowz.android.ui.screens.trafficdetails.TrafficOrders
 import io.github.bryanheby.meowz.android.ui.screens.trafficdetails.TrafficPeriod
 import io.github.bryanheby.meowz.android.ui.screens.yaml.YamlEditorViewModel
 import io.github.bryanheby.meowz.android.ui.util.AppVersions
@@ -104,6 +105,13 @@ object AppGraph {
     val ipGeo: MeowzIpGeoStore get() = backend.ipGeo
     val logbook: MeowzLogbookStore get() = backend.logbook
     val trafficLedger: MeowzTrafficLedgerStore get() = backend.trafficLedger
+    private val trafficOrders by lazy {
+        val prefs = appContext.getSharedPreferences("traffic_orders", Context.MODE_PRIVATE)
+        TrafficOrders(
+            load = { key -> prefs.getString(key, null) },
+            save = { key, value -> prefs.edit().putString(key, value).apply() },
+        )
+    }
     val faultDiagnostics: MeowzFaultDiagnosticsStore get() = backend.faultDiagnostics
     val tunAddress: MeowzTunAddressStore get() = backend.tunAddress
 
@@ -132,17 +140,20 @@ object AppGraph {
     fun trafficDetails(
         route: Dest.TrafficDetails,
         pollIntervalMs: Long = TrafficDetailsViewModel.POLL_INTERVAL_MS,
+        ranking: Boolean = false,
     ): TrafficDetailsViewModel = TrafficDetailsViewModel(
         filter = TrafficFilter(host = route.host, app = route.app, policy = route.policy, network = route.network),
         period = TrafficPeriod.entries.firstOrNull { it.name == route.period } ?: TrafficPeriod.Today,
         by = TrafficGroup.entries.firstOrNull { it.name == route.by } ?: TrafficGroup.Host,
-        read = { from, to, by, filter ->
-            trafficLedger.read(from, to, by, filter.host, filter.app, filter.policy, filter.network)
+        read = { from, to, by, filter, order ->
+            trafficLedger.read(from, to, by, filter.host, filter.app, filter.policy, filter.network, order)
         },
         clearLedger = trafficLedger::clear,
         appLabels = appLabels.labels,
         requestAppLabels = appLabels::request,
         pollIntervalMs = pollIntervalMs,
+        orders = trafficOrders,
+        ranking = ranking,
     )
 
     val viewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
