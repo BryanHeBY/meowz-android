@@ -2524,16 +2524,31 @@ mod tests {
 
     #[test]
     fn tproxy_sniffer_default_preserves_explicit_profile_controls() {
-        let raw = RawConfig::default();
-        let cfg = tproxy_sniffer_config(&raw, Default::default());
+        // Exercise exactly the YAML filtering step used by boot_engine.
+        // Parsing the input directly missed profiles being silently changed.
+        let effective = |profile| {
+            let (yaml, _) = prepare_runtime_yaml(
+                profile,
+                &Default::default(),
+                &DnsUpstreams::Inherit,
+                &Default::default(),
+            )
+            .unwrap();
+            let raw = meowz_config::parse_raw_yaml(&yaml).unwrap();
+            let parsed = meowz_config::sniffer_config_from_raw(&raw).unwrap();
+            tproxy_sniffer_config(&raw, parsed)
+        };
+        let cfg = effective("mode: rule\n");
         assert!(cfg.enable && !cfg.override_destination);
         assert!(cfg.tls_ports.contains(&443) && cfg.http_ports.contains(&80));
         assert_eq!(cfg.quic_ports, vec![443]);
         for yaml in ["sniffer:\n  enable: false\n", "tproxy-sni: false\n"] {
-            let raw = meowz_config::parse_raw_yaml(yaml).unwrap();
-            let parsed = meowz_config::sniffer_config_from_raw(&raw).unwrap();
-            assert_eq!(tproxy_sniffer_config(&raw, parsed.clone()), parsed);
+            assert!(!effective(yaml).enable);
         }
+        let custom =
+            effective("sniffer:\n  enable: true\n  sniff:\n    TLS:\n      ports: [9443]\n");
+        assert!(custom.enable);
+        assert_eq!(custom.tls_ports, vec![9443]);
     }
 
     #[test]

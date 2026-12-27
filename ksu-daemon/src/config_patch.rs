@@ -106,6 +106,8 @@ pub fn serialize_yaml_mapping(map: &IndexMap<String, YamlVal>) -> Result<String>
 
 /// Remove listener/controller keys managed by the daemon while preserving the
 /// rest of the profile document in declaration order.
+/// The TPROXY sniffer is a property of a flow, not a new listening socket.
+/// Preserve it so boot and validation both honor the user's explicit opt-out.
 pub fn strip_profile_map(yaml: &str) -> Result<IndexMap<String, YamlVal>> {
     let mut map = parse_yaml_mapping(yaml)?;
     for key in [
@@ -114,7 +116,6 @@ pub fn strip_profile_map(yaml: &str) -> Result<IndexMap<String, YamlVal>> {
         "tproxy-port",
         "mixed-port",
         "listeners",
-        "sniffer",
         "subscriptions",
         "external-controller",
         "external-controller-tls",
