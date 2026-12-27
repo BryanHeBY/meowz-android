@@ -1,0 +1,15 @@
+<resources>
+    <string name="flow_activity">Son etkinlik</string>
+    <string name="flow_start">Başlangıç zamanı</string>
+    <string name="flow_bytes">Toplam trafik</string>
+    <string name="flow_rate">Anlık hız</string>
+    <string name="flow_observed">Son gözlem %1$s</string>
+    <string name="flow_search">Alan adı, IP adresi veya uygulama</string>
+    <string name="flow_unknown">Bilinmiyor</string>
+    <string name="flow_origin">Hedefin belirlenme yöntemi</string>
+    <string name="flow_explicit">Açıkça belirtilen ana makine adı</string>
+    <string name="flow_sniff">Protokolden algılanan ad</string>
+    <string name="flow_fake_ip">Fake-IP eşlemesi</string>
+    <string name="flow_dns">DNS eşlemesi</string>
+    <string name="flow_ip">Hedef IP adresi</string>
+</resources>

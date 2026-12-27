@@ -1,0 +1,15 @@
+<resources>
+    <string name="flow_activity">آخرین فعالیت</string>
+    <string name="flow_start">زمان شروع</string>
+    <string name="flow_bytes">کل ترافیک</string>
+    <string name="flow_rate">سرعت فعلی</string>
+    <string name="flow_observed">آخرین مشاهده %1$s</string>
+    <string name="flow_search">دامنه، آدرس IP یا برنامه</string>
+    <string name="flow_unknown">نامشخص</string>
+    <string name="flow_origin">منبع تشخیص مقصد</string>
+    <string name="flow_explicit">نام میزبان صریح</string>
+    <string name="flow_sniff">نام میزبان استخراج‌شده از پروتکل</string>
+    <string name="flow_fake_ip">نگاشت Fake-IP</string>
+    <string name="flow_dns">نگاشت DNS</string>
+    <string name="flow_ip">آدرس IP مقصد</string>
+</resources>

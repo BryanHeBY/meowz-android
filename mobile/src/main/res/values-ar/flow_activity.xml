@@ -1,0 +1,15 @@
+<resources>
+    <string name="flow_activity">آخر نشاط</string>
+    <string name="flow_start">وقت البدء</string>
+    <string name="flow_bytes">إجمالي حركة البيانات</string>
+    <string name="flow_rate">السرعة الحالية</string>
+    <string name="flow_observed">آخر رصد %1$s</string>
+    <string name="flow_search">اسم النطاق أو عنوان IP أو التطبيق</string>
+    <string name="flow_unknown">غير معروف</string>
+    <string name="flow_origin">مصدر تحديد الوجهة</string>
+    <string name="flow_explicit">اسم المضيف المحدد صراحةً</string>
+    <string name="flow_sniff">اسم المضيف المستخرج من البروتوكول</string>
+    <string name="flow_fake_ip">تعيين Fake-IP</string>
+    <string name="flow_dns">تعيين DNS</string>
+    <string name="flow_ip">عنوان IP للوجهة</string>
+</resources>

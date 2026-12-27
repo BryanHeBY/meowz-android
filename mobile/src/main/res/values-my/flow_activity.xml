@@ -1,0 +1,15 @@
+<resources>
+    <string name="flow_activity">နောက်ဆုံး လှုပ်ရှားချိန်</string>
+    <string name="flow_start">စတင်ချိန်</string>
+    <string name="flow_bytes">စုစုပေါင်း ဒေတာပမာဏ</string>
+    <string name="flow_rate">လက်ရှိ အမြန်နှုန်း</string>
+    <string name="flow_observed">နောက်ဆုံး တွေ့ရှိချိန် %1$s</string>
+    <string name="flow_search">ဒိုမိန်း၊ IP သို့မဟုတ် အက်ပ်</string>
+    <string name="flow_unknown">မသိရ</string>
+    <string name="flow_origin">ပန်းတိုင် သတ်မှတ်ပုံ</string>
+    <string name="flow_explicit">တိုက်ရိုက် သတ်မှတ်ထားသော ဟို့စ်အမည်</string>
+    <string name="flow_sniff">ပရိုတိုကောမှ ရယူထားသော ဟို့စ်အမည်</string>
+    <string name="flow_fake_ip">Fake-IP ချိတ်ဆက်သတ်မှတ်ချက်</string>
+    <string name="flow_dns">DNS ချိတ်ဆက်သတ်မှတ်ချက်</string>
+    <string name="flow_ip">ပန်းတိုင် IP လိပ်စာ</string>
+</resources>

@@ -1,0 +1,15 @@
+<resources>
+    <string name="flow_activity">Последняя активность</string>
+    <string name="flow_start">Время начала</string>
+    <string name="flow_bytes">Общий трафик</string>
+    <string name="flow_rate">Текущая скорость</string>
+    <string name="flow_observed">Последнее наблюдение %1$s</string>
+    <string name="flow_search">Домен, IP-адрес или приложение</string>
+    <string name="flow_unknown">Неизвестно</string>
+    <string name="flow_origin">Как определён адрес назначения</string>
+    <string name="flow_explicit">Явно указанный хост</string>
+    <string name="flow_sniff">Имя из анализа протокола</string>
+    <string name="flow_fake_ip">Сопоставление Fake-IP</string>
+    <string name="flow_dns">Сопоставление DNS</string>
+    <string name="flow_ip">IP-адрес назначения</string>
+</resources>

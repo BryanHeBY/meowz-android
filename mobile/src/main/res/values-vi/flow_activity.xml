@@ -1,0 +1,15 @@
+<resources>
+    <string name="flow_activity">Hoạt động gần nhất</string>
+    <string name="flow_start">Thời gian bắt đầu</string>
+    <string name="flow_bytes">Tổng lưu lượng</string>
+    <string name="flow_rate">Tốc độ hiện tại</string>
+    <string name="flow_observed">Ghi nhận lần cuối lúc %1$s</string>
+    <string name="flow_search">Tên miền, IP hoặc ứng dụng</string>
+    <string name="flow_unknown">Không rõ</string>
+    <string name="flow_origin">Cách xác định đích</string>
+    <string name="flow_explicit">Tên máy chủ được chỉ định</string>
+    <string name="flow_sniff">Tên nhận diện từ giao thức</string>
+    <string name="flow_fake_ip">Ánh xạ Fake-IP</string>
+    <string name="flow_dns">Ánh xạ DNS</string>
+    <string name="flow_ip">Địa chỉ IP đích</string>
+</resources>
