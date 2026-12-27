@@ -1075,50 +1075,55 @@ impl BypassSnapshot {
     }
 }
 
-/// Derive positive OUTPUT shortcut ranges. UID 0 and Android system AIDs
-/// (including the shared resolver) are deliberately excluded for scoped DNS.
-/// The ordinary UID-filtered data path still handles traffic as before.
+/// Android reserves appIds below 10000 in *each* user, including shared
+/// resolvers. Scope DNS/fake-IP shortcuts separately from ordinary OUTPUT.
 fn scoped_application_uids(filter: &UidFilter) -> Option<Vec<(u32, u32)>> {
-    const MIN_APP_UID: u32 = 10_000;
+    const PER_USER: u32 = 100_000;
+    const FIRST_APP: u32 = 10_000;
     const MAX_UID: u32 = u32::MAX - 1;
-    match filter {
-        UidFilter::All => None,
-        UidFilter::Allow(ranges) => Some(
-            ranges
-                .iter()
-                .filter_map(|&(a, b)| {
-                    let a = a.max(MIN_APP_UID);
-                    let b = b.min(MAX_UID);
-                    (a <= b).then_some((a, b))
-                })
-                .collect(),
-        ),
-        UidFilter::Exclude(ranges) => {
-            let mut excluded = ranges.clone();
-            excluded.sort_unstable();
-            let mut allowed = Vec::new();
-            let mut next = MIN_APP_UID;
-            for (a, b) in excluded {
-                if b < next {
-                    continue;
-                }
-                if a > MAX_UID {
-                    break;
-                }
-                if a > next {
-                    allowed.push((next, a - 1));
-                }
-                next = b.saturating_add(1).max(next);
-                if next > MAX_UID {
-                    break;
-                }
-            }
-            if next <= MAX_UID {
-                allowed.push((next, MAX_UID));
-            }
-            Some(allowed)
+    let (ranges, exclude) = match filter {
+        UidFilter::All => return None,
+        UidFilter::Allow(ranges) => (ranges, false),
+        UidFilter::Exclude(ranges) => (ranges, true),
+    };
+    // excluded_uids expands packages for known users. Never extend the
+    // complement across gaps between those users or into a future profile.
+    let mut by_user = std::collections::BTreeMap::<u32, Vec<(u32, u32)>>::new();
+    for &(start, end) in ranges {
+        if start > end {
+            continue;
+        }
+        for user in start / PER_USER..=end / PER_USER {
+            by_user
+                .entry(user * PER_USER)
+                .or_default()
+                .push((start, end));
         }
     }
+    let mut allowed = Vec::new();
+    for (base, mut spans) in by_user {
+        spans.sort_unstable();
+        let mut next = base + FIRST_APP;
+        let last = base.saturating_add(PER_USER - 1).min(MAX_UID);
+        for (start, end) in spans {
+            let end = end.min(last);
+            if end < next {
+                continue;
+            }
+            if exclude {
+                if next < start {
+                    allowed.push((next, start - 1));
+                }
+            } else {
+                allowed.push((start.max(next), end));
+            }
+            next = end + 1;
+        }
+        if exclude && next <= last {
+            allowed.push((next, last));
+        }
+    }
+    Some(allowed)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2826,6 +2831,45 @@ mod tests {
         assert_eq!(cache.uid_for_package("app.a"), None);
         std::fs::write(&path, "app.a 10124\n").unwrap();
         assert_eq!(cache.uid_for_package("app.a"), Some(10124));
+    }
+
+    #[test]
+    fn scoped_dns_and_fake_ip_exclude_system_aids_in_each_known_user() {
+        // Use the production package/user resolver to generate the actual
+        // exclusion list. User 10's resolver UID 1001051 is not an app.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("users/10")).unwrap();
+        let path = dir.path().join("packages.list");
+        std::fs::write(&path, "app.a 10123").unwrap();
+        let cache = PackageUidCache::new(&path);
+        let policy = KsuPerAppDto {
+            mode: "bypass".into(),
+            packages: vec!["app.a".into()],
+        };
+        let (filter, _) = build_per_app_policy(&policy, &cache).unwrap();
+        let ranges = scoped_application_uids(&filter).unwrap();
+        assert_eq!(
+            ranges,
+            [
+                (10_000, 10_122),
+                (10_124, 99_999),
+                (1_010_000, 1_010_122),
+                (1_010_124, 1_099_999),
+            ]
+        );
+        for uid in [1051, 110_123, 1_001_051, 1_009_999, 1_010_123, 1_110_124] {
+            assert!(!ranges.iter().any(|&(a, b)| a <= uid && uid <= b));
+        }
+        let allow = UidFilter::Allow(vec![(999_999, 1_010_002), (1_101_051, 1_101_051)]);
+        assert_eq!(
+            scoped_application_uids(&allow),
+            Some(vec![(999_999, 999_999), (1_010_000, 1_010_002)])
+        );
+        assert_eq!(scoped_application_uids(&UidFilter::All), None);
+        assert_eq!(
+            scoped_application_uids(&UidFilter::Exclude(vec![])),
+            Some(vec![])
+        );
     }
 
     #[test]
