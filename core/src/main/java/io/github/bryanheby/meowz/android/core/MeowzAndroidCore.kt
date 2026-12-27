@@ -192,6 +192,26 @@ object MeowzAndroidCore {
         iface: String,
     ): String?
 
+    /**
+     * Same filters as [nativeReadTraffic], sorted before slicing. Zero [limit]
+     * means no limit. Legacy engines rejecting the extra keys return their full
+     * report without the ordering echo. The reader then sorts and slices it.
+     */
+    external fun nativeReadTrafficPage(
+        dir: String,
+        from: String,
+        to: String,
+        by: String,
+        host: String,
+        app: String,
+        policy: String,
+        iface: String,
+        sort: String,
+        order: String,
+        limit: Int,
+        offset: Int,
+    ): String?
+
     /** Deletes everything in the traffic ledger in [dir] (the engine home); false when it could not. */
     external fun nativeClearTraffic(dir: String): Boolean
 

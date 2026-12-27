@@ -55,6 +55,7 @@ import io.github.bryanheby.meowz.android.repo.PerAppMode
 import io.github.bryanheby.meowz.android.repo.SubscriptionRefresh
 import io.github.bryanheby.meowz.android.repo.TrafficTotals
 import io.github.bryanheby.meowz.android.traffic.TrafficGroup
+import io.github.bryanheby.meowz.android.traffic.TrafficOrder
 import io.github.bryanheby.meowz.android.traffic.TrafficReport
 import io.github.bryanheby.meowz.android.vpn.ControllerSession
 import io.github.bryanheby.meowz.android.vpn.ServiceState
@@ -1178,6 +1179,9 @@ class KsuMeowzBackend(
             app: String?,
             policy: String?,
             network: String?,
+            order: TrafficOrder,
+            limit: Int?,
+            offset: Int,
         ): TrafficReport = client.readTrafficLedger(
             from = LocalDate.ofEpochDay(from).toString(),
             to = LocalDate.ofEpochDay(to).toString(),
@@ -1186,6 +1190,9 @@ class KsuMeowzBackend(
             app = app,
             policy = policy,
             network = network,
+            order = order,
+            limit = limit,
+            offset = offset,
         )
 
         override suspend fun clear(): Boolean =

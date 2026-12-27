@@ -734,6 +734,13 @@ struct LedgerParams {
     app: Option<String>,
     policy: Option<String>,
     interface: Option<String>,
+    #[serde(default)]
+    sort: traffic_ledger::Sort,
+    #[serde(default)]
+    order: traffic_ledger::Order,
+    limit: Option<u32>,
+    #[serde(default)]
+    offset: u32,
 }
 
 async fn read_traffic_ledger(
@@ -754,6 +761,9 @@ async fn read_traffic_ledger(
             "error": "invalid date range (expected YYYY-MM-DD)",
         }));
     };
+    if from_day > to_day {
+        return Json(json!({"error": "invalid date range"}));
+    }
     let by = match params.by.parse::<GroupBy>() {
         Ok(g) => g,
         Err(msg) => {
@@ -776,6 +786,10 @@ async fn read_traffic_ledger(
         app: params.app.filter(|s| !s.is_empty()),
         policy: params.policy.filter(|s| !s.is_empty()),
         interface: params.interface.filter(|s| !s.is_empty()),
+        sort: params.sort,
+        order: params.order,
+        limit: params.limit,
+        offset: params.offset,
     };
     let dir = ctx.engine.store.home_dir().join(traffic_ledger::DIR_NAME);
     let result = tokio::task::spawn_blocking(move || match traffic_ledger::query(&query) {

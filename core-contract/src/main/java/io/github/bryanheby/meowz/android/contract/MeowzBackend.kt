@@ -29,6 +29,7 @@ import io.github.bryanheby.meowz.android.repo.PerAppConfig
 import io.github.bryanheby.meowz.android.repo.SubscriptionRefresh
 import io.github.bryanheby.meowz.android.repo.TrafficTotals
 import io.github.bryanheby.meowz.android.traffic.TrafficGroup
+import io.github.bryanheby.meowz.android.traffic.TrafficOrder
 import io.github.bryanheby.meowz.android.traffic.TrafficReport
 import io.github.bryanheby.meowz.android.vpn.ControllerSession
 import io.github.bryanheby.meowz.android.vpn.ServiceState
@@ -153,6 +154,9 @@ interface MeowzTrafficLedgerStore {
         app: String? = null,
         policy: String? = null,
         network: String? = null,
+        order: TrafficOrder = TrafficOrder(),
+        limit: Int? = null,
+        offset: Int = 0,
     ): TrafficReport
 
     suspend fun clear(): Boolean

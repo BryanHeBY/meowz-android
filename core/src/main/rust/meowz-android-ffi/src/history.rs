@@ -6,6 +6,9 @@ use jni::{
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
+use std::{cell::Cell, ffi::c_char};
+
+const INVALID: meowz_status = MEOWZ_INVALID as _;
 
 struct TrafficContext {
     label: String,
@@ -61,17 +64,87 @@ core_jni! { fn nativeReadLogbook(mut env: JNIEnv, _class: JClass, home: JString,
     string(&env, result.unwrap_or_else(error))
 } }
 
+fn traffic_query(
+    env: &mut JNIEnv,
+    from: JString,
+    to: JString,
+    by: JString,
+    filters: [JString; 4],
+) -> anyhow::Result<Value> {
+    let mut query =
+        json!({"from": read(env, &from)?, "to": read(env, &to)?, "by": read(env, &by)?});
+    for (key, val) in ["host", "app", "policy", "interface"]
+        .into_iter()
+        .zip(filters)
+    {
+        let val = read(env, &val)?;
+        if !val.is_empty() {
+            query[key] = json!(val);
+        }
+    }
+    Ok(query)
+}
+
 core_jni! { fn nativeReadTraffic(mut env: JNIEnv, _class: JClass, home: JString, from: JString,
     to: JString, by: JString, host: JString, app: JString, policy: JString, interface: JString) -> jstring {
     let result = (|| -> anyhow::Result<String> {
         let home = read(&mut env, &home)?;
-        let mut query = json!({"from": read(&mut env, &from)?, "to": read(&mut env, &to)?, "by": read(&mut env, &by)?});
-        for (key, val) in [("host", host), ("app", app), ("policy", policy), ("interface", interface)] {
-            let val = read(&mut env, &val)?;
-            if !val.is_empty() { query[key] = json!(val); }
-        }
-        let query = query.to_string();
+        let query = traffic_query(&mut env, from, to, by, [host, app, policy, interface])?.to_string();
         output(|buffer, cap, required| unsafe { meowz_history_read_traffic(input(&home), input(&query), buffer, cap, required) })
+    })();
+    string(&env, result.unwrap_or_else(error))
+} }
+
+fn traffic_page(
+    mut query: Value,
+    sort: &str,
+    order: &str,
+    limit: jint,
+    offset: jint,
+    call: impl Fn(&str, *mut c_char, usize, *mut usize) -> meowz_status,
+) -> anyhow::Result<String> {
+    // Bad Android arguments must not masquerade as a legacy core.
+    anyhow::ensure!(
+        matches!(sort, "bytes" | "requests" | "name" | "lastSeen")
+            && matches!(order, "asc" | "desc")
+            && limit >= 0
+            && offset >= 0,
+        "Invalid ledger page"
+    );
+    let legacy = query.to_string();
+    query["sort"] = json!(sort);
+    query["order"] = json!(order);
+    query["offset"] = json!(offset);
+    if limit > 0 {
+        query["limit"] = json!(limit);
+    }
+    let page = query.to_string();
+    // Older LedgerQuery has deny_unknown_fields. Only that status may switch
+    // formats. Keep the selected format when output() grows its buffer.
+    let use_legacy = Cell::new(false);
+    output(|buffer, cap, required| {
+        if !use_legacy.get() {
+            let status = call(&page, buffer, cap, required);
+            if status != INVALID {
+                return status;
+            }
+            use_legacy.set(true);
+        }
+        call(&legacy, buffer, cap, required)
+    })
+}
+
+core_jni! { fn nativeReadTrafficPage(mut env: JNIEnv, _class: JClass, home: JString, from: JString,
+    to: JString, by: JString, host: JString, app: JString, policy: JString, interface: JString,
+    sort: JString, order: JString, limit: jint, offset: jint) -> jstring {
+    let result = (|| -> anyhow::Result<String> {
+        let home = read(&mut env, &home)?;
+        let query = traffic_query(&mut env, from, to, by, [host, app, policy, interface])?;
+        let sort = read(&mut env, &sort)?;
+        let order = read(&mut env, &order)?;
+        traffic_page(query, &sort, &order, limit, offset, |query, buffer, cap, required| unsafe {
+            meowz_history_read_traffic(input(&home), input(query), buffer, cap, required)
+        })
     })();
     string(&env, result.unwrap_or_else(error))
 } }
@@ -111,3 +184,86 @@ core_jni! { fn nativeRecordNetworkChange(mut env: JNIEnv, _class: JClass, warnin
             u32::from(warning != JNI_FALSE), input(&message), input(&fields)) };
     }
 } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn traffic_page_passes_sort_and_numeric_limits_without_changing_filters() {
+        let base = json!({"from": "2026-12-01", "to": "2026-12-10", "by": "host", "app": "Å"});
+        for limit in [0, 24] {
+            let mut expected = base.clone();
+            expected["sort"] = json!("lastSeen");
+            expected["order"] = json!("asc");
+            expected["offset"] = json!(48);
+            if limit > 0 {
+                expected["limit"] = json!(limit);
+            }
+            traffic_page(
+                base.clone(),
+                "lastSeen",
+                "asc",
+                limit,
+                48,
+                |raw, _, _, _| {
+                    assert_eq!(serde_json::from_str::<Value>(raw).unwrap(), expected);
+                    OK
+                },
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn legacy_traffic_fallback_preserves_filters_and_sticks_across_resize() {
+        let base = json!({"by": "app", "host": "example.test", "interface": "Wi-Fi"});
+        let calls = Cell::new(0);
+        traffic_page(
+            base.clone(),
+            "name",
+            "desc",
+            25,
+            50,
+            |raw, _, cap, required| {
+                let n = calls.get();
+                calls.set(n + 1);
+                let sent = serde_json::from_str::<Value>(raw).unwrap();
+                if n == 0 {
+                    assert_eq!(sent["offset"], 50);
+                    return INVALID;
+                }
+                assert_eq!(sent, base);
+                if n == 1 {
+                    // output() provides writable storage for the required byte count.
+                    unsafe { *required = cap + 1 };
+                    return BUFFER_TOO_SMALL;
+                }
+                OK
+            },
+        )
+        .unwrap();
+        assert_eq!(calls.get(), 3);
+    }
+
+    #[test]
+    fn traffic_errors_never_repeat_non_invalid_requests() {
+        for failure in [TIMEOUT, EXPIRED, INVALID] {
+            let calls = Cell::new(0);
+            let result = traffic_page(json!({}), "bytes", "desc", 5, 0, |_, _, _, _| {
+                calls.set(calls.get() + 1);
+                failure
+            });
+            assert!(result.is_err());
+            assert_eq!(calls.get(), if failure == INVALID { 2 } else { 1 });
+        }
+        for (limit, offset) in [(-1, 0), (1, -1)] {
+            assert!(
+                traffic_page(json!({}), "bytes", "desc", limit, offset, |_, _, _, _| {
+                    panic!("negative page argument reached the core")
+                })
+                .is_err()
+            );
+        }
+    }
+}

@@ -32,33 +32,47 @@ class TrafficLedgerReader(
         app: String? = null,
         policy: String? = null,
         network: String? = null,
+        order: TrafficOrder = TrafficOrder(),
+        limit: Int? = null,
+        offset: Int = 0,
     ): TrafficReport = withContext(Dispatchers.IO) {
         val start = LocalDate.ofEpochDay(from).toString()
         val end = LocalDate.ofEpochDay(to).toString()
         val active = controller()
-        val answer = if (active != null) {
-            active.trafficLedger(buildMap {
+        fun decode(answer: String): TrafficReport {
+            val report = try {
+                json.decodeFromString(TrafficReport.serializer(), answer)
+            } catch (e: SerializationException) {
+                throw IOException(e.message, e)
+            }
+            report.error?.let { throw IOException(it) }
+            return report
+        }
+        val live = if (active != null) {
+            decode(active.trafficLedger(buildMap {
                 put("from", start)
                 put("to", end)
                 put("by", by.wire)
+                put("sort", order.sort.wire)
+                put("order", order.direction)
+                put("offset", offset.toString())
+                limit?.let { put("limit", it.toString()) }
                 host?.let { put("host", it) }
                 app?.let { put("app", it) }
                 policy?.let { put("policy", it) }
                 network?.let { put("interface", it) }
-            })
-        } else {
-            MeowzAndroidCore.nativeReadTraffic(
+            }))
+        } else null
+        // Disabled recording does not erase prior days. Only an explicit
+        // disabled result may fall back to disk. A failed live read must surface.
+        val report = if (live == null || live.enabled == false) {
+            decode(MeowzAndroidCore.nativeReadTrafficPage(
                 dir().absolutePath, start, end, by.wire,
                 host.orEmpty(), app.orEmpty(), policy.orEmpty(), network.orEmpty(),
-            ) ?: throw IOException("no answer from the engine library")
-        }
-        val report = try {
-            json.decodeFromString(TrafficReport.serializer(), answer)
-        } catch (e: SerializationException) {
-            throw IOException(e.message, e)
-        }
-        report.error?.let { throw IOException(it) }
-        report
+                order.sort.wire, order.direction, limit ?: 0, offset,
+            ) ?: throw IOException("no answer from the engine library"))
+        } else live
+        report.ordered(order, limit, offset)
     }
 
     /** Deletes everything the ledger holds; false when it could not. */

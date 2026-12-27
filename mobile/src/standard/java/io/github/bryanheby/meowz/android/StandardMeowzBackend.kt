@@ -70,6 +70,7 @@ import io.github.bryanheby.meowz.android.repo.TrafficTotals
 import io.github.bryanheby.meowz.android.subscription.SubscriptionUpdateWorker
 import io.github.bryanheby.meowz.android.traffic.TrafficGroup
 import io.github.bryanheby.meowz.android.traffic.TrafficLedgerReader
+import io.github.bryanheby.meowz.android.traffic.TrafficOrder
 import io.github.bryanheby.meowz.android.traffic.TrafficReport
 import io.github.bryanheby.meowz.android.ui.screens.home.defaultNetworkIsVpn
 import io.github.bryanheby.meowz.android.vpn.ConfigReloader
@@ -285,7 +286,10 @@ internal class StandardMeowzBackend(
             app: String?,
             policy: String?,
             network: String?,
-        ): TrafficReport = ledgerReader.read(from, to, by, host, app, policy, network)
+            order: TrafficOrder,
+            limit: Int?,
+            offset: Int,
+        ): TrafficReport = ledgerReader.read(from, to, by, host, app, policy, network, order, limit, offset)
 
         override suspend fun clear(): Boolean = ledgerReader.clear()
     }

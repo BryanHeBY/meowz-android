@@ -10,6 +10,18 @@ enum class TrafficGroup(val wire: String) {
     Interface("interface"),
 }
 
+/** The wire values are shared by REST, the offline ledger and KernelSU. */
+enum class TrafficSort(val wire: String) {
+    Bytes("bytes"), Requests("requests"), Name("name"), LastSeen("lastSeen"),
+}
+
+data class TrafficOrder(
+    val sort: TrafficSort = TrafficSort.Bytes,
+    val ascending: Boolean = false,
+) {
+    val direction: String get() = if (ascending) "asc" else "desc"
+}
+
 /** One group of a [TrafficReport]: a host, an app, a policy or a network. */
 @Serializable
 data class TrafficRow(
@@ -17,6 +29,8 @@ data class TrafficRow(
     val upload: Long = 0,
     val download: Long = 0,
     val requests: Long = 0,
+    /** UTC Unix milliseconds of the last event. No surrogate for legacy rows. */
+    val lastSeen: Long? = null,
 ) {
     val total: Long get() = upload + download
 
@@ -36,8 +50,79 @@ data class TrafficReport(
     val requests: Long = 0,
     val rows: List<TrafficRow> = emptyList(),
     val error: String? = null,
+    val sort: String? = null,
+    val order: String? = null,
+    val totalRows: Long? = null,
+    val offset: Long = 0,
+    val enabled: Boolean? = null,
 ) {
     val total: Long get() = upload + download
+    // An empty report still advertises this capability. Legacy engines have
+    // neither the ordering echo nor activity timestamps.
+    val supportsLastSeen: Boolean get() = sort != null && order != null
+
+    /** Old controllers and the original offline JNI reader return the full set.
+     * Never re-order a slice from a differently ordered paginated result. */
+    fun ordered(request: TrafficOrder, limit: Int? = null, start: Int = 0): TrafficReport {
+        require(start >= 0 && (limit == null || limit > 0))
+        if (supportsLastSeen) {
+            // A new producer must prove this exact page. A successful HTTP
+            // status alone must not let an old query replace a new one.
+            val count = totalRows ?: throw java.io.IOException("Missing traffic ledger count")
+            val expected = (count - start).coerceAtLeast(0L).coerceAtMost(limit?.toLong() ?: Long.MAX_VALUE)
+            if (count < 0 || offset != start.toLong() || expected != rows.size.toLong()) {
+                throw java.io.IOException("Incomplete traffic ledger response")
+            }
+            if (sort == request.sort.wire && order == request.direction) return this
+        }
+        val effective = if (request.sort == TrafficSort.LastSeen && !supportsLastSeen) TrafficOrder() else request
+        if (offset != 0L || (totalRows != null && totalRows != rows.size.toLong())) {
+            throw java.io.IOException("Incomplete traffic ledger response")
+        }
+        val sign = if (effective.ascending) 1 else -1
+        val sorted = rows.sortedWith { a, b ->
+            val primary = when (effective.sort) {
+                TrafficSort.LastSeen -> {
+                    if (a.lastSeen == null && b.lastSeen != null) return@sortedWith 1
+                    if (b.lastSeen == null && a.lastSeen != null) return@sortedWith -1
+                    compareValues(a.lastSeen, b.lastSeen)
+                }
+                TrafficSort.Bytes -> a.total.compareTo(b.total)
+                TrafficSort.Requests -> a.requests.compareTo(b.requests)
+                TrafficSort.Name -> sqliteName(a.name, b.name)
+            }
+            val secondary = when (effective.sort) {
+                TrafficSort.Bytes -> b.requests.compareTo(a.requests)
+                TrafficSort.Requests -> b.total.compareTo(a.total)
+                else -> 0
+            }
+            when {
+                primary != 0 -> sign * primary
+                secondary != 0 -> secondary
+                effective.sort == TrafficSort.Name -> sign * a.name.compareTo(b.name)
+                else -> a.name.compareTo(b.name)
+            }
+        }
+        val first = start.coerceAtMost(sorted.size)
+        val length = minOf(limit ?: sorted.size, sorted.size - first)
+        return copy(
+            rows = sorted.subList(first, first + length).toList(),
+            totalRows = sorted.size.toLong(),
+            offset = start.toLong(),
+            sort = if (supportsLastSeen) effective.sort.wire else null,
+            order = if (supportsLastSeen) effective.direction else null,
+        )
+    }
+}
+
+// Match SQLite NOCASE (ASCII folding only) on old full-report readers.
+private fun sqliteName(a: String, b: String): Int {
+    fun fold(c: Char) = if (c in 'A'..'Z') c.lowercaseChar() else c
+    for (i in 0 until minOf(a.length, b.length)) {
+        val diff = fold(a[i]).compareTo(fold(b[i]))
+        if (diff != 0) return diff
+    }
+    return a.length.compareTo(b.length)
 }
 
 /** The labels recorded for the network the engine goes out on. */

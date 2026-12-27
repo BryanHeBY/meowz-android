@@ -3,6 +3,8 @@ package io.github.bryanheby.meowz.android.ksu
 import io.github.bryanheby.meowz.android.api.MeowzAndroidApi
 import io.github.bryanheby.meowz.android.logbook.LogbookLevel
 import io.github.bryanheby.meowz.android.traffic.TrafficGroup
+import io.github.bryanheby.meowz.android.traffic.TrafficOrder
+import io.github.bryanheby.meowz.android.traffic.TrafficSort
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -192,6 +194,18 @@ class KsuDaemonClientTest {
         val ledgerReq = server.takeRequest()
         assertTrue(ledgerReq.path!!.startsWith("/ksu/traffic/ledger?"))
         assertTrue(ledgerReq.path!!.contains("by=host"))
+        assertTrue(ledgerReq.path!!.contains("sort=bytes"))
+        val newest = TrafficOrder(TrafficSort.LastSeen)
+        server.enqueue(MockResponse().setBody("""{"rows":[{"name":"old","upload":8}]}"""))
+        val legacy = client.readTrafficLedger("2026-12-01", "2026-12-25", TrafficGroup.Host, order = newest)
+        assertTrue(!legacy.supportsLastSeen && legacy.rows.single().lastSeen == null)
+        assertTrue(server.takeRequest().path!!.contains("sort=lastSeen"))
+        server.enqueue(MockResponse().setBody("""{"sort":"lastSeen","order":"desc","totalRows":1,"rows":[{"name":"a","lastSeen":1798331234567}]}"""))
+        val current = client.readTrafficLedger("2026-12-01", "2026-12-25", TrafficGroup.Host, app = "org.example", order = newest)
+        assertTrue(current.supportsLastSeen)
+        assertEquals(1798331234567L, current.rows.single().lastSeen)
+        assertEquals("org.example", server.takeRequest().requestUrl!!.queryParameter("app"))
+
 
         server.enqueue(MockResponse().setBody("""{"events":[{"time":123,"process":"DAEMON","kind":"TUN_EXIT","code":1,"pid":99}]}"""))
         val diag = client.readDiagnostics()

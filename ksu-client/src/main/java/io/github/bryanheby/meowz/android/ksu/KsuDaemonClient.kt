@@ -12,6 +12,7 @@ import io.github.bryanheby.meowz.android.preference.ConfigurationOverride
 import io.github.bryanheby.meowz.android.preference.ConfigurationOverrideCodec
 import io.github.bryanheby.meowz.android.preference.OverrideSection
 import io.github.bryanheby.meowz.android.traffic.TrafficGroup
+import io.github.bryanheby.meowz.android.traffic.TrafficOrder
 import io.github.bryanheby.meowz.android.traffic.TrafficReport
 import java.io.IOException
 import java.net.UnknownServiceException
@@ -512,11 +513,18 @@ class KsuDaemonClient(
         app: String? = null,
         policy: String? = null,
         network: String? = null,
+        order: TrafficOrder = TrafficOrder(),
+        limit: Int? = null,
+        offset: Int = 0,
     ): TrafficReport {
         val builder = url("ksu", "traffic", "ledger")
             .addQueryParameter("from", from)
             .addQueryParameter("to", to)
             .addQueryParameter("by", by.wire)
+            .addQueryParameter("sort", order.sort.wire)
+            .addQueryParameter("order", order.direction)
+            .addQueryParameter("offset", offset.toString())
+        limit?.let { builder.addQueryParameter("limit", it.toString()) }
         host?.let { builder.addQueryParameter("host", it) }
         app?.let { builder.addQueryParameter("app", it) }
         policy?.let { builder.addQueryParameter("policy", it) }
@@ -525,7 +533,7 @@ class KsuDaemonClient(
             decode(TrafficReport.serializer(), body)
         }
         report.error?.let { throw IOException(it) }
-        return report
+        return report.ordered(order, limit, offset)
     }
 
     suspend fun clearTrafficLedger(): Boolean = execute(
