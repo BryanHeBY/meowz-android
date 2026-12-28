@@ -109,6 +109,49 @@ class ProxyGroupsReadinessTest {
     }
 
     @Test
+    fun `a failed refresh keeps the groups until a successful empty response clears them`() = runBlocking {
+        val reads = AtomicInteger()
+        show(selectionCode = { 204 }) { _, path ->
+            if (path != "/proxies") null else when (reads.incrementAndGet()) {
+                2 -> 503 to ""
+                3 -> 200 to """{"proxies":{}}"""
+                else -> null
+            }
+        }
+        lifecycle.value = running("first")
+        val initial = awaitGroups()
+
+        viewModel.onRetry()
+        val stale = withTimeout(3_000) { viewModel.uiState.first { it.status == ControllerStatus.Stale } }
+        assertEquals(initial.groups, stale.groups)
+
+        viewModel.onRetry()
+        val empty = withTimeout(3_000) { viewModel.uiState.first { it.status == ControllerStatus.Ready } }
+        assertTrue(empty.groups.isEmpty())
+    }
+
+    @Test
+    fun `a same profile reconnect without a stopping event cannot reuse stale groups`() = runBlocking {
+        val reads = AtomicInteger()
+        show(selectionCode = { 204 }) { _, path ->
+            if (path == "/proxies" && reads.incrementAndGet() > 1) 503 to "" else null
+        }
+        lifecycle.value = running("first")
+        awaitGroups()
+        viewModel.onToggleExpanded("Proxy")
+        val stale = withTimeout(3_000) {
+            viewModel.uiState.first { it.status == ControllerStatus.Stale && it.expandedGroup == "Proxy" }
+        }
+        assertTrue(stale.groups.isNotEmpty())
+
+        lifecycle.value = running("second")
+        val failed = withTimeout(3_000) {
+            viewModel.uiState.first { it.status == ControllerStatus.Failed && it.expandedGroup == null }
+        }
+        assertTrue(failed.groups.isEmpty())
+    }
+
+    @Test
     fun `a successful PUT response from before a same profile restart has no completion side effects`() = runBlocking {
         val requested = CountDownLatch(1)
         val release = CountDownLatch(1)

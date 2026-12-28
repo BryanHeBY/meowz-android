@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.bryanheby.meowz.android.R
@@ -33,6 +35,41 @@ import org.junit.Test
 
 class AdaptiveProxyScreenTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun refreshFailureOnlyAdvertisesGroupsWhenTheyAreVisible() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val group = ProxyGroupUi("Fallback", "LoadBalance", "", emptyList(), adaptive = AdaptiveGroupStatus(emptyList()))
+        var state by mutableStateOf(ProxyGroupsUiState(
+            state = ServiceState.Connected,
+            groups = listOf(group),
+            status = ControllerStatus.Stale,
+        ))
+        compose.setContent {
+            MeowzAndroidTheme(darkTheme = false) {
+                ProxyGroupsScreen(
+                    state = state,
+                    contentPadding = PaddingValues(0.dp),
+                    onToggleExpanded = {},
+                    onSelectNode = { _, _ -> },
+                    onTestGroup = {},
+                    onRetry = { state = state.copy(status = ControllerStatus.Ready) },
+                    onOpenNode = { _, _, _ -> },
+                )
+            }
+        }
+        val list = compose.onNodeWithTag("proxy_groups_root")
+        val stale = app.getString(R.string.proxy_groups_refresh_stale)
+        compose.onNodeWithText(stale).assertIsDisplayed()
+        list.performScrollToNode(hasText(group.name))
+        compose.onNodeWithText(group.name).assertIsDisplayed()
+        list.performScrollToNode(hasText(stale))
+
+        compose.runOnIdle { state = state.copy(groups = emptyList()) }
+        compose.onNodeWithText(app.getString(R.string.proxy_groups_refresh_failed)).assertIsDisplayed()
+        compose.onNodeWithText(stale).assertDoesNotExist()
+        compose.onNodeWithText(app.getString(R.string.proxy_groups_retry)).performScrollTo().performClick()
+        compose.onNodeWithText(app.getString(R.string.proxy_no_groups)).assertIsDisplayed()
+    }
 
     @Test fun latencyIsImmediateAndOnlyThroughputOpensOptions() {
         val group = ProxyGroupUi(

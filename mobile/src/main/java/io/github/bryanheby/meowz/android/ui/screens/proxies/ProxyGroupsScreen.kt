@@ -142,7 +142,7 @@ fun ProxyGroupsScreen(
                 GlassCard {
                     Text(
                         text = stringResource(
-                            if (state.status == ControllerStatus.Failed) R.string.proxy_groups_refresh_failed
+                            if (state.groups.isEmpty()) R.string.proxy_groups_refresh_failed
                             else R.string.proxy_groups_refresh_stale,
                         ),
                         color = MaterialTheme.meowzAndroid.mutedText,
