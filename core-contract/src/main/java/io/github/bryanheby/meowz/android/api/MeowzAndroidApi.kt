@@ -767,23 +767,24 @@ data class LogStreamEvent(val entry: LogEntry? = null)
 private class StreamClosed(code: Int, reason: String) :
     IOException("websocket closed ($code${if (reason.isEmpty()) "" else ": $reason"})")
 
+/** Keep cancellation attached to the call until the response is consumed. */
 suspend fun Call.awaitBody(read: (Response) -> String): String = suspendCancellableCoroutine { cont ->
-    cont.invokeOnCancellation { cancel() }
+    cont.invokeOnCancellation { runCatching { cancel() } }
     enqueue(object : Callback {
         override fun onResponse(call: Call, response: Response) {
-            response.use {
-                if (cont.isActive) {
-                    try {
-                        cont.resume(read(response))
-                    } catch (e: IOException) {
-                        cont.resumeWithException(e)
-                    }
+            val body = try {
+                response.use {
+                    if (!cont.isActive) return
+                    read(it)
                 }
+            } catch (e: Exception) {
+                if (cont.isActive) cont.resumeWithException(e)
+                return
             }
+            if (cont.isActive) cont.resume(body)
         }
-
         override fun onFailure(call: Call, e: IOException) {
-            if (!cont.isCancelled) cont.resumeWithException(e)
+            if (cont.isActive) cont.resumeWithException(e)
         }
     })
 }

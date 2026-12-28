@@ -1,11 +1,19 @@
 package io.github.bryanheby.meowz.android.api
 
-import java.util.concurrent.TimeUnit
 import io.github.bryanheby.meowz.android.aidl.ByteTotals
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -41,6 +49,54 @@ class MeowzAndroidApiTest {
     @After
     fun tearDown() {
         server.shutdown()
+    }
+
+    @Test
+    fun `cancelling after body reads begin cancels the HTTP call`() = runBlocking {
+        val readingBody = CompletableDeferred<Call>()
+        val client = OkHttpClient.Builder()
+            .readTimeout(5, TimeUnit.SECONDS)
+            .eventListener(object : EventListener() {
+                override fun responseBodyStart(call: Call) {
+                    readingBody.complete(call)
+                }
+            })
+            .build()
+        server.enqueue(MockResponse().setBody("{}").throttleBody(1, 1, TimeUnit.SECONDS))
+
+        val request = async { MeowzAndroidApi(server.url("/"), client).configs() }
+        val call = withTimeout(3_000) { readingBody.await() }
+        withTimeout(3_000) { request.cancelAndJoin() }
+
+        assertTrue(call.isCanceled())
+    }
+
+    @Test
+    fun `an interrupted response body is reported as unreachable`() = runTest {
+        server.enqueue(
+            MockResponse().setBody("x".repeat(4096)).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY),
+        )
+
+        try {
+            api.configs()
+            fail("Expected an interrupted response")
+        } catch (e: MeowzAndroidApiException.Unreachable) {
+            assertTrue(e.cause is java.io.IOException)
+        }
+    }
+
+    @Test
+    fun `body reader exceptions reach the suspended caller`() = runBlocking {
+        server.enqueue(MockResponse().setBody("response"))
+        val call = OkHttpClient().newCall(Request.Builder().url(server.url("/")).build())
+        val expected = IllegalStateException("reader failed")
+        val error = runCatching {
+            withTimeout(3_000) { call.awaitBody { throw expected } }
+        }.exceptionOrNull()
+        // Coroutine stack trace recovery may wrap the original exception in a copy.
+        assertEquals(expected.javaClass, error?.javaClass)
+        assertEquals(expected.message, error?.message)
+        assertTrue(error === expected || error?.cause === expected)
     }
 
     @Test
