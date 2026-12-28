@@ -33,6 +33,21 @@ object MeowzAndroidCore {
         fallbackRecovery: Boolean = false,
     ): Int
 
+    external fun nativeStartEngineWithPortal(
+        vpnService: android.net.VpnService?,
+        addr: String,
+        dashboardSecret: String,
+        mode: String,
+        dns: String,
+        profileId: Long,
+        capability: String,
+        sourceDnsRequiresBuiltin: Boolean,
+        nameserverPolicy: String,
+        fallbackTransition: Long,
+        fallbackRecovery: Boolean,
+        captivePortalRules: String,
+    ): Int
+
     /** Commits a staged preference and, when requested, installs its live resolver. Returns a DNS issue code on failure. */
     external fun nativeCommitDns(dns: String, staged: String, target: String, selectedId: Long, applyLive: Boolean): String?
 

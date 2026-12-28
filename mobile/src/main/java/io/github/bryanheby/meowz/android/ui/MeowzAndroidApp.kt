@@ -994,6 +994,7 @@ private fun SettingsRoute(
     val checkFailedFmt = stringResource(R.string.settings_update_failed)
     val notificationFailed = stringResource(R.string.settings_vpn_notification_failed)
     val bootFailed = stringResource(R.string.settings_boot_save_failed)
+    val portalSaveFailed = stringResource(R.string.settings_captive_portal_save_failed)
     val noApp = stringResource(R.string.settings_update_no_app)
 
     LaunchedEffect(viewModel) {
@@ -1003,6 +1004,7 @@ private fun SettingsRoute(
                 is SettingsEvent.UpdateCheckFailed -> String.format(checkFailedFmt, event.reason)
                 SettingsEvent.NotificationPreferenceFailed -> notificationFailed
                 SettingsEvent.BootPreferenceFailed -> bootFailed
+                SettingsEvent.CaptivePortalSaveFailed -> portalSaveFailed
             }
             snackbarHost.showSnackbar(message)
         }
@@ -1018,6 +1020,9 @@ private fun SettingsRoute(
             onShowExitIpChange = viewModel::onShowExitIpChange,
             onConfigurationOverride = onConfigurationOverride,
             onStartOnBootChange = viewModel::onStartOnBootChange,
+            onCaptivePortalChanged = viewModel::onCaptivePortalChanged,
+            onCaptivePortalRuleAdded = viewModel::onCaptivePortalRuleAdded,
+            onCaptivePortalRuleRemoved = viewModel::onCaptivePortalRuleRemoved,
             onVpnNotificationDetailsChange = viewModel::onVpnNotificationDetailsChange,
             onSystemVpnNotificationSettings = {
                 if (!FlavorUiHooks.openSystemVpnNotificationSettings(context)) {

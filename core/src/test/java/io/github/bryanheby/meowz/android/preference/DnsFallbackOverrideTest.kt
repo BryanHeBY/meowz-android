@@ -41,7 +41,8 @@ class DnsFallbackOverrideTest {
             .declaredMethods.filter { java.lang.reflect.Modifier.isNative(it.modifiers) }
             .associate { it.name to it.parameterCount }
         for ((name, args) in mapOf(
-            "nativeStartEngine" to 11, "nativeCheckCachedDnsForProfile" to 6,
+            "nativeStartEngine" to 11, "nativeStartEngineWithPortal" to 12,
+            "nativeCheckCachedDnsForProfile" to 6,
             "nativeCheckFallbackGeoIp" to 0, "nativeBeginFallbackGeoIpTransition" to 0,
             "nativeStageFallbackGeoIpTransition" to 6, "nativeDiscardFallbackGeoIpTransition" to 1,
         )) assertEquals(name, args, native[name])

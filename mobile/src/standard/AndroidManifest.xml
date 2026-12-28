@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <queries>
+        <package android:name="com.android.captiveportallogin" />
+        <package android:name="com.google.android.captiveportallogin" />
+    </queries>
+
     <application>
         <!-- Quick Settings VPN toggle. Runs in :vpn beside VpnService. Keep the
              original component name so existing Quick Settings tiles survive. -->

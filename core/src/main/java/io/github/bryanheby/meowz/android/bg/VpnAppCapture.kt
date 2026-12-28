@@ -15,6 +15,14 @@ internal data class VpnAppCapture(val mode: String, val packages: Set<String> = 
         else -> false
     }
 
+    fun withPortalLoginBypass(enabled: Boolean, installedSystemApps: () -> Set<String>): VpnAppCapture {
+        // A user's explicit allowlist wins, including an explicitly selected login app.
+        if (!enabled || (mode != "all" && mode != "exclude")) return this
+        val portals = installedSystemApps()
+        if (portals.isEmpty()) return this
+        return normalised("exclude", packages + portals)
+    }
+
     fun union(other: VpnAppCapture): VpnAppCapture {
         if (mode == "all" || other.mode == "all") return All
         val combined = when {

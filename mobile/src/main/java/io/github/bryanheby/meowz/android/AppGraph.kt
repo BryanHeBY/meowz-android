@@ -26,6 +26,8 @@ import io.github.bryanheby.meowz.android.contract.StartOnBootController
 import io.github.bryanheby.meowz.android.net.ExitIpLookup
 import io.github.bryanheby.meowz.android.net.ProxyProber
 import io.github.bryanheby.meowz.android.preference.DnsPreference
+import io.github.bryanheby.meowz.android.preference.CaptivePortalPreference
+import io.github.bryanheby.meowz.android.preference.CaptivePortalStore
 import io.github.bryanheby.meowz.android.preference.ExitIpPreference
 import io.github.bryanheby.meowz.android.preference.ThemeModePreference
 import io.github.bryanheby.meowz.android.repo.InstalledAppsRepository
@@ -100,6 +102,10 @@ object AppGraph {
 
     /** Settings flips it; Home's exit-IP card follows. */
     val showExitIp: ExitIpPreference get() = backend.showExitIp
+    private val captivePortal by lazy {
+        if (BuildConfig.KSU_DAEMON || BuildConfig.RUSTTIER_PRIVATE_TRIAL) null
+        else CaptivePortalPreference(CaptivePortalStore.forContext(appContext))
+    }
     val dnsPreference: DnsPreference get() = backend.dnsPreference
     val exitIpLookup: ExitIpLookup by lazy { ExitIpLookup() }
     val ipGeo: MeowzIpGeoStore get() = backend.ipGeo
@@ -229,6 +235,7 @@ object AppGraph {
                     // Fork releases are distributed through this project's GitHub Releases page.
                     latestRelease = null,
                     installedVersion = BuildConfig.VERSION_NAME,
+                    captivePortal = captivePortal,
                 )
 
                 ConfigurationOverrideViewModel::class.java -> ConfigurationOverrideViewModel(

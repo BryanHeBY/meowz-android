@@ -9,6 +9,7 @@ macro_rules! core_jni {
 }
 
 mod attachment_backend;
+mod captive_portal;
 mod configuration_override;
 mod diagnostics;
 mod dns_override;
@@ -312,6 +313,10 @@ fn start(options: StartOptions, mut dns: live_dns::Dns, host: Arc<host::Host>) -
     }) {
         yaml.insert("find-process-mode".into(), "always".into());
     }
+    dns.captive_portal.apply_rules(&mut yaml);
+    if let Some(block) = yaml.get_mut("dns").and_then(Value::as_mapping_mut) {
+        dns.captive_portal.apply_dns(block);
+    }
     dns.profile_dns = profile_dns;
     dns.source_dns_requires_builtin = options.source_dns_requires_builtin;
     dns.profile_id = options.profile_id;
@@ -446,10 +451,23 @@ core_jni! { fn nativeSetHomeDir(mut env: JNIEnv, _class: JClass, dir: JString) {
 
 core_jni! {
     fn nativeStartEngine(
-        mut env: JNIEnv, _class: JClass, service: JObject, addr: JString, dashboard_secret: JString,
+        env: JNIEnv, class: JClass, service: JObject, addr: JString, dashboard_secret: JString,
         mode: JString, dns: JString, profile_id: jlong, capability: JString,
         source_dns_requires_builtin: jboolean, nameserver_policy: JString,
         transition: jlong, recovery: jboolean,
+    ) -> jint {
+        nativeStartEngineWithPortal(env, class, service, addr, dashboard_secret, mode, dns,
+            profile_id, capability, source_dns_requires_builtin, nameserver_policy,
+            transition, recovery, JString::default())
+    }
+}
+
+core_jni! {
+    fn nativeStartEngineWithPortal(
+        mut env: JNIEnv, _class: JClass, service: JObject, addr: JString, dashboard_secret: JString,
+        mode: JString, dns: JString, profile_id: jlong, capability: JString,
+        source_dns_requires_builtin: jboolean, nameserver_policy: JString,
+        transition: jlong, recovery: jboolean, captive_portal: JString,
     ) -> jint {
         let result = (|| {
             let options = StartOptions {
@@ -462,7 +480,10 @@ core_jni! {
                 transition,
                 recovery: recovery != JNI_FALSE,
             };
-            let dns = live_dns::Dns::decode(&read(&mut env, &dns)?, &read(&mut env, &nameserver_policy)?, profile_id)?;
+            let mut dns = live_dns::Dns::decode(&read(&mut env, &dns)?, &read(&mut env, &nameserver_policy)?, profile_id)?;
+            if !captive_portal.is_null() {
+                dns.captive_portal = captive_portal::CaptivePortal::decode(&read(&mut env, &captive_portal)?);
+            }
             let host = host::Host::new(&env, &service)?;
             start(options, dns, host)
         })();

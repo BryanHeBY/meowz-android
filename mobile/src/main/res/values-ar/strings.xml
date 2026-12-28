@@ -722,4 +722,20 @@
     <string name="settings_tun_saved_ranges">النطاقات المحفوظة: \u2068%1$s\u2069 · \u2068%2$s\u2069</string>
     <string name="settings_tun_save_for_reconnect">حفظ للاتصال التالي</string>
     <string name="home_vpn_stop_refused">لم يقبل Android طلب إيقاف VPN. أعد المحاولة أو افصل الاتصال من إعدادات VPN.</string>
+    <string name="settings_captive_portal">تجاوز بوابات Wi-Fi العامة</string>
+    <string name="settings_captive_portal_desc">في وضع القواعد، تتصل النطاقات المطابقة مباشرةً وتتجاوز Fake-IP إذا سمح الملف بذلك. أعد الاتصال للتطبيق.</string>
+    <string name="settings_captive_portal_rules">قواعد بوابة Wi-Fi</string>
+    <string name="settings_captive_portal_rules_summary_builtin">%1$d مدمجة</string>
+    <string name="settings_captive_portal_rules_summary_custom">%1$d مدمجة، %2$d مخصّصة</string>
+    <string name="settings_captive_portal_rules_hint">أضف نطاقًا (portal.example.com) أو لاحقة (+.example.com) أو رابطًا أو قاعدة DOMAIN / DOMAIN-SUFFIX. أعد الاتصال ليُطبَّق.</string>
+    <string name="settings_captive_portal_rule_placeholder">+.example.com</string>
+    <string name="settings_captive_portal_rule_add">إضافة قاعدة</string>
+    <string name="settings_captive_portal_rule_remove">إزالة القاعدة</string>
+    <string name="settings_captive_portal_rule_invalid">أدخل نطاقًا صالحًا أو لاحقة +. أو رابطًا أو قاعدة DOMAIN / DOMAIN-SUFFIX.</string>
+    <string name="settings_captive_portal_rule_duplicate">القاعدة موجودة بالفعل في القائمة.</string>
+    <string name="settings_captive_portal_custom_header">القواعد المخصّصة</string>
+    <string name="settings_captive_portal_custom_empty">لا توجد قواعد مخصّصة بعد.</string>
+    <string name="settings_captive_portal_builtin_header">القواعد المدمجة (%1$d)</string>
+    <string name="settings_captive_portal_done">تم</string>
+    <string name="settings_captive_portal_save_failed">تعذر حفظ إعدادات بوابة تسجيل الدخول.</string>
 </resources>

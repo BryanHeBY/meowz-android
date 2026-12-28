@@ -670,4 +670,20 @@
     <string name="settings_tun_saved_ranges">Kaydedilen aralıklar: %1$s · %2$s</string>
     <string name="settings_tun_save_for_reconnect">Sonraki bağlantı için kaydet</string>
     <string name="home_vpn_stop_refused">Android VPN durdurma isteğini kabul etmedi. Tekrar deneyin veya VPN ayarlarından bağlantıyı kesin.</string>
+    <string name="settings_captive_portal">Genel Wi-Fi portal geçişi</string>
+    <string name="settings_captive_portal_desc">Kural modunda eşleşen alan adları doğrudan bağlanır ve profil izin verirse Fake-IP kullanmaz. Uygulamak için yeniden bağlanın.</string>
+    <string name="settings_captive_portal_rules">Wi-Fi portal kuralları</string>
+    <string name="settings_captive_portal_rules_summary_builtin">%1$d yerleşik</string>
+    <string name="settings_captive_portal_rules_summary_custom">%1$d yerleşik, %2$d özel</string>
+    <string name="settings_captive_portal_rules_hint">Bir alan adı (portal.example.com), son ek (+.example.com), URL veya DOMAIN / DOMAIN-SUFFIX kuralı ekleyin. Uygulamak için yeniden bağlanın.</string>
+    <string name="settings_captive_portal_rule_placeholder">+.example.com</string>
+    <string name="settings_captive_portal_rule_add">Kural ekle</string>
+    <string name="settings_captive_portal_rule_remove">Kuralı kaldır</string>
+    <string name="settings_captive_portal_rule_invalid">Geçerli bir alan adı, +.son ek, URL veya DOMAIN / DOMAIN-SUFFIX kuralı girin.</string>
+    <string name="settings_captive_portal_rule_duplicate">Kural zaten listede.</string>
+    <string name="settings_captive_portal_custom_header">Özel kurallar</string>
+    <string name="settings_captive_portal_custom_empty">Henüz özel kural yok.</string>
+    <string name="settings_captive_portal_builtin_header">Yerleşik kurallar (%1$d)</string>
+    <string name="settings_captive_portal_done">Tamam</string>
+    <string name="settings_captive_portal_save_failed">Oturum açma portalı ayarları kaydedilemedi.</string>
 </resources>

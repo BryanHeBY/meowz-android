@@ -660,4 +660,20 @@
     <string name="settings_tun_saved_ranges">已保存网段：%1$s · %2$s</string>
     <string name="settings_tun_save_for_reconnect">保存，重连后生效</string>
     <string name="home_vpn_stop_refused">Android 未接受停止 VPN 的请求。请重试，或在系统 VPN 设置中断开。</string>
+    <string name="settings_captive_portal">公共 Wi-Fi 认证直连</string>
+    <string name="settings_captive_portal_desc">规则模式下，匹配的域名直连，并在配置允许时跳过 Fake-IP。重新连接后生效。</string>
+    <string name="settings_captive_portal_rules">自定义认证规则</string>
+    <string name="settings_captive_portal_rules_summary_builtin">内置 %1$d 条</string>
+    <string name="settings_captive_portal_rules_summary_custom">内置 %1$d 条，自定义 %2$d 条</string>
+    <string name="settings_captive_portal_rules_hint">支持输入域名（portal.example.com）、后缀（+.example.com）、网址或 DOMAIN / DOMAIN-SUFFIX 规则。重新连接后生效。</string>
+    <string name="settings_captive_portal_rule_placeholder">+.example.com</string>
+    <string name="settings_captive_portal_rule_add">添加规则</string>
+    <string name="settings_captive_portal_rule_remove">删除规则</string>
+    <string name="settings_captive_portal_rule_invalid">请输入有效的域名、+.后缀、网址或 DOMAIN / DOMAIN-SUFFIX 规则。</string>
+    <string name="settings_captive_portal_rule_duplicate">该规则已在列表中。</string>
+    <string name="settings_captive_portal_custom_header">自定义规则</string>
+    <string name="settings_captive_portal_custom_empty">暂无自定义规则。</string>
+    <string name="settings_captive_portal_builtin_header">内置规则（%1$d）</string>
+    <string name="settings_captive_portal_done">完成</string>
+    <string name="settings_captive_portal_save_failed">无法保存认证页设置。</string>
 </resources>

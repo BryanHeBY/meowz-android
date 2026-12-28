@@ -20,3 +20,11 @@ This merge integrates [meow-rs/meow-android](https://github.com/meow-rs/meow-and
 * To exercise the gated local HTTPS cases, run each mobile variant separately, e.g. `python3 -B tools/with_bounded_https.py ./gradlew :mobile:testStandardDebugUnitTest --rerun`.
 
 Use `git log --oneline HEAD..upstream/main` after fetching upstream to check the next delta. Keep `origin/dev` as the tracking branch. Review the current Core and RustTier SDK pins separately from Android upstream changes.
+
+## Captive portal settings from b274bea5c
+
+[Upstream #177](https://github.com/meow-rs/meow-android/commit/b274bea5c52dfa8201c232977fb4b5d2ff692fc8) adds a default-on captive portal policy. MeowZ Standard makes it opt-in. The switch and custom domains apply together on the next VPN connection. A missing preference or invalid switch value leaves both routing and DNS unchanged.
+
+With the switch on, a Standard proxy-only VPN can leave verified system portal login apps outside the tunnel. An explicit app allowlist takes precedence. A shared overlay keeps its existing application capture. In Rule mode, built-in and custom domains get `DIRECT` rules ahead of broad matches, while explicitly authored domain rules keep their meaning. Compatible Fake-IP blacklists get the same domain exceptions. The filter is reapplied when rebuilding the active DNS settings.
+
+MeowZ keeps its physical-network DNS callbacks and configured upstreams. The pinned Core's YAML `system` policy does not dispatch to those callbacks, so the upstream DHCP nameserver override requires a separate Core change. The old `tun2socks` Global-mode override has no equivalent in the pinned host API. The override, RustTier private flavor, and KSU integration are outside this port. The disabled path uses the existing JNI start descriptor.

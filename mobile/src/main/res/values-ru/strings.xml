@@ -690,4 +690,20 @@
     <string name="settings_tun_saved_ranges">Сохранённые диапазоны: %1$s · %2$s</string>
     <string name="settings_tun_save_for_reconnect">Сохранить для следующего подключения</string>
     <string name="home_vpn_stop_refused">Android не принял запрос на остановку VPN. Повторите попытку или отключитесь в настройках VPN.</string>
+    <string name="settings_captive_portal">Обход порталов Wi-Fi</string>
+    <string name="settings_captive_portal_desc">В режиме правил указанные домены идут напрямую и обходят Fake-IP, если это разрешено профилем. Переподключитесь для применения.</string>
+    <string name="settings_captive_portal_rules">Правила порталов Wi-Fi</string>
+    <string name="settings_captive_portal_rules_summary_builtin">Встроенных: %1$d</string>
+    <string name="settings_captive_portal_rules_summary_custom">Встроенных: %1$d, своих: %2$d</string>
+    <string name="settings_captive_portal_rules_hint">Добавьте домен (portal.example.com), суффикс (+.example.com), URL или правило DOMAIN / DOMAIN-SUFFIX. Переподключитесь, чтобы применить.</string>
+    <string name="settings_captive_portal_rule_placeholder">+.example.com</string>
+    <string name="settings_captive_portal_rule_add">Добавить правило</string>
+    <string name="settings_captive_portal_rule_remove">Удалить правило</string>
+    <string name="settings_captive_portal_rule_invalid">Введите корректный домен, суффикс +., URL или правило DOMAIN / DOMAIN-SUFFIX.</string>
+    <string name="settings_captive_portal_rule_duplicate">Это правило уже есть в списке.</string>
+    <string name="settings_captive_portal_custom_header">Пользовательские правила</string>
+    <string name="settings_captive_portal_custom_empty">Пользовательских правил пока нет.</string>
+    <string name="settings_captive_portal_builtin_header">Встроенные правила (%1$d)</string>
+    <string name="settings_captive_portal_done">Готово</string>
+    <string name="settings_captive_portal_save_failed">Не удалось сохранить настройки страницы входа.</string>
 </resources>

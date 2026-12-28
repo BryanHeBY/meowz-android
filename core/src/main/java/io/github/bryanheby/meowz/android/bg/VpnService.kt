@@ -2064,6 +2064,22 @@ class VpnService : BaseVpnService(), BaseService.Interface {
 
     private fun tunFailure(message: Int): Nothing = throw TunStartupFailure(getString(message))
 
+    private fun systemPortalLoginPackages(): Set<String> {
+        val names = setOf("com.android.captiveportallogin", "com.google.android.captiveportallogin")
+        return names.filterTo(mutableSetOf()) { name ->
+            try {
+                val app = packageManager.getApplicationInfo(name, 0)
+                val system = android.content.pm.ApplicationInfo.FLAG_SYSTEM or
+                    android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
+                // Builder exclusions apply to the whole UID.
+                val siblings = packageManager.getPackagesForUid(app.uid)
+                app.flags and system != 0 && siblings != null && siblings.isNotEmpty() && siblings.all { it in names }
+            } catch (_: PackageManager.NameNotFoundException) {
+                false
+            }
+        }
+    }
+
     private fun buildPlan(
         reconfiguring: Boolean = false,
         retainedProxy: VpnAppCapture? = null,
@@ -2098,7 +2114,13 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             overlayConfig.put("clash_app_mode", clash.mode)
                 .put("clash_packages", JSONArray(clash.packages))
             clash.union(overlay)
-        } else clash
+        } else {
+            // A combined TUN must continue to serve the other lane's captures.
+            clash.withPortalLoginBypass(
+                !BuildConfig.RUSTTIER_PRIVATE_TRIAL && instance?.appliedCaptivePortal?.enabled == true,
+                ::systemPortalLoginPackages,
+            )
+        }
 
         val ipv6 = instance?.tunIpv6() == true
         // A saved edit applies only to a new connection, never while updating a

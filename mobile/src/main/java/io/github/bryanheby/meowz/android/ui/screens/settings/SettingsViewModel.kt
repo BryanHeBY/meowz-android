@@ -4,6 +4,9 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.bryanheby.meowz.android.contract.StartOnBootController
+import io.github.bryanheby.meowz.android.preference.AddCaptivePortalRuleResult
+import io.github.bryanheby.meowz.android.preference.CaptivePortalConfig
+import io.github.bryanheby.meowz.android.preference.CaptivePortalPreference
 import io.github.bryanheby.meowz.android.preference.ExitIpPreference
 import io.github.bryanheby.meowz.android.preference.ThemeMode
 import io.github.bryanheby.meowz.android.preference.ThemeModePreference
@@ -34,6 +37,7 @@ data class SettingsUiState(
     /** Settings' "Start on boot" switch: connect the VPN once the device boots. */
     val startOnBoot: Boolean = false,
     val vpnNotificationDetails: Boolean = true,
+    val captivePortal: CaptivePortalConfig? = null,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     /** An update check is waiting on GitHub. */
     val checkingForUpdate: Boolean = false,
@@ -50,6 +54,7 @@ sealed interface SettingsEvent {
     data class UpdateCheckFailed(val reason: String) : SettingsEvent
     data object NotificationPreferenceFailed : SettingsEvent
     data object BootPreferenceFailed : SettingsEvent
+    data object CaptivePortalSaveFailed : SettingsEvent
 }
 
 class SettingsViewModel(
@@ -65,6 +70,7 @@ class SettingsViewModel(
      */
     private val latestRelease: (suspend () -> AppRelease)?,
     private val installedVersion: String,
+    private val captivePortal: CaptivePortalPreference? = null,
 ) : ViewModel() {
 
     private val versionPair = MutableStateFlow("" to "")
@@ -72,7 +78,12 @@ class SettingsViewModel(
     private val bootPreferenceWrites = Mutex()
     private val notificationDetails = MutableStateFlow(readNotificationDetails())
 
-    private data class Switches(val exitIp: Boolean, val onBoot: Boolean, val details: Boolean)
+    private data class Switches(
+        val exitIp: Boolean,
+        val onBoot: Boolean,
+        val details: Boolean,
+        val portal: CaptivePortalConfig?,
+    )
     private val update = MutableStateFlow<AppRelease?>(null)
 
     private val _events = MutableSharedFlow<SettingsEvent>(extraBufferCapacity = 4)
@@ -82,8 +93,9 @@ class SettingsViewModel(
         exitIp.enabled,
         startOnBoot.enabled,
         notificationDetails,
-    ) { showExitIp, onBoot, details ->
-        Switches(showExitIp == true, onBoot, details)
+        captivePortal?.config ?: MutableStateFlow(null),
+    ) { showExitIp, onBoot, details, portal ->
+        Switches(showExitIp == true, onBoot, details, portal)
     }
 
     val uiState: StateFlow<SettingsUiState> = combine(
@@ -92,13 +104,14 @@ class SettingsViewModel(
         checking,
         update,
         theme.mode,
-    ) { (app, engine), (showExitIp, onBoot, details), isChecking, newer, mode ->
+    ) { (app, engine), (showExitIp, onBoot, details, portal), isChecking, newer, mode ->
         SettingsUiState(
             appVersion = app,
             engineVersion = engine,
             showExitIp = showExitIp,
             startOnBoot = onBoot,
             vpnNotificationDetails = details,
+            captivePortal = portal,
             themeMode = mode,
             checkingForUpdate = isChecking,
             update = newer,
@@ -118,6 +131,28 @@ class SettingsViewModel(
         } catch (e: IOException) {
             Timber.w(e, "Cannot save VPN notification mode")
             _events.tryEmit(SettingsEvent.NotificationPreferenceFailed)
+        }
+    }
+
+    fun onCaptivePortalChanged(enabled: Boolean) = savePortal { setEnabled(enabled) }
+
+    suspend fun onCaptivePortalRuleAdded(rule: String): AddCaptivePortalRuleResult = try {
+        captivePortal?.addCustomRule(rule) ?: AddCaptivePortalRuleResult.Invalid
+    } catch (e: IOException) {
+        Timber.w(e, "Cannot save captive portal rule")
+        AddCaptivePortalRuleResult.SaveFailed
+    }
+
+    fun onCaptivePortalRuleRemoved(rule: String) = savePortal { removeCustomRule(rule) }
+
+    private fun savePortal(action: suspend CaptivePortalPreference.() -> Unit) {
+        viewModelScope.launch {
+            try {
+                captivePortal?.action()
+            } catch (e: IOException) {
+                Timber.w(e, "Cannot save captive portal configuration")
+                _events.tryEmit(SettingsEvent.CaptivePortalSaveFailed)
+            }
         }
     }
 

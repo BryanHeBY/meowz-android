@@ -665,4 +665,20 @@
     <string name="settings_tun_saved_ranges">သိမ်းထားသော အပိုင်းများ: %1$s · %2$s</string>
     <string name="settings_tun_save_for_reconnect">နောက်တစ်ကြိမ် ချိတ်ဆက်ရန် သိမ်းပါ</string>
     <string name="home_vpn_stop_refused">VPN ရပ်တန့်ရန် တောင်းဆိုချက်ကို Android က လက်မခံပါ။ ပြန်ကြိုးစားပါ သို့မဟုတ် VPN ဆက်တင်မှ ဖြုတ်ပါ။</string>
+    <string name="settings_captive_portal">အများသုံး Wi-Fi လော့ဂ်အင် ကျော်ဖြတ်ရန်</string>
+    <string name="settings_captive_portal_desc">စည်းမျဉ်းမုဒ်တွင် ကိုက်ညီသော ဒိုမိန်းများကို တိုက်ရိုက်ချိတ်ဆက်ပြီး ပရိုဖိုင်က ခွင့်ပြုလျှင် Fake-IP ကို ကျော်သွားသည်။ အသုံးပြုရန် ပြန်ချိတ်ဆက်ပါ။</string>
+    <string name="settings_captive_portal_rules">Wi-Fi လော့ဂ်အင် စည်းမျဉ်းများ</string>
+    <string name="settings_captive_portal_rules_summary_builtin">မူလ %1$d ခု</string>
+    <string name="settings_captive_portal_rules_summary_custom">မူလ %1$d ခု၊ စိတ်ကြိုက် %2$d ခု</string>
+    <string name="settings_captive_portal_rules_hint">ဒိုမိန်း (portal.example.com)၊ နောက်ဆက် (+.example.com)၊ URL သို့မဟုတ် DOMAIN / DOMAIN-SUFFIX စည်းမျဉ်း ထည့်ပါ။ သက်ရောက်ရန် ပြန်ချိတ်ဆက်ပါ။</string>
+    <string name="settings_captive_portal_rule_placeholder">+.example.com</string>
+    <string name="settings_captive_portal_rule_add">စည်းမျဉ်းထည့်ရန်</string>
+    <string name="settings_captive_portal_rule_remove">စည်းမျဉ်းဖယ်ရှားရန်</string>
+    <string name="settings_captive_portal_rule_invalid">မှန်ကန်သော ဒိုမိန်း၊ +.နောက်ဆက်၊ URL သို့မဟုတ် DOMAIN / DOMAIN-SUFFIX စည်းမျဉ်း ထည့်ပါ။</string>
+    <string name="settings_captive_portal_rule_duplicate">ဤစည်းမျဉ်းသည် စာရင်းတွင် ရှိပြီးသားဖြစ်သည်။</string>
+    <string name="settings_captive_portal_custom_header">စိတ်ကြိုက်စည်းမျဉ်းများ</string>
+    <string name="settings_captive_portal_custom_empty">စိတ်ကြိုက်စည်းမျဉ်း မရှိသေးပါ။</string>
+    <string name="settings_captive_portal_builtin_header">မူလစည်းမျဉ်းများ (%1$d)</string>
+    <string name="settings_captive_portal_done">ပြီးပါပြီ</string>
+    <string name="settings_captive_portal_save_failed">လော့ဂ်အင် စာမျက်နှာ ဆက်တင်များကို သိမ်းဆည်း၍ မရပါ။</string>
 </resources>

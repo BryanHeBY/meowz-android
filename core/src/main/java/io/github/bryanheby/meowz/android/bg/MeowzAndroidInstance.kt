@@ -7,8 +7,11 @@ import io.github.bryanheby.meowz.android.Core
 import io.github.bryanheby.meowz.android.aidl.ControllerEndpoint
 import io.github.bryanheby.meowz.android.aidl.SessionStats
 import io.github.bryanheby.meowz.android.aidl.TrafficStats
+import io.github.bryanheby.meowz.android.core.BuildConfig
 import io.github.bryanheby.meowz.android.core.MeowzAndroidCore
 import io.github.bryanheby.meowz.android.database.ClashProfile
+import io.github.bryanheby.meowz.android.preference.CaptivePortalConfig
+import io.github.bryanheby.meowz.android.preference.CaptivePortalStore
 import io.github.bryanheby.meowz.android.preference.ConfigurationOverride
 import io.github.bryanheby.meowz.android.preference.ConfigurationOverrideStore
 import io.github.bryanheby.meowz.android.preference.CoreBehaviorRuntime
@@ -39,6 +42,8 @@ class MeowzAndroidInstance(profile: ClashProfile) {
     val profileName: String get() = profile.name
     @Volatile internal var appliedDns: DnsSettings? = null
     @Volatile internal var appliedOverride: ConfigurationOverride? = null
+    internal var appliedCaptivePortal: CaptivePortalConfig? = null
+        private set
     internal var fallbackTransition = 0L
     internal var fallbackRecovery = false
 
@@ -194,6 +199,10 @@ class MeowzAndroidInstance(profile: ClashProfile) {
         // The shared user route-mode pick overrides the profile's `mode:`; empty
         // follows the profile.
         val routeMode = RouteModeStore.default.load()?.wire.orEmpty()
+        // Read the global switch even when recovering a profile. A rollback
+        // must not restore an old enabled preference after the user turned it off.
+        val captivePortal = if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) CaptivePortalConfig()
+            else CaptivePortalStore.forContext(context).load()
         val capability = mintCredential()
         // Before the start, so the traffic ledger counts days in the
         // device's zone from its first flush.
@@ -216,11 +225,23 @@ class MeowzAndroidInstance(profile: ClashProfile) {
             val sourceDnsRequiresBuiltin = builtinDns && MeowzAndroidCore.nativeSourceDnsRequiresBuiltin(yaml)
             val withHosts = DnsHostsRuntime.apply(withCore, override.dnsHosts, builtinDns)
             configFile.writeText(FakeIpFilterRuntime.apply(withHosts, override.fakeIpFilter, builtinDns))
-            val port = MeowzAndroidCore.nativeStartEngine(
-                context as? VpnService, "127.0.0.1:9090", mintCredential(), routeMode, dns.encode(), activeConfig.profileId, capability,
-                sourceDnsRequiresBuiltin, override.dnsWireOverride.wire(),
-                fallbackTransition, fallbackRecovery,
-            )
+            val dashboardSecret = mintCredential()
+            val settings = dns.encode()
+            val nameserverPolicy = override.dnsWireOverride.wire()
+            val portalRules = captivePortal.runtimeRules()
+            val port = if (portalRules.isEmpty()) {
+                MeowzAndroidCore.nativeStartEngine(
+                    context as? VpnService, "127.0.0.1:9090", dashboardSecret, routeMode, settings,
+                    activeConfig.profileId, capability, sourceDnsRequiresBuiltin, nameserverPolicy,
+                    fallbackTransition, fallbackRecovery,
+                )
+            } else {
+                MeowzAndroidCore.nativeStartEngineWithPortal(
+                    context as? VpnService, "127.0.0.1:9090", dashboardSecret, routeMode, settings,
+                    activeConfig.profileId, capability, sourceDnsRequiresBuiltin, nameserverPolicy,
+                    fallbackTransition, fallbackRecovery, portalRules,
+                )
+            }
             if (port <= 0) {
                 val error = MeowzAndroidCore.nativeGetLastError()
                 DnsIssue.entries.firstOrNull { it.name == error }?.let { throw DnsActivationException(it) }
@@ -229,6 +250,7 @@ class MeowzAndroidInstance(profile: ClashProfile) {
             }
             appliedDns = dns
             appliedOverride = override
+            appliedCaptivePortal = captivePortal
             controllerEndpoint = ControllerEndpoint(port, capability)
         }
         val meter = NetworkTrafficMeter(startedAt = System.currentTimeMillis())

@@ -22,6 +22,7 @@ pub(crate) struct Dns {
     pub geoip: Option<Snapshot>,
     pub mode: DnsUpstreams,
     pub applied_block: Mapping,
+    pub captive_portal: crate::captive_portal::CaptivePortal,
     applied_revision: u64,
 }
 
@@ -51,6 +52,7 @@ impl Dns {
             geoip: None,
             mode,
             applied_block: Mapping::new(),
+            captive_portal: Default::default(),
             applied_revision: 1,
         })
     }
@@ -81,6 +83,7 @@ impl Dns {
             bail!(DnsIssue::ResolverRejected);
         }
         let mut candidate = engine_dns_block(self.profile_dns.clone(), mode, &self.policy)?;
+        self.captive_portal.apply_dns(&mut candidate);
         for key in ["store-fake-ip", "fake-ip-range6"] {
             if let Some(value) = self.applied_block.get(key) {
                 if key == "store-fake-ip" || !candidate.contains_key(key) {

@@ -48,6 +48,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.bryanheby.meowz.android.R
 import io.github.bryanheby.meowz.android.aidl.VpnTunAddresses
+import io.github.bryanheby.meowz.android.preference.AddCaptivePortalRuleResult
+import io.github.bryanheby.meowz.android.preference.BUILTIN_CAPTIVE_PORTAL_DOMAINS
 import io.github.bryanheby.meowz.android.preference.ThemeMode
 import io.github.bryanheby.meowz.android.ui.FlavorUiHooks
 import io.github.bryanheby.meowz.android.ui.components.GlassCard
@@ -67,6 +69,9 @@ fun SettingsScreen(
     onShowExitIpChange: (Boolean) -> Unit,
     onConfigurationOverride: () -> Unit,
     onStartOnBootChange: (Boolean) -> Unit,
+    onCaptivePortalChanged: (Boolean) -> Unit,
+    onCaptivePortalRuleAdded: suspend (String) -> AddCaptivePortalRuleResult,
+    onCaptivePortalRuleRemoved: (String) -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     onPrivacyPolicy: () -> Unit,
     onVpnNotificationDetailsChange: (Boolean) -> Unit,
@@ -76,6 +81,16 @@ fun SettingsScreen(
 ) {
     val unavailable = stringResource(R.string.settings_version_unavailable)
     var themeDialog by remember { mutableStateOf(false) }
+    var portalDialog by remember { mutableStateOf(false) }
+    val portal = state.captivePortal
+    if (portalDialog && portal != null) {
+        CaptivePortalRulesDialog(
+            customRules = portal.customDomains,
+            onAddRule = onCaptivePortalRuleAdded,
+            onRemoveRule = onCaptivePortalRuleRemoved,
+            onDismiss = { portalDialog = false },
+        )
+    }
 
     SettingsScrollColumn(contentPadding, modifier) {
         FlavorUiHooks.SettingsFlavorTopSection(snackbarHost)
@@ -128,6 +143,26 @@ fun SettingsScreen(
                 onClick = onConfigurationOverride,
                 modifier = Modifier.testTag(CONFIGURATION_OVERRIDE_TAG),
             )
+            if (portal != null) {
+                HorizontalDivider(color = MaterialTheme.meowzAndroid.border)
+                SwitchRow(
+                    icon = Icons.Filled.Public,
+                    title = stringResource(R.string.settings_captive_portal),
+                    subtitle = stringResource(R.string.settings_captive_portal_desc),
+                    checked = portal.enabled,
+                    onCheckedChange = onCaptivePortalChanged,
+                    modifier = Modifier.testTag("settings_captive_portal"),
+                )
+                val builtins = BUILTIN_CAPTIVE_PORTAL_DOMAINS.size
+                val custom = portal.customDomains.size
+                NavRow(
+                    icon = Icons.Filled.Tune,
+                    title = stringResource(R.string.settings_captive_portal_rules),
+                    subtitle = if (custom == 0) stringResource(R.string.settings_captive_portal_rules_summary_builtin, builtins)
+                        else stringResource(R.string.settings_captive_portal_rules_summary_custom, builtins, custom),
+                    onClick = { portalDialog = true },
+                )
+            }
             if (FlavorUiHooks.shouldShowTunAddressSettings()) {
                 HorizontalDivider(color = MaterialTheme.meowzAndroid.border)
                 TunAddressSettings(tunAddresses)

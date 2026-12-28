@@ -32,6 +32,21 @@ class VpnAppCaptureTest {
     }
 
     @Test
+    fun portalBypassIsOptInAndRespectsExplicitAllowLists() {
+        val portal = "com.android.captiveportallogin"
+        val all = VpnAppCapture("all")
+        assertEquals(all, all.withPortalLoginBypass(false) { error("Off must not query packages") })
+        assertEquals(all, all.withPortalLoginBypass(true) { emptySet() })
+        assertEquals(VpnAppCapture("exclude", setOf(portal)), all.withPortalLoginBypass(true) { setOf(portal) })
+
+        val allowed = VpnAppCapture("allow", setOf(portal, "org.example.browser"))
+        assertEquals(allowed, allowed.withPortalLoginBypass(true) { error("Explicit allowlist must win") })
+        val excluded = VpnAppCapture("exclude", setOf("org.example.direct"))
+        assertEquals(VpnAppCapture("exclude", excluded.packages + portal),
+            excluded.withPortalLoginBypass(true) { setOf(portal) })
+    }
+
+    @Test
     fun legacyEmptyClashListStillMeansAllApps() {
         for (mode in PerAppMode.entries) {
             assertEquals(VpnAppCapture("all"), VpnAppCapture.fromClash(mode, emptySet()))
