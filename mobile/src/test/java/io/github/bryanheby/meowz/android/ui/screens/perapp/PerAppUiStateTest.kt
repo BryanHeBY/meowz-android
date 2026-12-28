@@ -25,8 +25,26 @@ class PerAppUiStateTest {
 
     @Test
     fun selectedSystemPackagesStayVisibleWithoutBroadeningOtherRows() {
-        assertEquals(listOf(store, services, browser), state.copy(selected = setOf(services.packageName)).visibleApps)
+        assertEquals(listOf(services, store, browser), state.copy(selected = setOf(services.packageName)).visibleApps)
         assertEquals(listOf(browser), state.copy(selected = setOf(services.packageName), query = "browser").visibleApps)
+    }
+
+    @Test
+    fun selectedAppsComeFirstAndBothGroupsKeepPickerOrder() {
+        val calendar = InstalledApp("com.example.calendar", "Calendar", isSystem = false)
+        val apps = listOf(browser, calendar, store, services)
+        val draft = state.copy(apps = apps, showSystemApps = true)
+        assertEquals(apps, draft.visibleApps)
+        assertEquals(
+            listOf(calendar, services, browser, store),
+            draft.copy(selected = setOf(services.packageName, calendar.packageName)).visibleApps,
+        )
+    }
+
+    @Test
+    fun searchResultsAlsoPutSelectedAppsFirst() {
+        val draft = state.copy(selected = setOf(services.packageName, browser.packageName), query = "play")
+        assertEquals(listOf(services, store), draft.visibleApps)
     }
 
     @Test
@@ -50,7 +68,7 @@ class PerAppUiStateTest {
         val missing = "example.synthetic.removed"
         val selected = setOf(missing, browser.packageName)
         val draft = state.copy(selected = selected, retainSavedSelections = true)
-        assertEquals(listOf(missing, store.packageName, browser.packageName), draft.visibleApps.map { it.packageName })
+        assertEquals(listOf(missing, browser.packageName, store.packageName), draft.visibleApps.map { it.packageName })
         assertEquals(setOf(browser.packageName), updateVisibleSelection(
             selected,
             draft.copy(query = missing).visibleApps,
@@ -64,7 +82,7 @@ class PerAppUiStateTest {
     fun anOrdinaryRowWinsOverTheSavedFallback() {
         val selected = setOf(browser.packageName)
         val draft = state.copy(selected = selected, retainSavedSelections = true)
-        assertEquals(listOf(store, browser), draft.visibleApps)
+        assertEquals(listOf(browser, store), draft.visibleApps)
         assertEquals(AppSelectionInspection("allow", selected), draft.inspection)
     }
 

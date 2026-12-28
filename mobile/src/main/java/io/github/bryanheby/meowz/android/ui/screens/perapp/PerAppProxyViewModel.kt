@@ -70,7 +70,7 @@ data class PerAppUiState(
             return savedOnly + apps
         }
 
-    /** Filtering happens here so the list and the list-scoped bulk actions share one scope. */
+    /** The picker and its bulk actions share the same filtered, ordered list. */
     val visibleApps: List<InstalledApp>
         get() {
             val search = query.trim()
@@ -83,7 +83,7 @@ data class PerAppUiState(
                 } else {
                     showSystemApps || !app.isSystem || app.hasLauncher || app.packageName in selected
                 }
-            }
+            }.sortedBy { app -> if (app.packageName in selected) 0 else 1 }
         }
 }
 
