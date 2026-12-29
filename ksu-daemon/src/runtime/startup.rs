@@ -19,6 +19,7 @@ pub(crate) enum StartIssue {
     Engine,
     Tun,
     SystemProxy,
+    MixedRequired,
     Timeout,
 }
 
@@ -37,7 +38,7 @@ impl StartIssue {
             Self::GeoIp => "geoip_failed",
             Self::Engine => "engine_failed",
             Self::Tun => "tun_failed",
-            Self::SystemProxy => "proxy_failed",
+            Self::SystemProxy | Self::MixedRequired => "proxy_failed",
             Self::Timeout => "startup_timeout",
         }
     }
@@ -77,6 +78,7 @@ impl std::fmt::Display for StartIssue {
             Self::Engine => "Engine initialization failed",
             Self::Tun => "TUN setup failed",
             Self::SystemProxy => "System proxy setup failed",
+            Self::MixedRequired => "System proxy mode requires a Mixed listener",
             Self::Timeout => "Startup retry window expired",
         })
     }

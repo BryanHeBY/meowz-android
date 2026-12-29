@@ -1114,10 +1114,10 @@ impl EngineManager {
                 Ok(profile)
             }
             Err(err) => {
-                // Rollback already joined our listeners. Preserve the bind
-                // failure for diagnostics, but never retain a live receipt.
+                // Rollback already joined our listeners. Keep failure and
+                // explicit disablement for diagnostics, never a live receipt.
                 let mut mixed = mixed.write();
-                if !matches!(*mixed, MixedStatus::Failed { .. }) {
+                if !matches!(*mixed, MixedStatus::Failed { .. } | MixedStatus::Disabled) {
                     *mixed = MixedStatus::Inactive;
                 }
                 drop(mixed);
@@ -1564,7 +1564,7 @@ impl EngineManager {
                 KsuProxyMode::SystemProxy => {
                     let mixed_tcp = bind_mixed_listener(settings, &mixed)
                         .await?
-                        .ok_or_else(|| anyhow!("System proxy mode requires a Mixed listener"))?;
+                        .ok_or(StartIssue::MixedRequired)?;
                     spawn_scoped_mixed_listener(
                         &mut tasks,
                         (&config.auth, &config.listeners.lan_acl_slot),
@@ -2595,6 +2595,9 @@ async fn bind_mixed_listener(
 ) -> Result<Option<tokio::net::TcpListener>> {
     if settings.mixed_port == 0 {
         *state.write() = MixedStatus::Disabled;
+        if settings.mode == KsuProxyMode::SystemProxy {
+            return Err(StartIssue::MixedRequired.into());
+        }
         return Ok(None);
     }
     let address = mixed_bind_addr(settings);
@@ -2612,7 +2615,12 @@ async fn bind_mixed_listener(
             };
             warn!(%address, errno, "Mixed bind failed");
             if settings.mode == KsuProxyMode::SystemProxy {
-                Err(map_bind_err(error, address, "TCP", "mixed"))
+                let error = map_bind_err(error, address, "TCP", "mixed");
+                if error.is::<PortConflictError>() {
+                    Err(error)
+                } else {
+                    Err(error.context(StartIssue::Listener))
+                }
             } else {
                 Ok(None)
             }
@@ -2698,6 +2706,14 @@ mod tests {
         assert_eq!(state.read().bound_address(), Some(address));
         drop(tcp);
         settings.mixed_port = 0;
+        let error = bind_mixed_listener(&settings, &state).await.unwrap_err();
+        let public = public_start_error(error, true);
+        assert_eq!(
+            public.downcast_ref::<StartIssue>(),
+            Some(&StartIssue::MixedRequired)
+        );
+        assert_eq!(*state.read(), MixedStatus::Disabled);
+        settings.mode = KsuProxyMode::Tproxy;
         assert!(bind_mixed_listener(&settings, &state)
             .await
             .unwrap()
