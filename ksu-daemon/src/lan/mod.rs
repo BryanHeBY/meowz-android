@@ -150,7 +150,11 @@ fn plan(links: &[Interface], s: &KsuSettingsDto, backends: Backends) -> Plan {
         if link.index == 0 || link.kind == "mobile" || addrs.is_empty() {
             continue;
         }
-        if let Some(sel) = choices(s.allow_lan, &s.lan_interfaces, &link.name) {
+        if let Some(sel) = choices(
+            s.allow_lan && s.mixed_port != 0,
+            &s.lan_interfaces,
+            &link.name,
+        ) {
             let nets = sources(link, sel);
             row.explicit_error = "unsupported_family".into();
             for addr in &addrs {
@@ -499,11 +503,19 @@ mod tests {
 
     #[test]
     fn saved_legacy_true_never_becomes_a_wildcard_or_selects_new_interfaces() {
-        let old: KsuSettingsDto = serde_json::from_value(json!({"allowLan":true})).unwrap();
-        assert!(old.allow_lan);
-        assert_eq!(mixed_bind_addr(&old), "127.0.0.1:7890".parse().unwrap());
-        let planned = plan(&[link("wlan0", 7, "wifi", "10.0.0.4/24")], &old, v4());
-        assert!(planned.bindings.is_empty() && planned.rules.is_empty());
+        for (settings, port) in [
+            (json!({"allowLan": true}), 7895),
+            (json!({"allowLan": true, "mixedPort": 7890}), 7890),
+        ] {
+            let old: KsuSettingsDto = serde_json::from_value(settings).unwrap();
+            assert!(old.allow_lan);
+            assert_eq!(
+                mixed_bind_addr(&old),
+                format!("127.0.0.1:{port}").parse().unwrap()
+            );
+            let planned = plan(&[link("wlan0", 7, "wifi", "10.0.0.4/24")], &old, v4());
+            assert!(planned.bindings.is_empty() && planned.rules.is_empty());
+        }
     }
 
     #[test]

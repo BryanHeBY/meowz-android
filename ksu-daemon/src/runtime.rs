@@ -23,7 +23,7 @@ use meowz_config::proxy_provider_refresh::ProxyProviderRefreshSupervisor;
 use meowz_config::raw::RawConfig;
 use meowz_config::rule_provider::RuleProvider;
 use meowz_config::rule_provider_refresh::RefreshSupervisor;
-use meowz_listener::mixed::MixedListener;
+use meowz_listener::mixed::{MixedListener, MixedStatus};
 use meowz_listener::sniffer::SnifferRuntime;
 use meowz_listener::tproxy::{
     bind_tcp_with_options, TProxyListener, TproxyFirewall, UidFilter, BLOCK_UDP_443, DNS_HIJACK,
@@ -92,6 +92,7 @@ struct RuntimeSnapshot {
     actual_firewall_v4: Option<String>,
     actual_firewall_v6: Option<String>,
     actual_ports: KsuActualPortsDto,
+    mixed: Arc<RwLock<MixedStatus>>,
     system_proxy_applied: bool,
     tun_addresses: Option<KsuTunAddressesDto>,
     last_error: Option<String>,
@@ -117,6 +118,7 @@ impl RuntimeSnapshot {
                 mixed_port: settings.mixed_port,
                 tproxy_port: settings.tproxy_port,
             },
+            mixed: Arc::new(RwLock::new(MixedStatus::Inactive)),
             system_proxy_applied: false,
             tun_addresses: None,
             last_error: None,
@@ -160,6 +162,9 @@ impl RuntimeSnapshot {
     }
 
     fn to_dto(&self) -> KsuRuntimeDto {
+        let mixed = *self.mixed.read();
+        let mut ports = self.actual_ports.clone();
+        ports.mixed_port = mixed.bound_address().map_or(0, |address| address.port());
         KsuRuntimeDto {
             lan_interfaces: Vec::new(),
             startup_phase: self.startup.phase.into(),
@@ -173,7 +178,8 @@ impl RuntimeSnapshot {
             actual_mode: self.actual_mode,
             actual_firewall_v4: self.actual_firewall_v4.clone(),
             actual_firewall_v6: self.actual_firewall_v6.clone(),
-            actual_ports: self.actual_ports.clone(),
+            actual_ports: ports,
+            mixed_listener: Some(mixed.to_json()),
             system_proxy_applied: self.system_proxy_applied,
             pending_cleanup: Vec::new(),
             tun_addresses: self.tun_addresses.clone(),
@@ -373,6 +379,8 @@ struct RunningHandle {
     run_id: String,
     profile_id: i64,
     actual_mode: KsuProxyMode,
+    configured_mixed_port: u16,
+    effective_mixed_port: u16,
     use_v6: bool,
     tunnel: Tunnel,
     raw: Arc<RwLock<RawConfig>>,
@@ -815,6 +823,7 @@ impl EngineManager {
         if let Some(pid) = running_profile {
             let restart_needed = prev.mode != next.mode
                 || prev.mixed_port != next.mixed_port
+                || prev.inherit_mixed_port != next.inherit_mixed_port
                 || prev.tproxy_port != next.tproxy_port
                 || prev.system_proxy_auto_set != next.system_proxy_auto_set
                 || prev.tun_address_plan != next.tun_address_plan
@@ -887,6 +896,7 @@ impl EngineManager {
             let mut guard = self.running.lock().await;
             if let Some(h) = guard.as_mut() {
                 h.lan.settings = next.clone();
+                h.lan.settings.mixed_port = h.effective_mixed_port;
                 let observed = Self::sample_interfaces().await;
                 let mut result = self.refresh_lan(h, observed.clone()).await;
                 let mut rejected = false;
@@ -904,6 +914,7 @@ impl EngineManager {
                     rejected = true;
                     if !result.withdrawal_pending {
                         h.lan.settings = restored;
+                        h.lan.settings.mixed_port = h.effective_mixed_port;
                         result = self.refresh_lan(h, observed).await;
                     }
                 }
@@ -1008,11 +1019,13 @@ impl EngineManager {
             .map_err(|_| StartIssue::Recovery)?;
         let settings = self.store.load_settings()?.settings;
         let run_id = Uuid::new_v4().to_string();
+        let mixed = Arc::new(RwLock::new(MixedStatus::Starting));
         {
             let mut snap = self.runtime_state.write();
             snap.startup = Default::default();
             snap.state = KsuServiceState::Connecting;
             snap.run_id = Some(run_id.clone());
+            snap.mixed = Arc::clone(&mixed);
             snap.profile_id = Some(profile.id);
             snap.profile_name = profile.name.clone();
             snap.desired_mode = settings.mode;
@@ -1025,7 +1038,9 @@ impl EngineManager {
             snap.last_error_code = None;
         }
 
-        let result = self.boot_engine(&profile, &settings, run_id.clone()).await;
+        let result = self
+            .boot_engine(&profile, &settings, run_id.clone(), Arc::clone(&mixed))
+            .await;
         match result {
             Ok(mut handle) => {
                 let actual_mode = handle.actual_mode;
@@ -1099,6 +1114,13 @@ impl EngineManager {
                 Ok(profile)
             }
             Err(err) => {
+                // Rollback already joined our listeners. Preserve the bind
+                // failure for diagnostics, but never retain a live receipt.
+                let mut mixed = mixed.write();
+                if !matches!(*mixed, MixedStatus::Failed { .. }) {
+                    *mixed = MixedStatus::Inactive;
+                }
+                drop(mixed);
                 let err = public_start_error(err, !profile.url.trim().is_empty());
                 error!("Engine startup stage failed: {err}");
                 self.store.record_fault("TUN_TRANSITION_FAILED", 1);
@@ -1113,6 +1135,7 @@ impl EngineManager {
         profile: &crate::protocol::KsuProfileDto,
         settings: &KsuSettingsDto,
         run_id: String,
+        mixed: Arc<RwLock<MixedStatus>>,
     ) -> Result<RunningHandle> {
         let (uid_filter, bypass_pred) = build_per_app_policy(&settings.per_app, &self.packages)
             .context(StartIssue::PackagesUnavailable)?;
@@ -1123,6 +1146,16 @@ impl EngineManager {
         let global_ov = self.store.load_override(None)?;
         let profile_ov = self.store.load_override(Some(profile.id))?;
         let effective_ov = profile_ov.with_inherited(&global_ov);
+        let configured_mixed_port = settings.mixed_port;
+        let legacy_port = (!settings.inherit_mixed_port).then_some(settings.mixed_port);
+        let mut installed_settings = settings.clone();
+        installed_settings.mixed_port = crate::config_patch::mixed_policy::resolve_mixed(
+            crate::config_patch::mixed_profile_port(&profile.yaml_content)
+                .context(StartIssue::Profile)?,
+            effective_ov.mixed_port.or(legacy_port),
+        )
+        .port;
+        let settings = &installed_settings;
 
         let dns_saved = self.store.load_dns()?;
         let (dns_mode, dns_owner) =
@@ -1221,8 +1254,9 @@ impl EngineManager {
             }
         };
 
-        let mut tunnel = Tunnel::new_with_connection_owner(
+        let mut tunnel = Tunnel::new_with_policy_and_owner(
             Arc::clone(&config.dns.resolver_slot),
+            config.direct_policy.clone(),
             Some(owner_lookup),
         );
         tunnel.set_dns_proxy_checks(effective_flags.dns_proxy_checks);
@@ -1339,11 +1373,6 @@ impl EngineManager {
             }
             match settings.mode {
                 KsuProxyMode::Tproxy => {
-                    let mixed_tcp = if settings.mixed_port > 0 {
-                        Some(bind_mixed_listener(settings).await?)
-                    } else {
-                        None
-                    };
                     let (caps, caps_dto) = probe_capabilities(&self.daemon_cfg);
                     *self.capabilities.write() = caps_dto;
                     use_v6 = effective_flags.ipv6_enabled && caps.v6.is_some();
@@ -1432,23 +1461,19 @@ impl EngineManager {
                             stop_token.clone(),
                         );
                     }
-                    if let Some(tcp) = mixed_tcp {
+                    if let Some(tcp) = bind_mixed_listener(settings, &mixed).await? {
                         spawn_scoped_mixed_listener(
                             &mut tasks,
-                            Arc::clone(self),
-                            run_id.clone(),
+                            (&config.auth, &config.listeners.lan_acl_slot),
                             tunnel.clone(),
                             tcp,
                             stop_token.clone(),
+                            Arc::clone(&mixed),
+                            None,
                         );
                     }
                 }
                 KsuProxyMode::Tun => {
-                    let mixed_tcp = if settings.mixed_port > 0 {
-                        Some(bind_mixed_listener(settings).await?)
-                    } else {
-                        None
-                    };
                     let tun_plan = selected_tun_plan(settings)?;
                     let device = KernelTunDevice::open().context(StartIssue::Tun)?;
                     let guard = match KernelTunGuard::setup(
@@ -1479,6 +1504,7 @@ impl EngineManager {
                         inet6_address: use_v6.then(|| tun_plan.inet6_net()),
                         auto_route: false,
                         route_scope: TunRouteScope::Global,
+                        route_exclude_address: Vec::new(),
                         outbound_interface: None,
                         dns_hijack: effective_flags.dns_hijacking,
                         udp_timeout: Duration::from_secs(60),
@@ -1523,26 +1549,30 @@ impl EngineManager {
                     wait_tun_ready(ready_rx, Duration::from_secs(5))
                         .await
                         .context(StartIssue::Tun)?;
-                    if let Some(tcp) = mixed_tcp {
+                    if let Some(tcp) = bind_mixed_listener(settings, &mixed).await? {
                         spawn_scoped_mixed_listener(
                             &mut tasks,
-                            Arc::clone(self),
-                            run_id.clone(),
+                            (&config.auth, &config.listeners.lan_acl_slot),
                             tunnel.clone(),
                             tcp,
                             stop_token.clone(),
+                            Arc::clone(&mixed),
+                            None,
                         );
                     }
                 }
                 KsuProxyMode::SystemProxy => {
-                    let mixed_tcp = bind_mixed_listener(settings).await?;
+                    let mixed_tcp = bind_mixed_listener(settings, &mixed)
+                        .await?
+                        .ok_or_else(|| anyhow!("System proxy mode requires a Mixed listener"))?;
                     spawn_scoped_mixed_listener(
                         &mut tasks,
-                        Arc::clone(self),
-                        run_id.clone(),
+                        (&config.auth, &config.listeners.lan_acl_slot),
                         tunnel.clone(),
                         mixed_tcp,
                         stop_token.clone(),
+                        Arc::clone(&mixed),
+                        Some((Arc::clone(self), run_id.clone())),
                     );
                     if settings.system_proxy_auto_set {
                         system_proxy_guard = Some(
@@ -1726,6 +1756,8 @@ impl EngineManager {
             run_id,
             profile_id: profile.id,
             actual_mode: settings.mode,
+            configured_mixed_port,
+            effective_mixed_port: settings.mixed_port,
             use_v6,
             tunnel,
             raw,
@@ -1968,6 +2000,7 @@ impl EngineManager {
             snap.actual_firewall_v6 = None;
             snap.tun_addresses = None;
             snap.system_proxy_applied = false;
+            snap.mixed = Arc::new(RwLock::new(MixedStatus::Inactive));
             snap.traffic.tx_rate = 0;
             snap.traffic.rx_rate = 0;
         }
@@ -2556,38 +2589,67 @@ fn map_prepare_err(
     }
 }
 
-async fn bind_mixed_listener(settings: &KsuSettingsDto) -> Result<tokio::net::TcpListener> {
-    let addr = mixed_bind_addr(settings);
-    tokio::net::TcpListener::bind(addr)
-        .await
-        .map_err(|e| map_bind_err(e, addr, "TCP", "mixed"))
+async fn bind_mixed_listener(
+    settings: &KsuSettingsDto,
+    state: &RwLock<MixedStatus>,
+) -> Result<Option<tokio::net::TcpListener>> {
+    if settings.mixed_port == 0 {
+        *state.write() = MixedStatus::Disabled;
+        return Ok(None);
+    }
+    let address = mixed_bind_addr(settings);
+    match tokio::net::TcpListener::bind(address).await {
+        Ok(listener) => {
+            *state.write() = MixedStatus::Listening(listener.local_addr()?);
+            Ok(Some(listener))
+        }
+        Err(error) => {
+            let errno = error.raw_os_error();
+            *state.write() = MixedStatus::Failed {
+                stage: "bind",
+                address,
+                errno,
+            };
+            warn!(%address, errno, "Mixed bind failed");
+            if settings.mode == KsuProxyMode::SystemProxy {
+                Err(map_bind_err(error, address, "TCP", "mixed"))
+            } else {
+                Ok(None)
+            }
+        }
+    }
 }
 
 fn spawn_scoped_mixed_listener(
     tasks: &mut JoinSet<()>,
-    mgr: Arc<EngineManager>,
-    run_id: String,
+    access: (&Arc<meowz_common::AuthConfig>, &meowz_common::LanAclSlot),
     tunnel: Tunnel,
     tcp: tokio::net::TcpListener,
     stop: CancellationToken,
+    mixed: Arc<RwLock<MixedStatus>>,
+    required: Option<(Arc<EngineManager>, String)>,
 ) {
-    let addr = tcp
-        .local_addr()
-        .unwrap_or_else(|_| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0));
-    let listener = MixedListener::new(tunnel, addr, "ksu-mixed".into());
+    let addr = mixed.read().bound_address().expect("bound Mixed socket");
+    let listener = MixedListener::new(tunnel, addr, "ksu-mixed".into())
+        .with_auth(Arc::clone(access.0))
+        .with_lan_acl_slot(Arc::clone(access.1));
     tasks.spawn(async move {
         tokio::select! {
             biased;
             () = stop.cancelled() => {}
-            res = listener.run_on_scoped(tcp) => {
-                if let Err(err) = res {
-                    let reason = format!("Mixed listener exited: {err}");
-                    warn!("{reason}");
-                    if !stop.is_cancelled() {
-                        tokio::spawn(async move {
-                            mgr.handle_unexpected_worker_exit(&run_id, reason).await;
-                        });
-                    }
+            result = listener.run_on_scoped(tcp) => {
+                if stop.is_cancelled() {
+                    return;
+                }
+                let errno = result.err()
+                    .and_then(|error| error.downcast::<std::io::Error>().ok())
+                    .and_then(|error| error.raw_os_error());
+                *mixed.write() = MixedStatus::Failed { stage: "serve", address: addr, errno };
+                warn!(address = %addr, errno, "Mixed worker stopped");
+                if let Some((mgr, run_id)) = required {
+                    tokio::spawn(async move {
+                        mgr.handle_unexpected_worker_exit(&run_id, "Required Mixed listener exited".into()).await;
+                    });
                 }
             }
         }
@@ -2597,6 +2659,51 @@ fn spawn_scoped_mixed_listener(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn mixed_socket_conflict_is_raised_only_for_dependent_system_proxy() {
+        let holder = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = holder.local_addr().unwrap();
+        let mut settings = KsuSettingsDto {
+            mixed_port: address.port(),
+            ..Default::default()
+        };
+        let state = RwLock::new(MixedStatus::Starting);
+        for mode in [
+            KsuProxyMode::Tproxy,
+            KsuProxyMode::Tun,
+            KsuProxyMode::SystemProxy,
+        ] {
+            settings.mode = mode;
+            let result = bind_mixed_listener(&settings, &state).await;
+            if mode == KsuProxyMode::SystemProxy {
+                assert!(result.unwrap_err().is::<PortConflictError>());
+            } else {
+                assert!(result.unwrap().is_none());
+            }
+            assert_eq!(
+                *state.read(),
+                MixedStatus::Failed {
+                    stage: "bind",
+                    address,
+                    errno: Some(libc::EADDRINUSE),
+                }
+            );
+        }
+        drop(holder);
+        let tcp = bind_mixed_listener(&settings, &state)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.read().bound_address(), Some(address));
+        drop(tcp);
+        settings.mixed_port = 0;
+        assert!(bind_mixed_listener(&settings, &state)
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(*state.read(), MixedStatus::Disabled);
+    }
 
     #[test]
     fn tproxy_sniffer_default_preserves_explicit_profile_controls() {

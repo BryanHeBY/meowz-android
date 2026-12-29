@@ -33,8 +33,12 @@ impl EngineManager {
             )
             .await;
         if !result.withdrawal_pending {
+            let mut applied = h.lan.settings.clone();
+            // The LAN lease uses the installed port. Its policy comparison
+            // still uses the saved settings value.
+            applied.mixed_port = h.configured_mixed_port;
             *self.lan_rows.write() = LanReceipt {
-                applied: h.lan.settings.clone(),
+                applied,
                 rows: h.lan.rows.clone(),
             };
         }

@@ -315,6 +315,7 @@ pub struct ConfigurationOverride {
     pub dns_fallback: Option<FallbackOverrideDto>,
     pub dns_bootstrap: Option<Vec<NumericEndpointDto>>,
     pub dns_hijacking: Option<bool>,
+    pub mixed_port: Option<u16>,
 }
 
 impl Default for ConfigurationOverride {
@@ -330,6 +331,7 @@ impl Default for ConfigurationOverride {
             dns_fallback: None,
             dns_bootstrap: None,
             dns_hijacking: None,
+            mixed_port: None,
         }
     }
 }
@@ -358,6 +360,8 @@ struct RawConfigurationOverride {
     dns_bootstrap: Option<Vec<NumericEndpointDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dns_hijacking: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mixed_port: Option<u16>,
 }
 
 impl ConfigurationOverride {
@@ -405,6 +409,7 @@ impl ConfigurationOverride {
             dns_fallback: raw.dns_fallback,
             dns_bootstrap: raw.dns_bootstrap,
             dns_hijacking: raw.dns_hijacking,
+            mixed_port: raw.mixed_port,
         })
     }
 
@@ -424,6 +429,7 @@ impl ConfigurationOverride {
             dns_fallback: self.dns_fallback.clone(),
             dns_bootstrap: self.dns_bootstrap.clone(),
             dns_hijacking: self.dns_hijacking,
+            mixed_port: self.mixed_port,
         };
         Ok(format!("{}\n", serde_json::to_string(&raw)?))
     }
@@ -457,6 +463,7 @@ impl ConfigurationOverride {
                 .clone()
                 .or_else(|| global.dns_bootstrap.clone()),
             dns_hijacking: self.dns_hijacking.or(global.dns_hijacking),
+            mixed_port: self.mixed_port.or(global.mixed_port),
         }
     }
 
@@ -504,6 +511,7 @@ pub enum OverrideSection {
     DnsIpv6,
     DnsFallback,
     DnsBootstrap,
+    Mixed,
 }
 
 impl OverrideSection {
@@ -517,6 +525,7 @@ impl OverrideSection {
             "DNS_IPV6" => Ok(Self::DnsIpv6),
             "DNS_FALLBACK" => Ok(Self::DnsFallback),
             "DNS_BOOTSTRAP" => Ok(Self::DnsBootstrap),
+            "MIXED" => Ok(Self::Mixed),
             other => bail!("unknown override section: {other}"),
         }
     }
@@ -540,6 +549,7 @@ impl OverrideSection {
             Self::DnsIpv6 => out.dns_ipv6 = source.dns_ipv6,
             Self::DnsFallback => out.dns_fallback = source.dns_fallback.clone(),
             Self::DnsBootstrap => out.dns_bootstrap = source.dns_bootstrap.clone(),
+            Self::Mixed => out.mixed_port = source.mixed_port,
         }
         out
     }
@@ -1278,6 +1288,24 @@ pub struct EffectiveRuntimeFlags {
     pub dns_proxy_checks: DnsProxyChecks,
 }
 
+#[path = "../../core-contract/src/main/rust/mixed_policy.rs"]
+pub(crate) mod mixed_policy;
+
+pub(crate) fn mixed_profile_port(yaml: &str) -> Result<Option<u16>> {
+    let map = parse_yaml_mapping(yaml)?;
+    mixed_port_from_map(&map)
+}
+
+fn mixed_port_from_map(map: &IndexMap<String, YamlVal>) -> Result<Option<u16>> {
+    map.get("mixed-port")
+        .map(|value| match value {
+            YamlVal::Int(port) => u16::try_from(*port).context("mixed-port out of range"),
+            YamlVal::Uint(port) => u16::try_from(*port).context("mixed-port out of range"),
+            _ => bail!("mixed-port must be an integer between 0 and 65535"),
+        })
+        .transpose()
+}
+
 pub fn prepare_runtime_yaml(
     profile_yaml: &str,
     effective_override: &ConfigurationOverride,
@@ -1377,7 +1405,7 @@ pub fn prepare_runtime_yaml(
 }
 
 pub fn preview_profile_overrides(yaml: &str) -> Result<String> {
-    let map = strip_profile_map(yaml)?;
+    let map = parse_yaml_mapping(yaml)?;
     let ipv6 = map.get("ipv6").and_then(YamlVal::as_bool);
     let unified_delay = map
         .get("unified-delay")
@@ -1414,6 +1442,7 @@ pub fn preview_profile_overrides(yaml: &str) -> Result<String> {
         "tcpConcurrent": tcp_concurrent,
         "logLevel": log_level,
         "findProcessMode": find_process_mode,
+        "mixedPort": mixed_profile_port(yaml)?,
     })
     .to_string())
 }

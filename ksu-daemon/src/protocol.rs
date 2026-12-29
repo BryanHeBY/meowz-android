@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const ENGINE_VERSION: &str = "1.4.2";
+pub const ENGINE_VERSION: &str = env!("MEOWZ_ENGINE_VERSION");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,7 +105,7 @@ pub struct KsuActualPortsDto {
 impl Default for KsuActualPortsDto {
     fn default() -> Self {
         Self {
-            mixed_port: 7890,
+            mixed_port: 0,
             tproxy_port: 7893,
         }
     }
@@ -138,6 +138,8 @@ pub struct KsuRuntimeDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actual_firewall_v6: Option<String>,
     pub actual_ports: KsuActualPortsDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mixed_listener: Option<serde_json::Value>,
     pub system_proxy_applied: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_cleanup: Vec<String>,
@@ -232,6 +234,8 @@ pub struct KsuSettingsDto {
     pub system_proxy_auto_set: bool,
     #[serde(default = "default_mixed_port")]
     pub mixed_port: u16,
+    #[serde(default)]
+    pub inherit_mixed_port: bool,
     #[serde(default = "default_tproxy_port")]
     pub tproxy_port: u16,
     #[serde(default)]
@@ -253,7 +257,7 @@ pub struct KsuSettingsDto {
 }
 
 const fn default_mixed_port() -> u16 {
-    7890
+    crate::config_patch::mixed_policy::DEFAULT_MIXED_PORT
 }
 
 const fn default_tproxy_port() -> u16 {
@@ -266,6 +270,7 @@ impl Default for KsuSettingsDto {
             mode: KsuProxyMode::Tproxy,
             system_proxy_auto_set: false,
             mixed_port: default_mixed_port(),
+            inherit_mixed_port: true,
             tproxy_port: default_tproxy_port(),
             allow_lan: false,
             forward_interfaces: Default::default(),

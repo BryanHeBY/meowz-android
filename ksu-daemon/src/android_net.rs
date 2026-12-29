@@ -714,7 +714,7 @@ impl std::fmt::Display for PortConflictError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Port {} ({} {} on {}) is already in use by another process; stop standard MeowZ VPN or change port in settings",
+            "Port {} ({} {} on {}) is already in use (EADDRINUSE)",
             self.port, self.role, self.proto, self.bind_addr
         )
     }
@@ -770,21 +770,13 @@ pub fn preflight_check_ports(settings: &KsuSettingsDto, use_v6: bool) -> Result<
             if settings.mixed_port == 0 {
                 bail!("mixed_port must be non-zero in system_proxy mode");
             }
-            check_tcp_bind_available(mixed_bind_addr(settings), "mixed")?;
         }
         KsuProxyMode::Tproxy => {
             if settings.tproxy_port == 0 {
                 bail!("tproxy_port must be non-zero in tproxy mode");
             }
-            if settings.mixed_port > 0 && settings.mixed_port == settings.tproxy_port {
-                bail!(
-                    "mixed_port and tproxy_port cannot both be {}",
-                    settings.tproxy_port
-                );
-            }
-            if settings.mixed_port > 0 {
-                check_tcp_bind_available(mixed_bind_addr(settings), "mixed")?;
-            }
+            // Mixed is optional in this mode. Only its owned socket can
+            // attest success or conflict without interrupting TPROXY.
             let addr_v4 = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), settings.tproxy_port);
             check_tcp_bind_available(addr_v4, "tproxy")?;
             check_udp_bind_available(addr_v4, "tproxy")?;
@@ -805,11 +797,7 @@ pub fn preflight_check_ports(settings: &KsuSettingsDto, use_v6: bool) -> Result<
                 }
             }
         }
-        KsuProxyMode::Tun => {
-            if settings.mixed_port > 0 {
-                check_tcp_bind_available(mixed_bind_addr(settings), "mixed")?;
-            }
-        }
+        KsuProxyMode::Tun => {}
     }
     Ok(())
 }

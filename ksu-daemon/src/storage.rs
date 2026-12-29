@@ -481,6 +481,17 @@ impl Store {
         };
         let mut stored: StoredSettings =
             serde_json::from_str(&text).context("parse state/settings.json")?;
+        // Legacy sparse settings may omit the port entirely. Preserve every
+        // explicitly saved value, even 7890, but let a missing value inherit.
+        if !stored.settings.inherit_mixed_port {
+            let raw: serde_json::Value = serde_json::from_str(&text)?;
+            if let Some(settings) = raw.get("settings").and_then(serde_json::Value::as_object) {
+                if !settings.contains_key("mixedPort") && !settings.contains_key("inheritMixedPort")
+                {
+                    stored.settings.inherit_mixed_port = true;
+                }
+            }
+        }
         if stored.revision == 0 {
             stored.revision = 1;
         }
@@ -545,6 +556,7 @@ impl Store {
                 )));
             }
             next.mixed_port = port as u16;
+            next.inherit_mixed_port = false;
         }
         if let Some(port) = patch.tproxy_port {
             if !(1..=65535).contains(&port) {
