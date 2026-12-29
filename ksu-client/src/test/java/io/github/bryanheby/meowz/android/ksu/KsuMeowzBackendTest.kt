@@ -1296,6 +1296,7 @@ class KsuMeowzBackendTest {
                 val err = inst.connect(dummyContext())
                 assertTrue("expected timeout error from connect(): $err", err != null)
                 awaitState(inst, ServiceState.Connected, timeoutMs = 5_000L)
+                assertTrue("expected both transient status timeouts before recovery", statusPolls.get() >= 4)
                 assertTrue("must not fabricate Idle during double timeout: $observedStates", ServiceState.Idle !in observedStates)
             } finally {
                 collector.cancel()

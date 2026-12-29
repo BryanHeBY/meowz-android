@@ -423,8 +423,8 @@ class KsuMeowzBackend(
     }
 
     private fun beginTransition(conn: Pair<Long, String>) {
-        inFlightTransitions.incrementAndGet()
         synchronized(stateLock) {
+            inFlightTransitions.incrementAndGet()
             if (isCurrentConnection(conn)) {
                 ensureTransitionPollingLocked(conn, immediate = true)
             }
@@ -432,9 +432,9 @@ class KsuMeowzBackend(
     }
 
     private fun endTransition(conn: Pair<Long, String>, keepPolling: Boolean = false) {
-        val remaining = inFlightTransitions.decrementAndGet().coerceAtLeast(0)
-        if (remaining == 0) {
-            synchronized(stateLock) {
+        synchronized(stateLock) {
+            val remaining = inFlightTransitions.decrementAndGet().coerceAtLeast(0)
+            if (remaining == 0) {
                 val st = _lifecycle.value.state
                 val isTransitional =
                     st == ServiceState.Connecting || st == ServiceState.Stopping
@@ -459,29 +459,36 @@ class KsuMeowzBackend(
             val owner = coroutineContext[Job]
             delay(if (immediate) initialPollDelayMs else transitionPollIntervalMs)
             while (isCurrentConnection(conn)) {
-                val reconciling = reconcilePollsRemaining.get() > 0
+                val suppressTimeoutDisconnect = synchronized(stateLock) {
+                    inFlightTransitions.get() > 0 || reconcilePollsRemaining.get() > 0
+                }
                 val res = refreshStatusInternal(
                     conn = conn,
-                    suppressTransientTimeoutDisconnect = inFlightTransitions.get() > 0 || reconciling,
+                    suppressTransientTimeoutDisconnect = suppressTimeoutDisconnect,
                     onlyWhileTransitional = true,
                 )
-                val activeTransitions = inFlightTransitions.get() > 0
-                val currentState = _lifecycle.value.state
-                val isTransitional =
-                    currentState == ServiceState.Connecting || currentState == ServiceState.Stopping
-                if (!activeTransitions && !isTransitional && reconcilePollsRemaining.get() > 0) {
-                    reconcilePollsRemaining.updateAndGet { (it - 1).coerceAtLeast(0) }
-                }
-                if (!activeTransitions && res.isFailure) {
-                    val failure = _snapshot.value.connectionStatus
-                    if (failure.isHardOfflineFailure()) {
-                        reconcilePollsRemaining.set(0)
-                        break
+                val keepPolling = synchronized(stateLock) {
+                    if (transitionPollJob !== owner) return@synchronized false
+                    val activeTransitions = inFlightTransitions.get() > 0
+                    val currentState = _lifecycle.value.state
+                    val isTransitional =
+                        currentState == ServiceState.Connecting || currentState == ServiceState.Stopping
+                    if (!activeTransitions && !isTransitional) {
+                        reconcilePollsRemaining.updateAndGet { (it - 1).coerceAtLeast(0) }
                     }
+                    val offline = !activeTransitions && res.isFailure &&
+                        _snapshot.value.connectionStatus.isHardOfflineFailure()
+                    if (offline) reconcilePollsRemaining.set(0)
+                    val keep = !offline && (activeTransitions || isTransitional || reconcilePollsRemaining.get() > 0)
+                    if (!keep) {
+                        // Retire the poller in the same critical section as the decision.
+                        // A finishing command can now always install its reconciliation poller.
+                        transitionPollJob = null
+                        transitionPollConn = null
+                    }
+                    keep
                 }
-                if (!activeTransitions && !isTransitional && reconcilePollsRemaining.get() == 0) {
-                    break
-                }
+                if (!keepPolling) break
                 delay(transitionPollIntervalMs)
             }
             synchronized(stateLock) {
