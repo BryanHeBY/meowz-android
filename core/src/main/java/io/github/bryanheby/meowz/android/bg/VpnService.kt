@@ -296,7 +296,10 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     private var hostedLanRefreshJob: kotlinx.coroutines.Job? = null
     private var runningHostedLanRefresh = false
     private var restartPreview = false
-    private val bootRoutes by lazy { HostedBootRoutes(this) }
+    private val hostedBootRoutes = if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+        lazy { HostedBootRoutes(this) }
+    } else null
+    private val bootRoutes get() = checkNotNull(hostedBootRoutes).value
     private var bootResumeRequested = false
     private var hostedReconnect: HostedRouteRecovery? = null
         set(value) {
@@ -1731,9 +1734,11 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                 ))
                 if (!modes.current(request)) return HostedFailure(HostedModeCoordinator.Channel.System, "superseded")
                 val result = reject(request, cause)
-                val message = getString(if (cause.channel == HostedModeCoordinator.Channel.Proxy)
-                    io.github.bryanheby.meowz.android.core.R.string.vpn_stopped_proxy_unavailable
-                else io.github.bryanheby.meowz.android.core.R.string.vpn_stopped_rt_unavailable)
+                val message = getString(
+                    if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && cause.channel != HostedModeCoordinator.Channel.Proxy)
+                        io.github.bryanheby.meowz.android.core.R.string.vpn_stopped_rt_unavailable
+                    else io.github.bryanheby.meowz.android.core.R.string.vpn_stopped_proxy_unavailable,
+                )
                 stopRunner(msg = message)
                 return result
             }
@@ -1756,7 +1761,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     }
 
     private fun hostedAddressConflictMessage(code: String): String? =
-        if (code == "rusttier_address_lan_conflict")
+        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && code == "rusttier_address_lan_conflict")
             getString(io.github.bryanheby.meowz.android.core.R.string.vpn_rusttier_address_lan_conflict)
         else null
 
@@ -1785,15 +1790,15 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                     FaultDiagnostics.record(FaultProcess.VPN, FaultKind.TUN_TRANSITION_FAILED, it.code)
                 }
             }
-            val message = if (failure.code == "rusttier_app_rules_need_direct") {
+            val message = if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && failure.code == "rusttier_app_rules_need_direct") {
                 getString(io.github.bryanheby.meowz.android.core.R.string.vpn_rusttier_app_rules_need_direct)
-            } else if (failure.code == "rusttier_app_rules_invalid") {
+            } else if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && failure.code == "rusttier_app_rules_invalid") {
                 getString(io.github.bryanheby.meowz.android.core.R.string.vpn_rusttier_app_rules_invalid)
             } else if (failure.code == "vpn_proxy_app_rules_invalid") {
                 getString(io.github.bryanheby.meowz.android.core.R.string.vpn_proxy_app_rules_invalid)
             } else if (failure.code == "vpn_proxy_app_rules_empty") {
                 getString(io.github.bryanheby.meowz.android.core.R.string.vpn_proxy_app_rules_empty)
-            } else if (failure.code == "rusttier_app_rules_empty") {
+            } else if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && failure.code == "rusttier_app_rules_empty") {
                 getString(io.github.bryanheby.meowz.android.core.R.string.vpn_rusttier_app_rules_empty)
             } else if (failure.code == "vpn_app_capture_unavailable") {
                 getString(io.github.bryanheby.meowz.android.core.R.string.vpn_app_capture_unavailable)
@@ -2545,7 +2550,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             }
             if (e is MeowzAndroidInstance.TunRetirementPending ||
                 e is kotlinx.coroutines.CancellationException) throw e
-            tunFailure(if (plan.rustTierPrivate != null) {
+            tunFailure(if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && plan.rustTierPrivate != null) {
                 io.github.bryanheby.meowz.android.core.R.string.tun_start_rusttier
             } else {
                 io.github.bryanheby.meowz.android.core.R.string.tun_start_native

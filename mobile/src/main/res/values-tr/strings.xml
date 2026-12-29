@@ -276,13 +276,13 @@
     <string name="override_quic_no_override">Geçersiz kılma yok</string>
     <string name="override_quic_block">443 numaralı porta giden uygulama UDP trafiğini engelle</string>
     <string name="override_quic_allow">443 numaralı porta giden uygulama UDP trafiğini engelleme</string>
-    <string name="override_quic_limit">Yalnızca meowz’un ilettiği, hedef portu 443 olan uygulama UDP paketlerini düşürür. Diğer portlar ve RustTier trafiği bu ayarın dışındadır.</string>
+    <string name="override_quic_limit">Yalnızca meowz’un ilettiği, hedef portu 443 olan uygulama UDP paketlerini düşürür. Diğer portlar bu ayardan etkilenmez.</string>
     <string name="override_dns_hijack">Tüm DNS isteklerini yakala</string>
     <string name="override_dns_hijack_default">Uygulama varsayılanı (açık)</string>
     <string name="override_dns_hijack_on">Açık</string>
     <string name="override_dns_hijack_off">Kapalı</string>
     <string name="override_dns_hijack_help">DNS yakalama hakkında</string>
-    <string name="override_dns_hijack_detail">Sonraki VPN bağlantısında uygulanır. meowz, VPN üzerinden geçen normal DNS isteklerini (UDP ve TCP bağlantı noktası 53) yakalar ancak şifreli DNS trafiğinin şifresini çözmez. Kapalıyken de VPN DNS sunucusuna giden istekler meowz tarafından işlenir. Üst DNS sunucuları ve RustTier rotaları değişmez.</string>
+    <string name="override_dns_hijack_detail">Sonraki VPN bağlantısında uygulanır. meowz, VPN üzerinden geçen normal DNS isteklerini (UDP ve TCP bağlantı noktası 53) yakalar ancak şifreli DNS trafiğinin şifresini çözmez. Kapalıyken de VPN DNS sunucusuna giden istekler meowz tarafından işlenir. Üst DNS sunucuları değişmez.</string>
     <string name="override_preview">Sonraki bağlantının önizlemesi</string>
     <string name="override_ipv6_on">IPv6 VPN üzerinden, AAAA etkin</string>
     <string name="override_ipv6_off">VPN uygulamaları için IPv6 engelli, AAAA devre dışı</string>
@@ -602,7 +602,7 @@
     <string name="advanced_dns_fallback_cidrs">Adres ağları (CIDR, her satıra bir tane)</string>
     <string name="advanced_dns_fallback_invalid">1–8 geçerli sayısal sunucu ve geçerli alan adı veya CIDR filtreleri girin.</string>
     <string name="advanced_dns_ipv6">IPv6 DNS yanıtları (AAAA)</string>
-    <string name="advanced_dns_ipv6_detail">Yalnızca DNS yanıtlarını kontrol eder; IPv6 yönlendirmesini veya RustTier’i etkilemez. Yerleşik DNS modunda devralma, bu modun varsayılan davranışını kullanır.</string>
+    <string name="advanced_dns_ipv6_detail">Yalnızca DNS yanıtlarını kontrol eder; IPv6 yönlendirmesini etkilemez. Yerleşik DNS modunda devralma, bu modun varsayılan davranışını kullanır.</string>
     <string name="advanced_nameserver_policy">DNS sunucusu ilkesi</string>
     <string name="advanced_nameserver_policy_detail">Üst sunucuya ulaşan sorguları yönlendirir. Yerel Fake-IP yanıtları bu kuralları kullanmaz.</string>
     <string name="advanced_nameserver_policy_rows">Sıralı kurallar</string>

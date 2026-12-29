@@ -21,11 +21,15 @@ val parallelTrial = providers.gradleProperty("MEOWZ_PARALLEL_TRIAL").orElse("fal
     it.toBooleanStrictOrNull() ?: throw GradleException("MEOWZ_PARALLEL_TRIAL must be true or false")
 }.get()
 check(!parallelTrial || coexistTest) { "MEOWZ_PARALLEL_TRIAL requires MEOWZ_COEXIST_TEST" }
+val litePackage = providers.gradleProperty("MEOWZ_LITE_PACKAGE").orElse("false").get().toBooleanStrict()
+require(!litePackage || (!withZeroTier && !privateRustTierTrial && !coexistTest)) {
+    "MEOWZ_LITE_PACKAGE requires ZEROTIER=false and RUSTTIER_PRIVATE_TRIAL=false"
+}
 
 // google-services.json is a CI secret that is not exposed to fork PRs. Apply the
 // Firebase plugins only when it exists so fork/CI builds still configure; the
 // Firebase SDKs no-op at runtime without a google_app_id.
-if (!coexistTest && withZeroTier && file("google-services.json").exists()) {
+if (!litePackage && !coexistTest && withZeroTier && file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
     apply(plugin = "com.google.firebase.crashlytics")
 } else {
@@ -35,6 +39,16 @@ if (!coexistTest && withZeroTier && file("google-services.json").exists()) {
 val localProps = Properties().apply {
     val f = rootProject.file("local.properties")
     if (f.exists()) f.inputStream().use { load(it) }
+}
+
+// The shared sources still compile against the SDK. Lite packages only the
+// stock VPN path, and its Release DEX gate rejects any accidental use of RT.
+if (litePackage) {
+    configurations.configureEach {
+        if (name == "standardReleaseRuntimeClasspath" || name == "standardPlayReleaseRuntimeClasspath") {
+            exclude(group = "org.rusttier")
+        }
+    }
 }
 
 fun prop(key: String): String? =
@@ -60,12 +74,12 @@ android {
                         "MEOWZ_TRIAL_VERSION_CODE must match the shared Android versionCode (${defaultConfig.versionCode})"
                     }
                 }
-            } else if (!withZeroTier) {
+            } else if (litePackage || !withZeroTier) {
                 applicationIdSuffix = ".lite"
                 versionNameSuffix = "-lite"
             }
             manifestPlaceholders["appLabel"] =
-                if (withZeroTier || privateRustTierTrial) "@string/app_name" else "@string/app_name_lite"
+                if (litePackage || (!withZeroTier && !privateRustTierTrial)) "@string/app_name_lite" else "@string/app_name"
             manifestPlaceholders["allowBackup"] = (!privateRustTierTrial).toString()
             manifestPlaceholders["subscriptionClashScheme"] = "clash"
             manifestPlaceholders["subscriptionClashMetaScheme"] = "clashmeta"
@@ -123,6 +137,12 @@ android {
     if (privateRustTierTrial) {
         signingConfigs.getByName("debug").storeFile =
             File(providers.gradleProperty("MEOWZ_TRIAL_KEYSTORE").get())
+    }
+
+    buildTypes.configureEach {
+        if (name == "release" || name == "playRelease") {
+            proguardFile(if (litePackage) "proguard-lite.pro" else "proguard-full-navigation.pro")
+        }
     }
 
     packaging.jniLibs.keepDebugSymbols +=
@@ -227,6 +247,7 @@ androidComponents.onVariants { variant ->
     val edition = when {
         variant.flavorName == "ksu" -> "ksu"
         privateRustTierTrial -> "rusttier"
+        litePackage -> "lite"
         withZeroTier -> "standard"
         else -> return@onVariants
     }

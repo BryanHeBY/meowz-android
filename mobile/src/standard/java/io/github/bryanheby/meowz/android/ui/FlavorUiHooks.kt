@@ -67,6 +67,7 @@ import io.github.bryanheby.meowz.android.preference.VpnNotificationStore
 import io.github.bryanheby.meowz.android.ui.components.GlassCard
 import io.github.bryanheby.meowz.android.ui.components.NavRow
 import io.github.bryanheby.meowz.android.ui.components.SectionHeader
+import io.github.bryanheby.meowz.android.ui.nav.Dest
 import io.github.bryanheby.meowz.android.ui.nav.MeowzRustTierHost
 import io.github.bryanheby.meowz.android.ui.nav.ObserveMeowzRustTier
 import io.github.bryanheby.meowz.android.ui.nav.RustTierUiDestination
@@ -124,7 +125,7 @@ internal object FlavorUiHooks {
         get() = ZeroTierUi.forwardingError
 
     val zeroTierTabDest get() = ZeroTierUi.tab?.dest
-    val rustTierTabDest get() = if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) RustTierUiDestination else null
+    val rustTierTabDest: Dest? get() = if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) RustTierUiDestination else null
 
     @Composable
     fun ObserveFlavorHost(snackbarHost: SnackbarHostState) {
@@ -142,8 +143,8 @@ internal object FlavorUiHooks {
         snackbarHost: SnackbarHostState,
         bottomBar: @Composable () -> Unit,
     ) {
-        composable<RustTierUiDestination> {
-            if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+            composable<RustTierUiDestination> {
                 val context = LocalContext.current
                 val host = rustTierHost(context)
                 val darkTheme = LocalMeowzAndroidColors.current == MeowzAndroidDarkColors
@@ -236,7 +237,7 @@ internal object FlavorUiHooks {
         onOpenZeroTier: () -> Unit,
         onOpenRustTier: (() -> Unit)?,
     ) {
-        if (onOpenRustTier != null) {
+        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && onOpenRustTier != null) {
             item { LegacyRustTierSummary(onOpen = onOpenRustTier) }
         } else {
             ZeroTierUi.addHomeSummary(this, onOpenZeroTier)

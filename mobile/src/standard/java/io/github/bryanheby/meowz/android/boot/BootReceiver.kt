@@ -101,7 +101,8 @@ open class BootReceiver : BroadcastReceiver() {
             .setSmallIcon(CoreR.drawable.ic_stat_meowz_android)
             .setContentTitle(context.getString(R.string.boot_connect_title))
             .setContentText(context.getString(
-                if (configureRustTier) R.string.boot_rusttier_setup else R.string.boot_connect_text,
+                if (CoreBuildConfig.RUSTTIER_PRIVATE_TRIAL && configureRustTier)
+                    R.string.boot_rusttier_setup else R.string.boot_connect_text,
             ))
             .setCategory(NotificationCompat.CATEGORY_ERROR)
             .setContentIntent(connect)

@@ -320,13 +320,13 @@
     <string name="override_quic_no_override">بلا تجاوز</string>
     <string name="override_quic_block">حظر UDP للتطبيقات إلى المنفذ 443</string>
     <string name="override_quic_allow">السماح بـ UDP للتطبيقات إلى المنفذ 443</string>
-    <string name="override_quic_limit">يُسقط فقط حزم UDP للتطبيقات التي يمررها meowz إلى منفذ الوجهة 443. لا يشمل هذا الإعداد المنافذ الأخرى أو حركة RustTier.</string>
+    <string name="override_quic_limit">يُسقط فقط حزم UDP للتطبيقات التي يمررها meowz إلى منفذ الوجهة 443. لا تتأثر المنافذ الأخرى.</string>
     <string name="override_dns_hijack">اعتراض جميع طلبات DNS</string>
     <string name="override_dns_hijack_default">الإعداد الافتراضي للتطبيق (مفعّل)</string>
     <string name="override_dns_hijack_on">تشغيل</string>
     <string name="override_dns_hijack_off">إيقاف</string>
     <string name="override_dns_hijack_help">حول اعتراض DNS</string>
-    <string name="override_dns_hijack_detail">يُطبّق عند الاتصال التالي بالـ VPN. يعترض meowz طلبات DNS العادية التي تمر عبر الـ VPN (المنفذ 53 عبر UDP وTCP)، ولا يفك تشفير DNS المشفّر. عند الإيقاف، يستمر meowz في معالجة طلبات خادم DNS للـ VPN. لا تتغيّر خوادم DNS العليا أو مسارات RustTier.</string>
+    <string name="override_dns_hijack_detail">يُطبّق عند الاتصال التالي بالـ VPN. يعترض meowz طلبات DNS العادية التي تمر عبر الـ VPN (المنفذ 53 عبر UDP وTCP)، ولا يفك تشفير DNS المشفّر. عند الإيقاف، يستمر meowz في معالجة طلبات خادم DNS للـ VPN. لا تتغيّر خوادم DNS العليا.</string>
     <string name="override_preview">معاينة الاتصال التالي</string>
     <string name="override_ipv6_on">\u200FIPv6 عبر VPN وسجلات AAAA مفعّلة</string>
     <string name="override_ipv6_off">\u200FIPv6 محظور لتطبيقات VPN وسجلات AAAA معطّلة</string>
@@ -654,7 +654,7 @@
     <string name="advanced_dns_fallback_cidrs">شبكات العناوين (CIDR، واحدة لكل سطر)</string>
     <string name="advanced_dns_fallback_invalid">أدخل من 1 إلى 8 خوادم رقمية صالحة ومرشحات نطاق أو CIDR صالحة.</string>
     <string name="advanced_dns_ipv6">إجابات DNS لبروتوكول IPv6 (AAAA)</string>
-    <string name="advanced_dns_ipv6_detail">يتحكم في إجابات DNS فقط، دون تأثير على توجيه IPv6 أو RustTier. عند استخدام DNS المدمج، يؤدي التوريث إلى استخدام السلوك الافتراضي المدمج.</string>
+    <string name="advanced_dns_ipv6_detail">يتحكم في إجابات DNS فقط، دون تأثير على توجيه IPv6. عند استخدام DNS المدمج، يؤدي التوريث إلى استخدام السلوك الافتراضي المدمج.</string>
     <string name="advanced_nameserver_policy">سياسة خوادم DNS</string>
     <string name="advanced_nameserver_policy_detail">توجّه الاستعلامات التي تصل إلى خادم علوي. إجابات Fake-IP المحلية لا تستخدم هذه القواعد.</string>
     <string name="advanced_nameserver_policy_rows">القواعد بالترتيب</string>

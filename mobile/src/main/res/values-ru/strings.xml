@@ -292,13 +292,13 @@
     <string name="override_quic_no_override">Без переопределения</string>
     <string name="override_quic_block">Блокировать UDP приложений на порт 443</string>
     <string name="override_quic_allow">Не блокировать UDP приложений на порт 443</string>
-    <string name="override_quic_limit">Блокируются только перенаправляемые meowz пакеты UDP приложений с портом назначения 443. Другие порты и трафик RustTier не затрагиваются.</string>
+    <string name="override_quic_limit">Блокируются только перенаправляемые meowz пакеты UDP приложений с портом назначения 443. Другие порты не затрагиваются.</string>
     <string name="override_dns_hijack">Перехватывать все запросы DNS</string>
     <string name="override_dns_hijack_default">По умолчанию (включено)</string>
     <string name="override_dns_hijack_on">Вкл.</string>
     <string name="override_dns_hijack_off">Выкл.</string>
     <string name="override_dns_hijack_help">О перехвате DNS</string>
-    <string name="override_dns_hijack_detail">Применяется при следующем подключении VPN. meowz перехватывает обычные запросы DNS, проходящие через VPN (порт 53, UDP и TCP), но не расшифровывает зашифрованный DNS. При отключении meowz продолжает обрабатывать запросы к DNS-серверу VPN. Внешние DNS-серверы и маршруты RustTier не меняются.</string>
+    <string name="override_dns_hijack_detail">Применяется при следующем подключении VPN. meowz перехватывает обычные запросы DNS, проходящие через VPN (порт 53, UDP и TCP), но не расшифровывает зашифрованный DNS. При отключении meowz продолжает обрабатывать запросы к DNS-серверу VPN. Внешние DNS-серверы не меняются.</string>
     <string name="override_preview">Настройки следующего подключения</string>
     <string name="override_ipv6_on">IPv6 через VPN и AAAA включены</string>
     <string name="override_ipv6_off">IPv6 для приложений VPN заблокирован, AAAA отключены</string>
@@ -622,7 +622,7 @@
     <string name="advanced_dns_fallback_cidrs">Сети адресов (CIDR, одна на строку)</string>
     <string name="advanced_dns_fallback_invalid">Введите от 1 до 8 допустимых числовых адресов и допустимые фильтры доменов или CIDR.</string>
     <string name="advanced_dns_ipv6">Ответы DNS для IPv6 (AAAA)</string>
-    <string name="advanced_dns_ipv6_detail">Настройка влияет только на ответы DNS, а не на маршрутизацию IPv6 или RustTier. Во встроенном режиме DNS наследование сохраняет поведение этого режима по умолчанию.</string>
+    <string name="advanced_dns_ipv6_detail">Настройка влияет только на ответы DNS, а не на маршрутизацию IPv6. Во встроенном режиме DNS наследование сохраняет поведение этого режима по умолчанию.</string>
     <string name="advanced_nameserver_policy">Политика DNS-серверов</string>
     <string name="advanced_nameserver_policy_detail">Действует для запросов к вышестоящим серверам. Локальные ответы Fake-IP эти правила не используют.</string>
     <string name="advanced_nameserver_policy_rows">Правила по порядку</string>

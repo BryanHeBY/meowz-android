@@ -42,6 +42,30 @@ class AndroidArtifactTest(unittest.TestCase):
         self.assertEqual(next(self.args.output.glob("*.apk")).read_bytes(), b"new")
         self.assertEqual(json.loads(next(self.args.output.glob("*.json")).read_text())["sha256"], artifact.sha(b"new"))
 
+    def test_lite_requires_its_own_package_and_receipt(self):
+        self.args.edition = "lite"
+        with self.assertRaises(ValueError):
+            self.stage()
+        self.metadata["applicationId"] = artifact.APP + ".lite"
+        self.item["versionName"] = "1.0.0-lite"
+        with self.assertRaises(ValueError):
+            self.stage()
+        self.stage(edition="lite", package=artifact.APP + ".lite", versionName="1.0.0-lite")
+        self.assertEqual(next(self.args.output.glob("*-lite-*.apk")).read_bytes(), b"new")
+
+    def test_lite_rejects_overlay_references_in_secondary_dex(self):
+        for marker in (
+            b"Lorg/rusttier/android/RustTierHostedNative;",
+            b"Lio/github/bryanheby/meowz/android/ui/nav/RustTierUiDestination;",
+            b"Lio/github/bryanheby/meowz/android/ui/nav/ZeroTierDestination;",
+        ):
+            with self.subTest(marker=marker), ZipFile(io.BytesIO(), "w") as apk:
+                apk.writestr("classes.dex", b"Lsample/app/Activity;")
+                artifact.verify_lite_dex(apk)
+                apk.writestr("classes2.dex", marker)
+                with self.assertRaisesRegex(ValueError, "classes2.dex"):
+                    artifact.verify_lite_dex(apk)
+
     def test_refuses_ambiguous_metadata_stale_receipt_and_modified_output(self):
         with self.assertRaises(ValueError):
             self.stage(invocation="old")

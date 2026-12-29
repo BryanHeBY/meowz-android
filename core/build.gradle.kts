@@ -21,6 +21,7 @@ plugins {
 setupCore()
 
 val privateRustTierTrial = providers.gradleProperty("RUSTTIER_PRIVATE_TRIAL").orElse("false").get().toBooleanStrict()
+val litePackage = providers.gradleProperty("MEOWZ_LITE_PACKAGE").orElse("false").get().toBooleanStrict()
 val arm64CorePreview = providers.gradleProperty("MEOWZ_LOCAL_ARM64_BUNDLE").orElse("false").get().toBooleanStrict()
 require(!arm64CorePreview || targetAndroidAbi == "arm64-v8a") {
     "The local MeowZ Full preview requires -PTARGET_ABI=arm64"
@@ -199,7 +200,9 @@ tasks.matching { it.name.startsWith("cargoBuild") }.configureEach {
     inputs.dir(prepareMeowz.flatMap { it.bundleDirectory })
     inputs.property("withZeroTier", withZeroTier)
     doFirst {
-        check(withZeroTier || privateRustTierTrial) { "MeowZ provides an Android Full native archive only." }
+        check(withZeroTier || privateRustTierTrial || litePackage) {
+            "Select the Lite or RustTier build explicitly when disabling the ZeroTier adapter."
+        }
     }
 }
 

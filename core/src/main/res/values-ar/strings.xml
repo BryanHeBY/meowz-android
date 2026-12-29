@@ -23,9 +23,9 @@
     <string name="vpn_start_core_failed">لم يبدأ محرك الوكيل.</string>
     <string name="vpn_proxy_reader_stopped">توقفت معالجة حزم الوكيل.</string>
     <string name="vpn_permission_revoked">أُلغي إذن VPN.</string>
-    <string name="vpn_rusttier_app_rules_need_direct">تتطلب قواعد تطبيقات RustTier مسارًا مباشرًا متاحًا.</string>
-    <string name="vpn_rusttier_app_rules_empty">لا تسمح قواعد RustTier الحالية بأي تطبيق. راجع الاختيار ثم أعد الاتصال.</string>
+    <string name="vpn_rusttier_app_rules_need_direct">تتطلب قواعد تطبيقات الشبكة الافتراضية مسارًا مباشرًا متاحًا.</string>
+    <string name="vpn_rusttier_app_rules_empty">لا تسمح قواعد الشبكة الافتراضية الحالية بأي تطبيق. راجع الاختيار ثم أعد الاتصال.</string>
     <string name="vpn_app_capture_unavailable">تعذر تطبيق اختيار التطبيقات الحالي.</string>
-    <string name="vpn_rusttier_app_rules_invalid">تعذر قراءة قواعد تطبيقات RustTier.</string>
+    <string name="vpn_rusttier_app_rules_invalid">تعذر قراءة قواعد تطبيقات الشبكة الافتراضية.</string>
     <string name="vpn_proxy_app_rules_empty">لا تسمح قواعد الوكيل الحالية بأي تطبيق. راجع الاختيار ثم أعد الاتصال.</string>
 </resources>

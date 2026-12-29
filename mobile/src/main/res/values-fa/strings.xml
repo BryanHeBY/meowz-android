@@ -284,13 +284,13 @@
     <string name="override_quic_no_override">بدون بازنویسی</string>
     <string name="override_quic_block">مسدود کردن UDP برنامه‌ها به پورت ۴۴۳</string>
     <string name="override_quic_allow">باز گذاشتن UDP برنامه‌ها به پورت ۴۴۳</string>
-    <string name="override_quic_limit">فقط بسته‌های UDP برنامه‌ها به پورت مقصد ۴۴۳ که meowz هدایت می‌کند حذف می‌شوند. پورت‌های دیگر و ترافیک RustTier خارج از این تنظیم هستند.</string>
+    <string name="override_quic_limit">فقط بسته‌های UDP برنامه‌ها به پورت مقصد ۴۴۳ که meowz هدایت می‌کند حذف می‌شوند. درگاه‌های دیگر تحت تأثیر قرار نمی‌گیرند.</string>
     <string name="override_dns_hijack">رهگیری همه درخواست‌های DNS</string>
     <string name="override_dns_hijack_default">پیش‌فرض برنامه (روشن)</string>
     <string name="override_dns_hijack_on">روشن</string>
     <string name="override_dns_hijack_off">خاموش</string>
     <string name="override_dns_hijack_help">درباره رهگیری DNS</string>
-    <string name="override_dns_hijack_detail">در اتصال بعدی وی‌پی‌ان اعمال می‌شود. meowz درخواست‌های معمولی DNS را که از وی‌پی‌ان عبور می‌کنند رهگیری می‌کند (درگاه ۵۳ در UDP و TCP)، اما DNS رمزگذاری‌شده را رمزگشایی نمی‌کند. در حالت خاموش، meowz همچنان درخواست‌های سرور DNS وی‌پی‌ان را پردازش می‌کند. سرورهای بالادستی DNS و مسیرهای RustTier تغییر نمی‌کنند.</string>
+    <string name="override_dns_hijack_detail">در اتصال بعدی وی‌پی‌ان اعمال می‌شود. meowz درخواست‌های معمولی DNS را که از وی‌پی‌ان عبور می‌کنند رهگیری می‌کند (درگاه ۵۳ در UDP و TCP)، اما DNS رمزگذاری‌شده را رمزگشایی نمی‌کند. در حالت خاموش، meowz همچنان درخواست‌های سرور DNS وی‌پی‌ان را پردازش می‌کند. سرورهای بالادستی DNS تغییر نمی‌کنند.</string>
     <string name="override_preview">پیش‌نمایش اتصال بعدی</string>
     <string name="override_ipv6_on">\u200FIPv6 از طریق VPN و AAAA فعال</string>
     <string name="override_ipv6_off">\u200FIPv6 برای برنامه‌های VPN مسدود و AAAA غیرفعال است</string>
@@ -610,7 +610,7 @@
     <string name="advanced_dns_fallback_cidrs">شبکه‌های نشانی (CIDR، یک مورد در هر خط)</string>
     <string name="advanced_dns_fallback_invalid">۱ تا ۸ سرور عددی معتبر و فیلترهای معتبر دامنه یا CIDR وارد کنید.</string>
     <string name="advanced_dns_ipv6">پاسخ‌های DNS برای IPv6 (AAAA)</string>
-    <string name="advanced_dns_ipv6_detail">فقط پاسخ‌های DNS را کنترل می‌کند، نه مسیریابی IPv6 یا RustTier. در DNS داخلی، ارث‌بری از رفتار پیش‌فرض داخلی استفاده می‌کند.</string>
+    <string name="advanced_dns_ipv6_detail">فقط پاسخ‌های DNS را کنترل می‌کند، نه مسیریابی IPv6. در DNS داخلی، ارث‌بری از رفتار پیش‌فرض داخلی استفاده می‌کند.</string>
     <string name="advanced_nameserver_policy">سیاست سرورهای DNS</string>
     <string name="advanced_nameserver_policy_detail">درخواست‌هایی را که به بالادست می‌رسند مسیریابی می‌کند. پاسخ‌های محلی Fake-IP از این قواعد استفاده نمی‌کنند.</string>
     <string name="advanced_nameserver_policy_rows">قواعد مرتب</string>

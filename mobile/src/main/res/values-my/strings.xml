@@ -273,13 +273,13 @@
     <string name="override_quic_no_override">အစားမထိုးပါ</string>
     <string name="override_quic_block">ပေါက် 443 သို့ သွားသော အက်ပ် UDP ကို ပိတ်ရန်</string>
     <string name="override_quic_allow">ပေါက် 443 သို့ သွားသော အက်ပ် UDP ကို မပိတ်ရန်</string>
-    <string name="override_quic_limit">meowz က ဆင့်ပို့သော ပစ်မှတ်ပေါက် 443 သို့ သွားသည့် အက်ပ် UDP ကိုသာ ပယ်ချပါသည်။ အခြားပေါက်များနှင့် RustTier အသွားအလာအပေါ် သက်ရောက်မှုမရှိပါ။</string>
+    <string name="override_quic_limit">meowz က ဆင့်ပို့သော ပစ်မှတ်ပေါက် 443 သို့ သွားသည့် အက်ပ် UDP ကိုသာ ပယ်ချပါသည်။ အခြားပေါက်များအပေါ် သက်ရောက်မှုမရှိပါ။</string>
     <string name="override_dns_hijack">DNS တောင်းဆိုချက်အားလုံးကို ကြားဖြတ်ရန်</string>
     <string name="override_dns_hijack_default">အက်ပ်၏ မူလသတ်မှတ်ချက် (ဖွင့်ထားသည်)</string>
     <string name="override_dns_hijack_on">ဖွင့်</string>
     <string name="override_dns_hijack_off">ပိတ်</string>
     <string name="override_dns_hijack_help">DNS ကြားဖြတ်မှုအကြောင်း</string>
-    <string name="override_dns_hijack_detail">နောက်တစ်ကြိမ် VPN ချိတ်ဆက်ချိန်တွင် သက်ရောက်မည်။ VPN မှတစ်ဆင့် ဖြတ်သန်းသော ပုံမှန် DNS တောင်းဆိုချက်များ (UDP နှင့် TCP ပေါက် 53) ကို meowz က ကြားဖြတ်ပြီး ကုဒ်ဝှက်ထားသော DNS ကို မဖြည်ပါ။ ပိတ်ထားလျှင်လည်း VPN DNS ဆာဗာသို့ တောင်းဆိုချက်များကို meowz ဆက်လက်ကိုင်တွယ်မည်။ အထက်ဆင့် DNS ဆာဗာများနှင့် RustTier လမ်းကြောင်းများ မပြောင်းလဲပါ။</string>
+    <string name="override_dns_hijack_detail">နောက်တစ်ကြိမ် VPN ချိတ်ဆက်ချိန်တွင် သက်ရောက်မည်။ VPN မှတစ်ဆင့် ဖြတ်သန်းသော ပုံမှန် DNS တောင်းဆိုချက်များ (UDP နှင့် TCP ပေါက် 53) ကို meowz က ကြားဖြတ်ပြီး ကုဒ်ဝှက်ထားသော DNS ကို မဖြည်ပါ။ ပိတ်ထားလျှင်လည်း VPN DNS ဆာဗာသို့ တောင်းဆိုချက်များကို meowz ဆက်လက်ကိုင်တွယ်မည်။ အထက်ဆင့် DNS ဆာဗာများ မပြောင်းလဲပါ။</string>
     <string name="override_preview">နောက်ချိတ်ဆက်မှု အကြိုကြည့်ရန်</string>
     <string name="override_ipv6_on">VPN မှတစ်ဆင့် IPv6 သုံးပြီး AAAA ကို ဖွင့်ထားသည်</string>
     <string name="override_ipv6_off">VPN အက်ပ်များအတွက် IPv6 နှင့် AAAA ကို ပိတ်ထားသည်</string>
@@ -597,7 +597,7 @@
     <string name="advanced_dns_fallback_cidrs">ကွန်ရက်လိပ်စာများ (CIDR၊ တစ်ကြောင်းလျှင်တစ်ခု)</string>
     <string name="advanced_dns_fallback_invalid">မှန်ကန်သော ကိန်းဂဏန်းဆာဗာ ၁ မှ ၈ ခုနှင့် မှန်ကန်သော ဒိုမိန်း သို့မဟုတ် CIDR စစ်ထုတ်မှုများ ထည့်ပါ။</string>
     <string name="advanced_dns_ipv6">IPv6 DNS အဖြေများ (AAAA)</string>
-    <string name="advanced_dns_ipv6_detail">DNS အဖြေများကိုသာ ထိန်းချုပ်ပြီး IPv6 လမ်းကြောင်းသတ်မှတ်မှု သို့မဟုတ် RustTier ကို မပြောင်းလဲပါ။ ထည့်သွင်းပါရှိသော DNS တွင် အမွေဆက်ခံပါက မူလသတ်မှတ်ချက်ကို သုံးပါမည်။</string>
+    <string name="advanced_dns_ipv6_detail">DNS အဖြေများကိုသာ ထိန်းချုပ်ပြီး IPv6 လမ်းကြောင်းသတ်မှတ်မှုကို မပြောင်းလဲပါ။ ထည့်သွင်းပါရှိသော DNS တွင် အမွေဆက်ခံပါက မူလသတ်မှတ်ချက်ကို သုံးပါမည်။</string>
     <string name="advanced_nameserver_policy">DNS အထက်ဆင့် ဆာဗာမူဝါဒ</string>
     <string name="advanced_nameserver_policy_detail">အထက်ဆင့်ဆာဗာသို့ ရောက်သည့် မေးမြန်းမှုများအတွက် ဖြစ်သည်။ စက်တွင်း Fake-IP အဖြေများတွင် ဤစည်းမျဉ်းများကို မသုံးပါ။</string>
     <string name="advanced_nameserver_policy_rows">အစဉ်လိုက် စည်းမျဉ်းများ</string>

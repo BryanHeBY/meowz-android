@@ -268,13 +268,13 @@
     <string name="override_quic_no_override">不覆写</string>
     <string name="override_quic_block">阻止发往 443 端口的应用 UDP 流量</string>
     <string name="override_quic_allow">不阻止发往 443 端口的应用 UDP 流量</string>
-    <string name="override_quic_limit">仅丢弃由 meowz 转发且目标端口为 443 的应用 UDP 流量。此设置不影响其他端口或 RustTier 流量。</string>
+    <string name="override_quic_limit">仅丢弃由 meowz 转发且目标端口为 443 的应用 UDP 流量。此设置不影响其他端口。</string>
     <string name="override_dns_hijack">拦截所有 DNS 请求</string>
     <string name="override_dns_hijack_default">应用默认（开启）</string>
     <string name="override_dns_hijack_on">开启</string>
     <string name="override_dns_hijack_off">关闭</string>
     <string name="override_dns_hijack_help">关于 DNS 拦截</string>
-    <string name="override_dns_hijack_detail">下次连接 VPN 时生效。meowz 会接管经过 VPN 的普通 DNS 请求（UDP/TCP 53 端口），不会解密 DoH、DoT 或 DoQ 等加密 DNS。关闭后，发往 VPN DNS 服务器的请求仍由 meowz 处理。DNS 上游和 RustTier 路由不变。</string>
+    <string name="override_dns_hijack_detail">下次连接 VPN 时生效。meowz 会接管经过 VPN 的普通 DNS 请求（UDP/TCP 53 端口），不会解密 DoH、DoT 或 DoQ 等加密 DNS。关闭后，发往 VPN DNS 服务器的请求仍由 meowz 处理。DNS 上游不变。</string>
     <string name="override_preview">下次连接预览</string>
     <string name="override_ipv6_on">IPv6 经过 VPN，启用 AAAA</string>
     <string name="override_ipv6_off">VPN 内应用的 IPv6 已禁用，禁用 AAAA</string>
@@ -595,7 +595,7 @@
     <string name="advanced_dns_fallback_cidrs">地址网段（CIDR，每行一个）</string>
     <string name="advanced_dns_fallback_invalid">请输入 1–8 个有效数字地址，以及有效的域名或 CIDR 条件。</string>
     <string name="advanced_dns_ipv6">IPv6 DNS 应答（AAAA）</string>
-    <string name="advanced_dns_ipv6_detail">仅控制 DNS 应答，不影响 IPv6 路由或 RustTier。使用内置 DNS 时，继承采用内置默认行为。</string>
+    <string name="advanced_dns_ipv6_detail">仅控制 DNS 应答，不影响 IPv6 路由。使用内置 DNS 时，继承采用内置默认行为。</string>
     <string name="advanced_nameserver_policy">DNS 上游策略</string>
     <string name="advanced_nameserver_policy_detail">策略用于发往上游的查询。本地生成的 Fake-IP 应答不会使用这些规则。</string>
     <string name="advanced_nameserver_policy_rows">有序规则</string>

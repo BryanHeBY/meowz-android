@@ -1,12 +1,3 @@
-# Navigation Compose resolves type-safe routes reflectively through
-# kotlinx.serialization. R8 has no reference to the generated serializers, so
-# without this every navigate() throws — and only in minified builds.
--keep,includedescriptorclasses class io.github.bryanheby.meowz.android.ui.nav.** { *; }
--keepclassmembers class io.github.bryanheby.meowz.android.ui.nav.** {
-    *** Companion;
-    kotlinx.serialization.KSerializer serializer(...);
-}
-
 # Sora Editor + TextMate (tm4e) — Gson reflects on grammar/theme model classes
 # loaded from textmate/languages.json and grammar JSON files. R8 strips
 # concrete subclasses since they're never explicitly referenced from code.

@@ -23,9 +23,9 @@
     <string name="vpn_start_core_failed">ပရောက်စီအင်ဂျင် မစတင်နိုင်ပါ။</string>
     <string name="vpn_proxy_reader_stopped">ပရောက်စီ ပက်ကက် လုပ်ဆောင်မှု ရပ်သွားပါသည်။</string>
     <string name="vpn_permission_revoked">VPN ခွင့်ပြုချက် ပြန်ရုပ်သိမ်းခံရပါသည်။</string>
-    <string name="vpn_rusttier_app_rules_need_direct">RustTier အက်ပ် စည်းမျဉ်းအတွက် တိုက်ရိုက်လမ်းကြောင်း လိုပါသည်။</string>
-    <string name="vpn_rusttier_app_rules_empty">RustTier စည်းမျဉ်းက အက်ပ်တစ်ခုမျှ မခွင့်ပြုပါ။ ရွေးချယ်မှုကို စစ်ပြီး ပြန်ချိတ်ပါ။</string>
+    <string name="vpn_rusttier_app_rules_need_direct">အတုကွန်ရက် အက်ပ် စည်းမျဉ်းအတွက် တိုက်ရိုက်လမ်းကြောင်း လိုပါသည်။</string>
+    <string name="vpn_rusttier_app_rules_empty">အတုကွန်ရက် စည်းမျဉ်းက အက်ပ်တစ်ခုမျှ မခွင့်ပြုပါ။ ရွေးချယ်မှုကို စစ်ပြီး ပြန်ချိတ်ပါ။</string>
     <string name="vpn_app_capture_unavailable">အက်ပ်ရွေးချယ်မှုကို အသုံးမချနိုင်ပါ။</string>
-    <string name="vpn_rusttier_app_rules_invalid">RustTier အက်ပ် စည်းမျဉ်းများကို မဖတ်နိုင်ပါ။</string>
+    <string name="vpn_rusttier_app_rules_invalid">အတုကွန်ရက် အက်ပ် စည်းမျဉ်းများကို မဖတ်နိုင်ပါ။</string>
     <string name="vpn_proxy_app_rules_empty">ပရောက်စီ စည်းမျဉ်းက အက်ပ်တစ်ခုမျှ မခွင့်ပြုပါ။ ရွေးချယ်မှုကို စစ်ပြီး ပြန်ချိတ်ပါ။</string>
 </resources>

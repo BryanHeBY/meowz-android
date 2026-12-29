@@ -15,6 +15,8 @@ on:
       - 'tools/prepare_rusttier_sdk.py'
       - 'tools/test_prepare_rusttier_sdk.py'
       - 'tools/android_artifact.py'
+      - 'tools/test_android_artifact.py'
+      - 'tools/build-editions.sh'
       - 'gradle/meowz-android-bundle.properties'
       - 'tools/verify-android-edition.py'
       - 'tools/verify-meowz-release-link.sh'
@@ -34,6 +36,8 @@ on:
       - 'tools/prepare_rusttier_sdk.py'
       - 'tools/test_prepare_rusttier_sdk.py'
       - 'tools/android_artifact.py'
+      - 'tools/test_android_artifact.py'
+      - 'tools/build-editions.sh'
       - 'gradle/meowz-android-bundle.properties'
       - 'tools/verify-android-edition.py'
       - 'tools/verify-meowz-release-link.sh'
@@ -115,6 +119,10 @@ jobs:
             "build/ci-artifacts/meowz-android-full-arm64-v8a-debug.apk"
           cp mobile/build/outputs/apk/ksu/debug/mobile-ksu-debug.apk \
             "build/ci-artifacts/meowz-android-ksu-debug.apk"
+      - name: Verify ARM64 Lite release and SDK exclusion
+        run: |
+          python3 -B tools/test_android_artifact.py
+          bash tools/build-editions.sh release lite :mobile:testStandardReleaseUnitTest
       - uses: actions/upload-artifact@v4
         with:
           name: meowz-android-full-arm64-v8a-debug

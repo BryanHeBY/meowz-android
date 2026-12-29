@@ -23,9 +23,9 @@
     <string name="vpn_start_core_failed">Proxy çekirdeği başlatılamadı.</string>
     <string name="vpn_proxy_reader_stopped">Proxy paket işleme durdu.</string>
     <string name="vpn_permission_revoked">VPN izni geri alındı.</string>
-    <string name="vpn_rusttier_app_rules_need_direct">RustTier uygulama kuralları için kullanılabilir doğrudan bir yol gerekiyor.</string>
-    <string name="vpn_rusttier_app_rules_empty">RustTier kuralları hiçbir uygulamaya izin vermiyor. Seçimi kontrol edip tekrar bağlanın.</string>
+    <string name="vpn_rusttier_app_rules_need_direct">sanal ağ uygulama kuralları için kullanılabilir doğrudan bir yol gerekiyor.</string>
+    <string name="vpn_rusttier_app_rules_empty">sanal ağ kuralları hiçbir uygulamaya izin vermiyor. Seçimi kontrol edip tekrar bağlanın.</string>
     <string name="vpn_app_capture_unavailable">Mevcut uygulama seçimi uygulanamadı.</string>
-    <string name="vpn_rusttier_app_rules_invalid">RustTier uygulama kuralları okunamadı.</string>
+    <string name="vpn_rusttier_app_rules_invalid">sanal ağ uygulama kuralları okunamadı.</string>
     <string name="vpn_proxy_app_rules_empty">Proxy kuralları hiçbir uygulamaya izin vermiyor. Seçimi kontrol edip tekrar bağlanın.</string>
 </resources>

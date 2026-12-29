@@ -23,9 +23,9 @@
     <string name="vpn_start_core_failed">Движок прокси не запустился.</string>
     <string name="vpn_proxy_reader_stopped">Обработка пакетов прокси остановилась.</string>
     <string name="vpn_permission_revoked">Разрешение на VPN отозвано.</string>
-    <string name="vpn_rusttier_app_rules_need_direct">Для правил RustTier требуется доступный прямой маршрут.</string>
-    <string name="vpn_rusttier_app_rules_empty">Правила RustTier не допускают ни одного приложения. Проверьте выбор и подключитесь снова.</string>
+    <string name="vpn_rusttier_app_rules_need_direct">Для правил виртуальной сети требуется доступный прямой маршрут.</string>
+    <string name="vpn_rusttier_app_rules_empty">Правила виртуальной сети не допускают ни одного приложения. Проверьте выбор и подключитесь снова.</string>
     <string name="vpn_app_capture_unavailable">Не удалось применить текущий список приложений.</string>
-    <string name="vpn_rusttier_app_rules_invalid">Не удалось прочитать правила приложений RustTier.</string>
+    <string name="vpn_rusttier_app_rules_invalid">Не удалось прочитать правила приложений виртуальной сети.</string>
     <string name="vpn_proxy_app_rules_empty">Правила прокси не допускают ни одного приложения. Проверьте выбор и подключитесь снова.</string>
 </resources>

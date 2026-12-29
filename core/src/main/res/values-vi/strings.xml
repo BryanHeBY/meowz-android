@@ -23,9 +23,9 @@
     <string name="vpn_start_core_failed">Không thể khởi động lõi proxy.</string>
     <string name="vpn_proxy_reader_stopped">Đã ngừng xử lý gói proxy.</string>
     <string name="vpn_permission_revoked">Quyền VPN đã bị thu hồi.</string>
-    <string name="vpn_rusttier_app_rules_need_direct">Quy tắc ứng dụng RustTier cần một đường truyền trực tiếp khả dụng.</string>
-    <string name="vpn_rusttier_app_rules_empty">Quy tắc RustTier hiện không cho phép ứng dụng nào. Hãy kiểm tra lựa chọn rồi kết nối lại.</string>
+    <string name="vpn_rusttier_app_rules_need_direct">Quy tắc ứng dụng mạng ảo cần một đường truyền trực tiếp khả dụng.</string>
+    <string name="vpn_rusttier_app_rules_empty">Quy tắc mạng ảo hiện không cho phép ứng dụng nào. Hãy kiểm tra lựa chọn rồi kết nối lại.</string>
     <string name="vpn_app_capture_unavailable">Không thể áp dụng lựa chọn ứng dụng hiện tại.</string>
-    <string name="vpn_rusttier_app_rules_invalid">Không thể đọc quy tắc ứng dụng RustTier.</string>
+    <string name="vpn_rusttier_app_rules_invalid">Không thể đọc quy tắc ứng dụng mạng ảo.</string>
     <string name="vpn_proxy_app_rules_empty">Quy tắc proxy hiện không cho phép ứng dụng nào. Hãy kiểm tra lựa chọn rồi kết nối lại.</string>
 </resources>

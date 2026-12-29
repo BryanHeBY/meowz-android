@@ -287,13 +287,13 @@
     <string name="override_quic_no_override">No override</string>
     <string name="override_quic_block">Block app UDP to port 443</string>
     <string name="override_quic_allow">Do not block app UDP to port 443</string>
-    <string name="override_quic_limit">Drops app UDP to destination port 443 only on flows meowz forwards. Other ports and RustTier traffic are outside this setting.</string>
+    <string name="override_quic_limit">Drops app UDP to destination port 443 only on flows meowz forwards. Other ports are unaffected.</string>
     <string name="override_dns_hijack">Intercept all DNS requests</string>
     <string name="override_dns_hijack_default">App default (on)</string>
     <string name="override_dns_hijack_on">On</string>
     <string name="override_dns_hijack_off">Off</string>
     <string name="override_dns_hijack_help">About DNS interception</string>
-    <string name="override_dns_hijack_detail">Applies the next time you connect the VPN. meowz intercepts ordinary DNS (UDP and TCP port 53) routed through the VPN. It does not decrypt encrypted DNS such as DoH, DoT, or DoQ. When off, requests to the VPN DNS server are still handled by meowz. DNS upstreams and RustTier routes do not change.</string>
+    <string name="override_dns_hijack_detail">Applies the next time you connect the VPN. meowz intercepts ordinary DNS (UDP and TCP port 53) routed through the VPN. It does not decrypt encrypted DNS such as DoH, DoT, or DoQ. When off, requests to the VPN DNS server are still handled by meowz. DNS upstreams do not change.</string>
     <string name="override_preview">Next connection preview</string>
     <string name="override_ipv6_on">IPv6 through the VPN and AAAA enabled</string>
     <string name="override_ipv6_off">IPv6 blocked for VPN apps and AAAA disabled</string>
@@ -616,7 +616,7 @@
     <string name="advanced_dns_fallback_cidrs">Address networks (CIDR, one per line)</string>
     <string name="advanced_dns_fallback_invalid">Enter 1–8 valid numeric servers and valid domain or CIDR filters.</string>
     <string name="advanced_dns_ipv6">IPv6 DNS answers (AAAA)</string>
-    <string name="advanced_dns_ipv6_detail">Controls DNS answers only, not IPv6 routing or RustTier. In Built-in DNS, inheriting uses the Built-in default.</string>
+    <string name="advanced_dns_ipv6_detail">Controls DNS answers only, not IPv6 routing. In Built-in DNS, inheriting uses the Built-in default.</string>
     <string name="advanced_nameserver_policy">DNS nameserver policy</string>
     <string name="advanced_nameserver_policy_detail">Routes queries that reach an upstream. Fake-IP answers generated locally do not use these rules.</string>
     <string name="advanced_nameserver_policy_rows">Ordered rules</string>

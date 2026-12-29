@@ -268,13 +268,13 @@
     <string name="override_quic_no_override">Không ghi đè</string>
     <string name="override_quic_block">Chặn UDP của ứng dụng đến cổng 443</string>
     <string name="override_quic_allow">Không chặn UDP của ứng dụng đến cổng 443</string>
-    <string name="override_quic_limit">Chỉ loại bỏ UDP của ứng dụng đến cổng đích 443 mà meowz chuyển tiếp. Các cổng khác và lưu lượng RustTier nằm ngoài cài đặt này.</string>
+    <string name="override_quic_limit">Chỉ loại bỏ UDP của ứng dụng đến cổng đích 443 mà meowz chuyển tiếp. Các cổng khác không bị ảnh hưởng.</string>
     <string name="override_dns_hijack">Chặn tất cả yêu cầu DNS</string>
     <string name="override_dns_hijack_default">Mặc định của ứng dụng (bật)</string>
     <string name="override_dns_hijack_on">Bật</string>
     <string name="override_dns_hijack_off">Tắt</string>
     <string name="override_dns_hijack_help">Về việc chặn DNS</string>
-    <string name="override_dns_hijack_detail">Áp dụng vào lần kết nối VPN tiếp theo. meowz chặn các yêu cầu DNS thông thường đi qua VPN (cổng 53 UDP và TCP), nhưng không giải mã DNS mã hóa. Khi tắt, meowz vẫn xử lý yêu cầu đến máy chủ DNS của VPN. Máy chủ DNS thượng nguồn và tuyến RustTier không thay đổi.</string>
+    <string name="override_dns_hijack_detail">Áp dụng vào lần kết nối VPN tiếp theo. meowz chặn các yêu cầu DNS thông thường đi qua VPN (cổng 53 UDP và TCP), nhưng không giải mã DNS mã hóa. Khi tắt, meowz vẫn xử lý yêu cầu đến máy chủ DNS của VPN. Máy chủ DNS thượng nguồn không thay đổi.</string>
     <string name="override_preview">Xem trước kết nối tiếp theo</string>
     <string name="override_ipv6_on">IPv6 qua VPN và bật AAAA</string>
     <string name="override_ipv6_off">Chặn IPv6 cho ứng dụng dùng VPN và tắt AAAA</string>
@@ -592,7 +592,7 @@
     <string name="advanced_dns_fallback_cidrs">Mạng địa chỉ (CIDR, mỗi dòng một mục)</string>
     <string name="advanced_dns_fallback_invalid">Nhập 1–8 máy chủ dạng số hợp lệ và bộ lọc tên miền hoặc CIDR hợp lệ.</string>
     <string name="advanced_dns_ipv6">Câu trả lời DNS cho IPv6 (AAAA)</string>
-    <string name="advanced_dns_ipv6_detail">Chỉ điều khiển câu trả lời DNS, không ảnh hưởng đến định tuyến IPv6 hay RustTier. Khi dùng DNS tích hợp, tùy chọn kế thừa sẽ dùng hành vi mặc định của chế độ này.</string>
+    <string name="advanced_dns_ipv6_detail">Chỉ điều khiển câu trả lời DNS, không ảnh hưởng đến định tuyến IPv6. Khi dùng DNS tích hợp, tùy chọn kế thừa sẽ dùng hành vi mặc định của chế độ này.</string>
     <string name="advanced_nameserver_policy">Chính sách máy chủ DNS</string>
     <string name="advanced_nameserver_policy_detail">Định tuyến truy vấn được gửi đến máy chủ thượng nguồn. Câu trả lời Fake-IP tạo cục bộ không dùng các quy tắc này.</string>
     <string name="advanced_nameserver_policy_rows">Quy tắc theo thứ tự</string>

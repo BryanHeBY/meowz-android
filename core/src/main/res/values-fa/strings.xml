@@ -23,9 +23,9 @@
     <string name="vpn_start_core_failed">هستهٔ پراکسی شروع نشد.</string>
     <string name="vpn_proxy_reader_stopped">پردازش بسته‌های پراکسی متوقف شد.</string>
     <string name="vpn_permission_revoked">مجوز VPN لغو شد.</string>
-    <string name="vpn_rusttier_app_rules_need_direct">قواعد برنامهٔ RustTier به مسیر مستقیم در دسترس نیاز دارند.</string>
-    <string name="vpn_rusttier_app_rules_empty">قواعد کنونی RustTier به هیچ برنامه‌ای اجازه نمی‌دهند. انتخاب را بررسی و دوباره وصل شوید.</string>
+    <string name="vpn_rusttier_app_rules_need_direct">قواعد برنامهٔ شبکهٔ مجازی به مسیر مستقیم در دسترس نیاز دارند.</string>
+    <string name="vpn_rusttier_app_rules_empty">قواعد کنونی شبکهٔ مجازی به هیچ برنامه‌ای اجازه نمی‌دهند. انتخاب را بررسی و دوباره وصل شوید.</string>
     <string name="vpn_app_capture_unavailable">اعمال انتخاب فعلی برنامه‌ها ممکن نبود.</string>
-    <string name="vpn_rusttier_app_rules_invalid">خواندن قواعد برنامه‌های RustTier ممکن نبود.</string>
+    <string name="vpn_rusttier_app_rules_invalid">خواندن قواعد برنامه‌های شبکهٔ مجازی ممکن نبود.</string>
     <string name="vpn_proxy_app_rules_empty">قواعد کنونی پراکسی به هیچ برنامه‌ای اجازه نمی‌دهند. انتخاب را بررسی و دوباره وصل شوید.</string>
 </resources>

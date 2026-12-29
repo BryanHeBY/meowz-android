@@ -161,6 +161,19 @@ def write_json(path, data):
     os.replace(tmp.name, path)
 
 
+def verify_lite_dex(apk):
+    overlay_types = (
+        b"Lorg/rusttier/",
+        b"/ui/nav/RustTierUiDestination",
+        b"/ui/nav/ZeroTierDestination",
+        b"/core/ZeroTierNative;",
+    )
+    for name in apk.namelist():
+        if re.fullmatch(r"classes\d*\.dex", name):
+            dex = apk.read(name)
+            require(not any(marker in dex for marker in overlay_types), f"Overlay code or references in Lite DEX: {name}")
+
+
 def verify(args):
     variant = variant_name(args.edition, args.profile)
     apk, item = select_apk(args.directory, variant, args.package)
@@ -178,6 +191,12 @@ def verify(args):
         receipt.update(kernel=pin, kernelCommit=manifest["kernel_commit"], cargoProfile=args.cargo_profile,
                        targetAbis=args.abis, zerotier=args.edition == "standard")
     with ZipFile(apk) as archive:
+        if args.edition == "lite":
+            verify_lite_dex(archive)
+            resources = subprocess.check_output([args.build_tools / "aapt", "dump", "--values", "resources", apk],
+                                                text=True)
+            require(not re.search(r"\(string\d+\)[^\n]*(?:RustTier|ZeroTier)", resources, re.I),
+                    "Overlay wording in Lite resources")
         if args.edition == "rusttier":
             trial = properties(ROOT / "gradle/rusttier-trial.properties")
             trial_identity(archive, trial)
@@ -192,7 +211,7 @@ def verify(args):
 def stage(args):
     variant = variant_name(args.edition, args.profile)
     receipt = json.loads(args.receipt.read_text())
-    package = APP + (".ksu" if args.edition == "ksu" else "")
+    package = APP + {"ksu": ".ksu", "lite": ".lite"}.get(args.edition, "")
     apk, item = select_apk(args.directory, variant, package)
     require(receipt["invocation"] == args.invocation and receipt["edition"] == args.edition and
             receipt["variant"] == variant and receipt["outputFile"] == apk.name and
@@ -202,7 +221,8 @@ def stage(args):
         require(receipt["targetAbis"] == ["arm64-v8a"] and receipt["cargoProfile"] == args.profile,
                 "The requested arm64 Cargo build was not verified")
     require(sha(apk.read_bytes()) == receipt["sha256"], "APK changed after verification")
-    brand = {"standard": "full-arm64-v8a", "rusttier": "rusttier-arm64-v8a", "ksu": "ksu"}[args.edition]
+    brand = {"standard": "full-arm64-v8a", "lite": "lite-arm64-v8a",
+             "rusttier": "rusttier-arm64-v8a", "ksu": "ksu"}[args.edition]
     suffix = "" if receipt["certificatesSha256"] else "-unsigned"
     args.output.mkdir(exist_ok=True, parents=True)
     target = args.output / f"meowz-android-{brand}-{args.profile}{suffix}.apk"
@@ -218,7 +238,7 @@ def stage(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("stage", "verify"))
-    parser.add_argument("--edition", choices=("standard", "rusttier", "ksu"), required=True)
+    parser.add_argument("--edition", choices=("standard", "lite", "rusttier", "ksu"), required=True)
     parser.add_argument("--profile", choices=("debug", "release", "playRelease"), required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--directory", type=Path, required=True)
