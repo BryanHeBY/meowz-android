@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mixed_custom_port">自定义端口</string>
+    <string name="mixed_turn_off">关闭监听</string>
+    <string name="mixed_port_range">请输入 1 至 65535 的端口。</string>
+    <string name="mixed_source_subscription_override">订阅覆写</string>
+    <string name="mixed_source_global_override">全局覆写</string>
+    <string name="mixed_source_default">默认</string>
+    <string name="mixed_configured">下次启动：%1$s（%2$s）</string>
+    <string name="mixed_profile_policy">默认监听仅允许本机访问。局域网访问取决于订阅配置和后端支持的设置。</string>
+    <string name="mixed_disabled">已关闭</string>
+    <string name="mixed_inactive">未监听</string>
+    <string name="mixed_starting">正在启动监听…</string>
+    <string name="mixed_listening">正在监听 %1$s</string>
+    <string name="mixed_failed">Mixed 监听失败</string>
+    <string name="mixed_address_in_use">%1$s 已被占用（EADDRINUSE）</string>
+    <string name="mixed_endpoint_failed">%1$s 监听失败</string>
+    <string name="mixed_unconfirmed">暂无监听状态回执</string>
+    <string name="mixed_edit_or_disable">修改端口或关闭</string>
+    <string name="mixed_backend_unavailable">当前后端未提供可确认的 Mixed 监听设置。</string>
+</resources>

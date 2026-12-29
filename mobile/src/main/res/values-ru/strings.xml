@@ -369,7 +369,6 @@
     <string name="advanced_sniffer">Анализ трафика</string>
     <string name="advanced_data">Данные и инструменты</string>
     <string name="advanced_dns_unavailable">Android требует DNS с Fake-IP внутри VPN. DNS через HTTP/3, переопределение системного DNS и отдельный DNS-слушатель недоступны.</string>
-    <string name="advanced_listeners_unavailable">VPN Android не запускает HTTP-, SOCKS-, смешанные и прозрачные прокси-слушатели. Порты, аутентификация и привязка к локальной сети недоступны.</string>
     <string name="advanced_controller_unavailable">meowz управляет локальным контроллером с аутентификацией. Адреса контроллера, TLS, CORS и учётные данные недоступны для переопределения в Android.</string>
     <string name="advanced_routing_unavailable">Режим маршрутизации задаётся на главном экране. Android не поддерживает уровень журнала для отдельных профилей.</string>
     <string name="advanced_sniffer_unavailable">VPN Android не использует анализатор трафика ядра. Параметры протоколов, портов, доменов, адресов и назначения недоступны.</string>

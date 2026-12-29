@@ -371,7 +371,6 @@
     <string name="advanced_sniffer">Traffic sniffing</string>
     <string name="advanced_data">Data and tools</string>
     <string name="advanced_dns_unavailable">Android requires in-VPN fake-IP DNS. HTTP/3 DNS, system DNS overrides, and a separate DNS listener are unavailable.</string>
-    <string name="advanced_listeners_unavailable">The Android VPN starts no HTTP, SOCKS, mixed, or transparent proxy listeners. Listener ports, authentication, and LAN binding are unavailable.</string>
     <string name="advanced_controller_unavailable">meowz manages the authenticated loopback controller. Custom controller addresses, TLS, CORS, and credentials are unavailable as Android overrides.</string>
     <string name="advanced_routing_unavailable">The Home screen owns routing mode. Android has no profile-scoped log-level control.</string>
     <string name="advanced_sniffer_unavailable">The Android VPN does not run the core traffic sniffer. Protocol, port, domain, address, and destination options are unavailable.</string>

@@ -121,6 +121,7 @@ class VpnStateRepository(
                 profileName = snapshot.profileName,
                 controller = snapshot.controller,
                 tunAddresses = snapshot.tunAddresses,
+                mixedListener = snapshot.mixedListener,
             )
         }
         if (next.session != null && next.session != _lifecycle.value.session) recorder.reset()

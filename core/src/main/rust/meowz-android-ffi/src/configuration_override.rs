@@ -326,11 +326,18 @@ pub extern "system" fn Java_io_github_bryanheby_meowz_android_core_MeowzAndroidC
     let Ok(yaml) = env.get_string(&yaml) else {
         return std::ptr::null_mut();
     };
-    let Ok(raw) = profile_raw(&String::from(yaml)) else {
+    let yaml = String::from(yaml);
+    let Ok(raw) = profile_raw(&yaml) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(Ok(mixed_port)) = crate::profile::parse_on_stack(&yaml, |yaml| {
+        crate::profile::mixed_profile_port(&crate::profile::mapping(yaml)?)
+    }) else {
         return std::ptr::null_mut();
     };
     let preview = serde_json::json!({
         "ipv6": raw.ipv6,
+        "mixedPort": mixed_port,
         "unifiedDelay": raw.unified_delay.unwrap_or(false),
         "tcpConcurrent": raw.tcp_concurrent.unwrap_or(true),
         "logLevel": log_level(raw.log_level.as_deref()),

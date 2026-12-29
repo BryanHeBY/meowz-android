@@ -278,6 +278,7 @@ interface KsuDaemonControl {
 
 interface MeowzBackend {
     val isKsu: Boolean
+    val mixedListenerSettingsSupported: Boolean get() = runtime.lifecycle.value.mixedListener != null
     val supportsVpnNotifications: Boolean
     val runtime: MeowzRuntimeController
     val profiles: MeowzProfileStore

@@ -11,6 +11,7 @@ data class VpnLifecycle(
     val profileName: String = "",
     val controller: ControllerEndpoint? = null,
     val tunAddresses: VpnTunAddresses? = null,
+    val mixedListener: io.github.bryanheby.meowz.android.contract.MixedListenerStatus? = null,
     val unixSocketPath: String? = null,
 ) {
     val session: ControllerSession?

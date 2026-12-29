@@ -96,6 +96,8 @@ internal class StandardMeowzBackend(
 ) : MeowzBackend {
 
     override val isKsu: Boolean = false
+    override val mixedListenerSettingsSupported: Boolean
+        get() = io.github.bryanheby.meowz.android.core.MeowzAndroidCore.nativeProfileMixedCapability() >= 2
     override val supportsVpnNotifications: Boolean = true
     override val ksuControl: KsuDaemonControl? = null
 

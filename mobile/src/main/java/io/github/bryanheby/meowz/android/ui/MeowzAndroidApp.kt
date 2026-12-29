@@ -236,6 +236,7 @@ private fun MeowzAndroidNavHost(
                     navController.navigate(Dest.Subscriptions) { launchSingleTop = true }
                 },
                 onProxyServers = { navController.navigate(Dest.ProxyServers) },
+                onOpenMixedListener = { navController.navigate(Dest.ConfigurationOverride(openListeners = true)) },
                 onZeroTier = { FlavorUiHooks.zeroTierTabDest?.let { navController.navigateToTab(it) } },
                 onOpenRustTier = FlavorUiHooks.rustTierTabDest?.let { dest ->
                     { navController.navigateToTab(dest) }
@@ -310,7 +311,10 @@ private fun MeowzAndroidNavHost(
                 viewModelStoreOwner = home,
                 factory = AppGraph.viewModelFactory,
             )
-            ConfigurationOverrideRoute(routeModeOwner, snackbarHost, onBack = navController::popBackStack)
+            ConfigurationOverrideRoute(
+                routeModeOwner, snackbarHost, onBack = navController::popBackStack,
+                openListeners = entry.toRoute<Dest.ConfigurationOverride>().openListeners,
+            )
         }
         composable<Dest.YamlEditor> { entry ->
             YamlEditorRoute(
@@ -445,6 +449,7 @@ private fun HomeRoute(
     autoConnect: Boolean,
     onOpenSubscriptions: () -> Unit,
     onProxyServers: () -> Unit,
+    onOpenMixedListener: () -> Unit,
     onZeroTier: () -> Unit,
     onOpenRustTier: (() -> Unit)?,
     onRules: () -> Unit,
@@ -549,6 +554,7 @@ private fun HomeRoute(
             onRefreshExitIp = exitIp::refresh,
             onOpenSubscriptions = onOpenSubscriptions,
             onProxyServers = onProxyServers,
+            onOpenMixedListener = onOpenMixedListener,
             onZeroTier = onZeroTier,
             onOpenRustTier = onOpenRustTier,
             onRules = onRules,

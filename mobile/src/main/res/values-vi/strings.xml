@@ -345,7 +345,6 @@
     <string name="advanced_sniffer">Nhận diện lưu lượng</string>
     <string name="advanced_data">Dữ liệu và công cụ</string>
     <string name="advanced_dns_unavailable">Android yêu cầu DNS Fake-IP trong VPN. Không có DNS qua HTTP/3, ghi đè DNS hệ thống hoặc trình lắng nghe DNS riêng.</string>
-    <string name="advanced_listeners_unavailable">VPN Android không khởi chạy trình lắng nghe proxy HTTP, SOCKS, kết hợp hoặc trong suốt. Không có tùy chọn cổng, xác thực và liên kết mạng LAN.</string>
     <string name="advanced_controller_unavailable">meowz quản lý bộ điều khiển cục bộ có xác thực. Không thể ghi đè địa chỉ bộ điều khiển, TLS, CORS và thông tin xác thực trên Android.</string>
     <string name="advanced_routing_unavailable">Chế độ định tuyến được quản lý ở màn hình chính. Android không có mức nhật ký theo hồ sơ.</string>
     <string name="advanced_sniffer_unavailable">VPN Android không dùng bộ nhận diện lưu lượng của lõi. Tùy chọn giao thức, cổng, tên miền, địa chỉ và đích không khả dụng.</string>

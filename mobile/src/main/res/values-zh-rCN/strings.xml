@@ -352,7 +352,6 @@
     <string name="advanced_sniffer">流量嗅探</string>
     <string name="advanced_data">数据和工具</string>
     <string name="advanced_dns_unavailable">Android 需要在 VPN 内使用 Fake-IP DNS。HTTP/3 DNS、系统 DNS 覆写和独立 DNS 监听不可用。</string>
-    <string name="advanced_listeners_unavailable">Android VPN 不会启动 HTTP、SOCKS、混合或透明代理监听。监听端口、认证和局域网绑定不可用。</string>
     <string name="advanced_controller_unavailable">meowz 管理经过认证的环回控制器。Android 覆写不支持自定义控制器地址、TLS、CORS 或凭据。</string>
     <string name="advanced_routing_unavailable">路由模式由首页管理。Android 不支持按配置设置日志级别。</string>
     <string name="advanced_sniffer_unavailable">Android VPN 不运行核心流量嗅探器。协议、端口、域名、地址和目标相关选项不可用。</string>

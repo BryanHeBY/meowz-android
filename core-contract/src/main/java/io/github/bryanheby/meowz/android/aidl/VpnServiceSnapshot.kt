@@ -14,6 +14,7 @@ data class VpnServiceSnapshot(
     val controller: ControllerEndpoint? = null,
     val tunAddresses: VpnTunAddresses? = null,
     val hostedMode: HostedVpnModeState? = null,
+    val mixedListener: io.github.bryanheby.meowz.android.contract.MixedListenerStatus? = null,
 ) : Parcelable
 
 /** Coordinator intent and installation from the same private service process. */

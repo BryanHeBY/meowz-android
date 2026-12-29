@@ -19,6 +19,7 @@ import io.github.bryanheby.meowz.android.aidl.TrafficStats
 import io.github.bryanheby.meowz.android.aidl.VpnServiceSnapshot
 import io.github.bryanheby.meowz.android.aidl.VpnTunAddresses
 import io.github.bryanheby.meowz.android.core.MeowzAndroidCore
+import io.github.bryanheby.meowz.android.contract.MixedListenerStatus
 import io.github.bryanheby.meowz.android.preference.DnsApplicability
 import io.github.bryanheby.meowz.android.preference.DnsIssue
 import io.github.bryanheby.meowz.android.preference.DnsStatus
@@ -161,11 +162,17 @@ object BaseService {
                 } else null,
                 tunAddresses = attachedTunAddresses.takeIf { s == ServiceState.Connected },
                 hostedMode = hostedState,
+                mixedListener = engineInstance?.mixedListenerStatus().takeIf { s == ServiceState.Connected },
             )
             lifecycle = next
             _localState.value = s
             binder.stateChanged(next, msg ?: hostedMessage.takeIf { s == ServiceState.Connected })
             notification?.onStateChanged(s)
+        }
+        fun publishMixedListener(expected: VpnServiceSnapshot, mixed: MixedListenerStatus) {
+            if (lifecycle !== expected || lifecycle.mixedListener == mixed) return
+            lifecycle = expected.copy(revision = expected.revision + 1, mixedListener = mixed)
+            binder.stateChanged(lifecycle, null)
         }
     }
 
@@ -215,8 +222,16 @@ object BaseService {
                 delay(bandwidthListeners.values.minOrNull() ?: return)
                 val instance = data?.engineInstance ?: continue
                 if (data?.state != ServiceState.Connected || bandwidthListeners.isEmpty()) continue
-                val stats = withContext(Dispatchers.IO) { instance.requestTrafficUpdate() }
-                if (data?.engineInstance !== instance || data?.state != ServiceState.Connected) continue
+                val lifecycle = data?.lifecycle ?: continue
+                val (stats, mixed) = withContext(Dispatchers.IO) {
+                    instance.requestTrafficUpdate() to instance.mixedListenerStatus()
+                }
+                val current = data ?: continue
+                if (current.engineInstance !== instance || current.lifecycle !== lifecycle ||
+                    current.state != ServiceState.Connected) continue
+                // An old attachment or busy Core lock cannot overwrite the
+                // status of a new run. Only publish a real readback change.
+                if (mixed != null) current.publishMixedListener(lifecycle, mixed)
                 broadcast { item ->
                     if (bandwidthListeners.contains(item.asBinder())) {
                         item.trafficUpdated(0, stats)

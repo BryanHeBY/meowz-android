@@ -49,7 +49,12 @@ data class FakeIpFilterOverride(val patterns: List<String>? = null, val mode: Fa
         FakeIpFilterOverride(patterns ?: global.patterns, mode ?: global.mode)
 }
 
-data class ProfileOverrideValues(val ipv6: Boolean?, val coreBehavior: CoreBehaviorOverride) {
+data class ProfileOverrideValues(
+    val ipv6: Boolean?,
+    val coreBehavior: CoreBehaviorOverride,
+    val mixedPort: Int? = null,
+    val mixedPortAvailable: Boolean = false,
+) {
     companion object {
         fun parseJson(json: String): ProfileOverrideValues {
             val fields = Json.parseToJsonElement(json).jsonObject
@@ -62,6 +67,8 @@ data class ProfileOverrideValues(val ipv6: Boolean?, val coreBehavior: CoreBehav
                     FindProcessOverride.entries.first { it.wire == processMode },
                     LogLevelOverride.entries.first { it.wire == fields.getValue("logLevel").jsonPrimitive.content },
                 ),
+                fields["mixedPort"]?.jsonPrimitive?.intOrNull?.takeIf { it in 0..65535 },
+                fields.containsKey("mixedPort"),
             )
         }
     }
@@ -78,6 +85,8 @@ data class ConfigurationOverride(
     val dnsFallback: DnsFallbackOverride? = null,
     val dnsBootstrap: List<NumericDnsEndpoint>? = null,
     val dnsHijacking: Boolean? = null,
+    /** Null inherits; zero explicitly disables Mixed. */
+    val mixedPort: Int? = null,
 ) {
     fun withInherited(global: ConfigurationOverride) = ConfigurationOverride(
         ipv6.takeUnless { it == Ipv6Override.INHERIT } ?: global.ipv6,
@@ -90,6 +99,7 @@ data class ConfigurationOverride(
         dnsFallback ?: global.dnsFallback,
         dnsBootstrap ?: global.dnsBootstrap,
         dnsHijacking ?: global.dnsHijacking,
+        mixedPort ?: global.mixedPort,
     )
 
     val dnsWireOverride get() = DnsWireOverride(nameserverPolicy, dnsIpv6, dnsFallback, dnsBootstrap)
@@ -101,7 +111,7 @@ data class ConfigurationOverride(
 
 /** Both the editor and the store use this section boundary. */
 enum class OverrideSection {
-    MAIN, CORE, HOSTS, FAKE_IP, NAMESERVER_POLICY, DNS_IPV6, DNS_FALLBACK, DNS_BOOTSTRAP;
+    MAIN, CORE, HOSTS, FAKE_IP, NAMESERVER_POLICY, DNS_IPV6, DNS_FALLBACK, DNS_BOOTSTRAP, MIXED;
 
     fun patch(target: ConfigurationOverride, source: ConfigurationOverride): ConfigurationOverride = when (this) {
         MAIN -> target.copy(ipv6 = source.ipv6, appQuic = source.appQuic, dnsHijacking = source.dnsHijacking)
@@ -112,6 +122,7 @@ enum class OverrideSection {
         DNS_IPV6 -> target.copy(dnsIpv6 = source.dnsIpv6)
         DNS_FALLBACK -> target.copy(dnsFallback = source.dnsFallback?.snapshot())
         DNS_BOOTSTRAP -> target.copy(dnsBootstrap = source.dnsBootstrap?.toList())
+        MIXED -> target.copy(mixedPort = source.mixedPort)
     }
 
     fun matches(left: ConfigurationOverride, right: ConfigurationOverride): Boolean =
@@ -193,7 +204,7 @@ object FakeIpFilterParser {
 object ConfigurationOverrideCodec {
     private val allowedTopKeys = setOf(
         "version", "ipv6", "appQuic", "coreBehavior", "dnsHosts", "fakeIpFilter",
-        "nameserverPolicy", "dnsIpv6", "dnsFallback", "dnsBootstrap", "dnsHijacking",
+        "nameserverPolicy", "dnsIpv6", "dnsFallback", "dnsBootstrap", "dnsHijacking", "mixedPort",
     )
     private val allowedCoreKeys = setOf("unifiedDelay", "tcpConcurrent", "findProcessMode", "logLevel")
     private val allowedHostsKeys = setOf("hosts", "useHosts")
@@ -276,6 +287,10 @@ object ConfigurationOverrideCodec {
                     require(!it.isString) { "invalid dnsHijacking" }
                     it.booleanOrNull ?: error("invalid dnsHijacking")
                 },
+                root["mixedPort"]?.jsonPrimitive?.let { value ->
+                    require(!value.isString) { "invalid mixedPort" }
+                    requireNotNull(value.intOrNull?.takeIf { it in 0..65535 })
+                },
             )
         } catch (e: IllegalArgumentException) {
             throw IOException("Cannot read configuration override", e)
@@ -285,6 +300,7 @@ object ConfigurationOverrideCodec {
     }
 
     fun validate(override: ConfigurationOverride) {
+        if (override.mixedPort?.let { it !in 0..65535 } == true) throw IOException("Invalid Mixed port")
         if (override.nameserverPolicy?.let { !NameserverPolicyOverride.valid(it) } == true) {
             throw IOException("Cannot save invalid nameserver policy")
         }
@@ -308,6 +324,7 @@ object ConfigurationOverrideCodec {
             put("ipv6", JsonPrimitive(override.ipv6.name))
             put("appQuic", JsonPrimitive(override.appQuic.name))
             override.dnsHijacking?.let { put("dnsHijacking", JsonPrimitive(it)) }
+            override.mixedPort?.let { put("mixedPort", JsonPrimitive(it)) }
             if (core.isNotEmpty()) put("coreBehavior", JsonObject(core))
             val hosts = override.dnsHosts.toJson()
             if (hosts.isNotEmpty()) put("dnsHosts", hosts)

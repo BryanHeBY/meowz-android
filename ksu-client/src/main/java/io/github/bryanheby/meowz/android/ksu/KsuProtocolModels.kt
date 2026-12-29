@@ -72,6 +72,7 @@ data class KsuRuntimeDto(
     val actualFirewallV4: String? = null,
     val actualFirewallV6: String? = null,
     val actualPorts: KsuActualPortsDto = KsuActualPortsDto(),
+    val mixedListener: io.github.bryanheby.meowz.android.contract.MixedListenerStatus? = null,
     val systemProxyApplied: Boolean = false,
     val tunAddresses: KsuTunAddressesDto? = null,
     val lastError: String? = null,
@@ -254,6 +255,7 @@ data class KsuStatusResponse(
         profileName = runtime.profileName,
         controller = null,
         tunAddresses = runtime.tunAddresses?.toModel(),
+        mixedListener = runtime.mixedListener,
         unixSocketPath = socketPath,
     )
 }

@@ -629,6 +629,17 @@ core_jni! { fn nativeResetOutboundForRunChecked(mut env: JNIEnv, _class: JClass,
     if reset_outbound_for_run(&ticket, Some(revision), &network, &local_cidrs) { 1 } else { JNI_FALSE }
 } }
 
+core_jni! { fn nativeOverrideMixedPort(mut env: JNIEnv, _class: JClass, yaml: JString, port: jint) -> jstring {
+    let Ok(yaml) = read(&mut env, &yaml) else { return ptr::null_mut(); };
+    let result = profile::parse_on_stack(&yaml, |yaml| {
+        profile::apply_mixed_override(yaml, u16::try_from(port)?)
+    });
+    match result {
+        Ok(Ok(value)) => env.new_string(value).map_or(ptr::null_mut(), |value| value.into_raw()),
+        _ => ptr::null_mut(),
+    }
+} }
+
 core_jni! { fn nativeStartTun2Socks(
     mut env: JNIEnv, _class: JClass, service: JObject, fd: jint, _dns_port: jint, root: JString,
     overlay: JString, block_udp_443: jboolean, ticket: JString, id: jlong,
@@ -725,6 +736,35 @@ core_jni! { fn nativeStopTun2Socks(mut env: JNIEnv, _class: JClass, ticket: JStr
         return jboolean::from(run.stop_attachment());
     }
     JNI_FALSE
+} }
+
+core_jni! { fn nativeProfileMixedCapability(_env: JNIEnv, _class: JClass) -> jint {
+    profile::profile_mixed_capability() as jint
+} }
+
+core_jni! { fn nativeMixedListenerStatus(mut env: JNIEnv, _class: JClass, ticket: JString) -> jstring {
+    type Query = unsafe extern "C" fn(*const meowz_attachment, *mut std::ffi::c_char, usize, *mut usize) -> meowz_status;
+    static QUERY: std::sync::OnceLock<Option<Query>> = std::sync::OnceLock::new();
+    let Some(query) = QUERY.get_or_init(|| unsafe {
+        // Resolve the additive ABI from the already linked engine. Keep the
+        // v1 Android/Core and desktop host builds on their existing contract.
+        let library = libc::dlopen(c"libmeowz_ffi.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD);
+        if library.is_null() { return None; }
+        let function = libc::dlsym(library, c"meowz_attachment_mixed_status".as_ptr());
+        let query = (!function.is_null()).then(|| std::mem::transmute::<*mut c_void, Query>(function));
+        libc::dlclose(library);
+        query
+    }).as_ref() else { return ptr::null_mut(); };
+    let Ok(ticket) = read(&mut env, &ticket) else { return ptr::null_mut(); };
+    let Some(slot) = RUN.try_lock() else { return ptr::null_mut(); };
+    let Some(attachment) = slot.as_ref().filter(|run| run.matches(&ticket))
+        .and_then(|run| run.attachment.as_ref())
+        .filter(|attachment| attachment.context.notify.load(Ordering::Acquire))
+    else { return ptr::null_mut(); };
+    let Ok(text) = output(|buffer, size, required| unsafe {
+        query(attachment.handle, buffer, size, required)
+    }) else { return ptr::null_mut(); };
+    env.new_string(text).map_or(ptr::null_mut(), |value| value.into_raw())
 } }
 
 core_jni! { fn nativeOwnsTunAttachment(mut env: JNIEnv, _class: JClass, ticket: JString, id: jlong) -> jboolean {

@@ -3,10 +3,12 @@ package io.github.bryanheby.meowz.android
 import android.content.Context
 import kotlinx.coroutines.runBlocking
 import android.os.Build
+import android.system.OsConstants
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.bryanheby.meowz.android.vpn.ServiceState
 import io.github.bryanheby.meowz.android.bg.VpnService
+import io.github.bryanheby.meowz.android.core.MeowzAndroidCore
 import io.github.bryanheby.meowz.android.database.ClashProfile
 import io.github.bryanheby.meowz.android.database.PrivateDatabase
 import io.github.bryanheby.meowz.android.preference.TunAddressPlan
@@ -85,10 +87,40 @@ class ProfileMixedListenerTest {
             stopVpn(context)
             assertRefuses(loopback, port)
 
-            // Same port previously opened by the profile is still closed when
-            // the next profile omits it. No independent setting persists it.
-            useProfile("allow-lan: true\nbind-address: '*'\n")
-            assertRefuses(loopback, port)
+            val defaultPort = 7895
+            val defaultProfile = "allow-lan: true\nbind-address: '*'\n"
+            if (MeowzAndroidCore.nativeProfileMixedCapability() >= 2) {
+                // Keep the fixture as the actual socket owner. A successful
+                // VPN start here cannot come from a preflight bind result.
+                ServerSocket(defaultPort, 1, loopback).use {
+                    useProfile(defaultProfile)
+                    compose.waitUntil(10_000) {
+                        AppGraph.runtime.lifecycle.value.mixedListener?.let { status ->
+                            status.state == "failed" && status.stage == "bind" &&
+                                status.port == defaultPort && status.errno == OsConstants.EADDRINUSE
+                        } == true
+                    }
+                    assertTrue(AppGraph.runtime.state.value == ServiceState.Connected)
+                    stopVpn(context)
+                }
+                useProfile(defaultProfile)
+                compose.waitUntil(10_000) {
+                    AppGraph.runtime.lifecycle.value.mixedListener?.endpoint == "127.0.0.1:$defaultPort"
+                }
+                Socket().use { client ->
+                    client.connect(InetSocketAddress(loopback, defaultPort), 1_500)
+                    client.soTimeout = 2_000
+                    client.getOutputStream().write(byteArrayOf(5, 1, 0))
+                    assertArrayEquals(byteArrayOf(5, 0), ByteArray(2).also(DataInputStream(client.getInputStream())::readFully))
+                }
+                assertRefuses(InetAddress.getByName(TunAddressPlan.DEFAULT.ipv4Address), defaultPort)
+                stopVpn(context)
+                useProfile("mixed-port: 0\n")
+                assertRefuses(loopback, defaultPort)
+            } else {
+                useProfile(defaultProfile)
+                assertRefuses(loopback, port)
+            }
         } finally {
             try {
                 if (AppGraph.runtime.state.value != ServiceState.Stopped) stopVpn(context)

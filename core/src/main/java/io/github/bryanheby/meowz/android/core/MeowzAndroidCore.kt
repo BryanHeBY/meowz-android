@@ -93,6 +93,10 @@ object MeowzAndroidCore {
             false
         }
     /** Overrides the top-level IPv6 key in a runtime copy of the profile. */
+    external fun nativeOverrideMixedPort(yaml: String, port: Int): String?
+    external fun nativeMixedListenerStatus(ticket: String): String?
+    external fun nativeProfileMixedCapability(): Int
+
     external fun nativeOverrideIpv6(yaml: String, enabled: Boolean): String
 
     /** Checks the merged authored DNS shape without probing a resolver. */

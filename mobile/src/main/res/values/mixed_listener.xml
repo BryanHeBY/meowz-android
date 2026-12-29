@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mixed_custom_port">Custom port</string>
+    <string name="mixed_turn_off">Disable listener</string>
+    <string name="mixed_port_range">Enter a port from 1 to 65535.</string>
+    <string name="mixed_source_subscription_override">Subscription override</string>
+    <string name="mixed_source_global_override">Global override</string>
+    <string name="mixed_source_default">Default</string>
+    <string name="mixed_configured">Next start: %1$s (%2$s)</string>
+    <string name="mixed_profile_policy">A default listener is local only. LAN access follows the profile and the backend’s supported settings.</string>
+    <string name="mixed_disabled">Disabled</string>
+    <string name="mixed_inactive">Not listening</string>
+    <string name="mixed_starting">Starting listener…</string>
+    <string name="mixed_listening">Listening on %1$s</string>
+    <string name="mixed_failed">Mixed listener failed</string>
+    <string name="mixed_address_in_use">%1$s is in use (EADDRINUSE)</string>
+    <string name="mixed_endpoint_failed">Listener failed on %1$s</string>
+    <string name="mixed_unconfirmed">Listener state unavailable</string>
+    <string name="mixed_edit_or_disable">Change port or disable</string>
+    <string name="mixed_backend_unavailable">This backend has no verified Mixed listener controls.</string>
+</resources>

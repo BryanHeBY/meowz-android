@@ -35,7 +35,7 @@ internal enum class AdvancedOverridePage(val title: Int, val unavailableReason: 
     DNS_FALLBACK(R.string.advanced_dns_fallback),
     DNS_BOOTSTRAP(R.string.advanced_dns_bootstrap),
     DNS(R.string.override_dns, R.string.advanced_dns_unavailable),
-    LISTENERS(R.string.advanced_listeners, R.string.advanced_listeners_unavailable),
+    LISTENERS(R.string.advanced_listeners),
     CONTROLLER(R.string.advanced_controller, R.string.advanced_controller_unavailable),
     ROUTING(R.string.advanced_routing, R.string.advanced_routing_unavailable),
     SNIFFER(R.string.advanced_sniffer, R.string.advanced_sniffer_unavailable),

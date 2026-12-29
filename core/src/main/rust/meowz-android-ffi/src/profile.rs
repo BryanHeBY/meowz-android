@@ -7,6 +7,9 @@ use anyhow::{bail, Context, Result};
 use serde_yaml::{Mapping, Value};
 use std::io;
 
+#[path = "../../../../../../core-contract/src/main/rust/mixed_policy.rs"]
+mod mixed_policy;
+
 pub fn parse_on_stack<F, T>(yaml: &str, parse: F) -> io::Result<T>
 where
     F: FnOnce(&str) -> T + Send,
@@ -34,10 +37,10 @@ pub fn mapping(yaml: &str) -> Result<Mapping> {
 }
 
 #[cfg(target_os = "android")]
-fn supports_profile_mixed() -> bool {
+pub(crate) fn profile_mixed_capability() -> u32 {
     use std::sync::OnceLock;
-    static SUPPORTED: OnceLock<bool> = OnceLock::new();
-    *SUPPORTED.get_or_init(|| {
+    static CAPABILITY: OnceLock<u32> = OnceLock::new();
+    *CAPABILITY.get_or_init(|| {
         // SAFETY: only query the exact, already-loaded MeowZ library; the
         // handle remains live throughout the optional version call.
         unsafe {
@@ -46,32 +49,67 @@ fn supports_profile_mixed() -> bool {
                 libc::RTLD_NOW | libc::RTLD_NOLOAD,
             );
             if library.is_null() {
-                return false;
+                return 0;
             }
             let symbol = libc::dlsym(library, c"meowz_android_profile_mixed_version".as_ptr());
             let supported = !symbol.is_null() && {
                 let version: unsafe extern "C" fn() -> u32 = std::mem::transmute(symbol);
                 version() == 1
             };
+            let isolated =
+                !libc::dlsym(library, c"meowz_attachment_mixed_status".as_ptr()).is_null();
             libc::dlclose(library);
-            supported
+            if supported && isolated {
+                2
+            } else {
+                u32::from(supported)
+            }
         }
     })
 }
 
 #[cfg(not(target_os = "android"))]
-fn supports_profile_mixed() -> bool {
-    false
+pub(crate) fn profile_mixed_capability() -> u32 {
+    0
 }
 
 pub fn stripped(yaml: &str) -> Result<Mapping> {
-    stripped_for(yaml, supports_profile_mixed())
+    stripped_for(yaml, profile_mixed_capability())
 }
 
-fn stripped_for(yaml: &str, profile_mixed: bool) -> Result<Mapping> {
+pub(crate) fn mixed_profile_port(map: &Mapping) -> Result<Option<u16>> {
+    map.get("mixed-port")
+        .map(|value| {
+            value
+                .as_u64()
+                .and_then(|port| u16::try_from(port).ok())
+                .context("mixed-port must be an integer between 0 and 65535")
+        })
+        .transpose()
+}
+
+pub(crate) fn apply_mixed_override(yaml: &str, override_port: u16) -> Result<String> {
     let mut map = mapping(yaml)?;
-    if !profile_mixed {
+    apply_mixed_policy(&mut map, Some(override_port))?;
+    Ok(serde_yaml::to_string(&map)?)
+}
+
+fn apply_mixed_policy(map: &mut Mapping, override_port: Option<u16>) -> Result<()> {
+    let policy = mixed_policy::resolve_mixed(mixed_profile_port(map)?, override_port);
+    map.insert("mixed-port".into(), policy.port.into());
+    if policy.loopback_only && policy.port != 0 {
+        map.insert("allow-lan".into(), false.into());
+        map.insert("bind-address".into(), "127.0.0.1".into());
+    }
+    Ok(())
+}
+
+fn stripped_for(yaml: &str, profile_mixed: u32) -> Result<Mapping> {
+    let mut map = mapping(yaml)?;
+    if profile_mixed == 0 {
         map.remove("mixed-port");
+    } else if profile_mixed >= 2 {
+        apply_mixed_policy(&mut map, None)?;
     }
     for key in [
         "port",
@@ -174,7 +212,7 @@ mod listener_tests {
     #[test]
     fn mixed_is_retained_only_for_a_compatible_embedded_runtime() {
         let yaml = "mixed-port: 7890\nallow-lan: true\nbind-address: 127.0.0.2\nauthentication: ['fixture:example']\nsocks-port: 7891\nlisteners: []\nexternal-controller: localhost:9090\n";
-        let current = stripped_for(yaml, true).unwrap();
+        let current = stripped_for(yaml, 2).unwrap();
         assert_eq!(
             current.get("mixed-port").and_then(Value::as_u64),
             Some(7890)
@@ -191,17 +229,30 @@ mod listener_tests {
         for key in ["socks-port", "listeners", "external-controller"] {
             assert!(!current.contains_key(key));
         }
-        let legacy = stripped_for(yaml, false).unwrap();
+        let legacy = stripped_for(yaml, 0).unwrap();
         assert!(!legacy.contains_key("mixed-port"));
     }
 
     #[test]
-    fn never_invents_a_mixed_port() {
-        assert!(!stripped_for("allow-lan: true\n", true)
-            .unwrap()
-            .contains_key("mixed-port"));
+    fn safe_default_and_explicit_zero() {
+        let yaml = "allow-lan: true\nbind-address: '*'\n";
+        let default = stripped_for(yaml, 2).unwrap();
         assert_eq!(
-            stripped_for("mixed-port: 0\n", true)
+            default.get("mixed-port").and_then(Value::as_u64),
+            Some(7895)
+        );
+        assert_eq!(
+            default.get("allow-lan").and_then(Value::as_bool),
+            Some(false)
+        );
+        assert_eq!(
+            default.get("bind-address").and_then(Value::as_str),
+            Some("127.0.0.1")
+        );
+        assert!(!stripped_for(yaml, 1).unwrap().contains_key("mixed-port"));
+        assert!(stripped_for("mixed-port: 65536\n", 2).is_err());
+        assert_eq!(
+            stripped_for("mixed-port: 0\n", 2)
                 .unwrap()
                 .get("mixed-port")
                 .and_then(Value::as_u64),

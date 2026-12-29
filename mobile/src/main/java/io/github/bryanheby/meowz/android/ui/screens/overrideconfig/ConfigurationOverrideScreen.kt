@@ -69,6 +69,7 @@ internal fun ConfigurationOverrideRoute(
     routeModeOwner: HomeViewModel,
     snackbarHost: SnackbarHostState,
     onBack: () -> Unit,
+    openListeners: Boolean = false,
 ) {
     val viewModel: ConfigurationOverrideViewModel = viewModel(factory = AppGraph.viewModelFactory)
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -76,12 +77,16 @@ internal fun ConfigurationOverrideRoute(
     val dnsStatus by viewModel.dnsStatus.collectAsStateWithLifecycle()
     val saving = form?.saving == true
     val global = viewModel.profileId == null
-    var advanced by rememberSaveable { mutableStateOf<AdvancedOverridePage?>(null) }
+    var advanced by rememberSaveable {
+        mutableStateOf(if (openListeners) AdvancedOverridePage.LISTENERS else null)
+    }
+    val runtime by AppGraph.runtime.lifecycle.collectAsStateWithLifecycle()
     val goBack = {
         if (!saving) {
             when (advanced) {
                 null -> onBack()
                 AdvancedOverridePage.INDEX -> advanced = null
+                AdvancedOverridePage.LISTENERS -> if (openListeners) onBack() else advanced = AdvancedOverridePage.INDEX
                 else -> advanced = AdvancedOverridePage.INDEX
             }
         }
@@ -168,6 +173,13 @@ internal fun ConfigurationOverrideRoute(
                     DnsBootstrapEditor(form, global,
                         onEdit = { viewModel.edit(form.draft.copy(dnsBootstrap = it)) },
                         onSave = { viewModel.save(OverrideSection.DNS_BOOTSTRAP) },
+                    )
+                } else if (page == AdvancedOverridePage.LISTENERS) {
+                    MixedListenerEditor(
+                        form, profile, global, runtime.mixedListener,
+                        supported = AppGraph.backend.mixedListenerSettingsSupported,
+                        onEdit = { viewModel.edit(form.draft.copy(mixedPort = it)) },
+                        onSave = { viewModel.save(OverrideSection.MIXED) },
                     )
                 } else {
                     AdvancedOverrideFields(

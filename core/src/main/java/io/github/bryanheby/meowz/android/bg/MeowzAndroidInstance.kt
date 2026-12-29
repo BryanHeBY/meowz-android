@@ -7,6 +7,7 @@ import io.github.bryanheby.meowz.android.Core
 import io.github.bryanheby.meowz.android.aidl.ControllerEndpoint
 import io.github.bryanheby.meowz.android.aidl.SessionStats
 import io.github.bryanheby.meowz.android.aidl.TrafficStats
+import io.github.bryanheby.meowz.android.contract.MixedListenerStatus
 import io.github.bryanheby.meowz.android.core.BuildConfig
 import io.github.bryanheby.meowz.android.core.MeowzAndroidCore
 import io.github.bryanheby.meowz.android.database.ClashProfile
@@ -32,6 +33,7 @@ import java.time.ZoneId
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import timber.log.Timber
 
 internal class DnsActivationException(val issue: DnsIssue) : RuntimeException(issue.message)
@@ -224,7 +226,13 @@ class MeowzAndroidInstance(profile: ClashProfile) {
             val builtinDns = dns.mode == DnsMode.LEGACY_BUILTIN
             val sourceDnsRequiresBuiltin = builtinDns && MeowzAndroidCore.nativeSourceDnsRequiresBuiltin(yaml)
             val withHosts = DnsHostsRuntime.apply(withCore, override.dnsHosts, builtinDns)
-            configFile.writeText(FakeIpFilterRuntime.apply(withHosts, override.fakeIpFilter, builtinDns))
+            val withFilter = FakeIpFilterRuntime.apply(withHosts, override.fakeIpFilter, builtinDns)
+            val withMixed = override.mixedPort?.let { port ->
+                requireNotNull(MeowzAndroidCore.nativeOverrideMixedPort(withFilter, port)) {
+                    "Invalid Mixed listener configuration"
+                }
+            } ?: withFilter
+            configFile.writeText(withMixed)
             val dashboardSecret = mintCredential()
             val settings = dns.encode()
             val nameserverPolicy = override.dnsWireOverride.wire()
@@ -310,6 +318,13 @@ class MeowzAndroidInstance(profile: ClashProfile) {
 
     /** Whether the started engine's profile lets the VPN carry IPv6. */
     fun tunIpv6(): Boolean = MeowzAndroidCore.nativeTunIpv6()
+
+    fun mixedListenerStatus(): MixedListenerStatus? =
+        controllerEndpoint?.authorizationHeader()?.let(MeowzAndroidCore::nativeMixedListenerStatus)?.let { json ->
+            runCatching {
+                Json.decodeFromString<MixedListenerStatus>(json)
+            }.getOrNull()
+        }
 
     class TunRetirementPending(message: String) : RuntimeException(message)
 

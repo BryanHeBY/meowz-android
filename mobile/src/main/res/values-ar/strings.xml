@@ -397,7 +397,6 @@
     <string name="advanced_sniffer">فحص حركة البيانات</string>
     <string name="advanced_data">البيانات والأدوات</string>
     <string name="advanced_dns_unavailable">يتطلب Android استخدام DNS بعناوين Fake-IP داخل VPN. لا تتوفر خيارات DNS عبر HTTP/3 أو تجاوز DNS النظام أو منفذ استقبال DNS منفصل.</string>
-    <string name="advanced_listeners_unavailable">لا يشغّل VPN في Android منافذ استقبال لوكلاء HTTP أو SOCKS أو الوكلاء المختلطين أو الشفافين. لا تتوفر خيارات المنافذ أو المصادقة أو الربط بالشبكة المحلية.</string>
     <string name="advanced_controller_unavailable">يدير meowz وحدة التحكم المحلية المحمية بالمصادقة. لا تتوفر تجاوزات Android لعناوين وحدة التحكم أو TLS أو CORS أو بيانات الاعتماد.</string>
     <string name="advanced_routing_unavailable">تدير الشاشة الرئيسية وضع التوجيه. لا يوفر Android مستوى سجل خاصًا بكل ملف.</string>
     <string name="advanced_sniffer_unavailable">لا يستخدم VPN في Android فاحص حركة البيانات الخاص بالمحرّك. لا تتوفر خيارات البروتوكول والمنفذ والنطاق والعنوان والوجهة.</string>

@@ -361,7 +361,6 @@
     <string name="advanced_sniffer">بررسی ترافیک</string>
     <string name="advanced_data">داده‌ها و ابزارها</string>
     <string name="advanced_dns_unavailable">در Android باید از DNS با نشانی Fake-IP درون VPN استفاده شود. DNS روی HTTP/3، بازنویسی DNS سیستم و شنوندهٔ جداگانهٔ DNS در دسترس نیستند.</string>
-    <string name="advanced_listeners_unavailable">هیچ شنوندهٔ پراکسی HTTP، SOCKS، ترکیبی یا شفاف در VPN اندروید راه‌اندازی نمی‌شود. درگاه‌ها، احراز هویت و اتصال به شبکهٔ محلی در دسترس نیستند.</string>
     <string name="advanced_controller_unavailable">مِیو کنترل‌گر محلی دارای احراز هویت را مدیریت می‌کند. آدرس کنترل‌گر، TLS، CORS و اطلاعات ورود قابل بازنویسی نیستند.</string>
     <string name="advanced_routing_unavailable">حالت مسیریابی در صفحهٔ اصلی مدیریت می‌شود. در Android نمی‌توان سطح گزارش را برای هر پروفایل تنظیم کرد.</string>
     <string name="advanced_sniffer_unavailable">بازرس ترافیک هسته در VPN اندروید اجرا نمی‌شود. گزینه‌های پروتکل، درگاه، دامنه، نشانی و مقصد در دسترس نیستند.</string>

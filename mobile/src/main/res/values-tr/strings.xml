@@ -353,7 +353,6 @@
     <string name="advanced_sniffer">Trafik inceleme</string>
     <string name="advanced_data">Veri ve araçlar</string>
     <string name="advanced_dns_unavailable">Android, VPN içinde Fake-IP DNS gerektirir. HTTP/3 DNS, sistem DNS geçersiz kılma ve ayrı DNS dinleyicisi kullanılamaz.</string>
-    <string name="advanced_listeners_unavailable">Android VPN HTTP, SOCKS, karma veya şeffaf proxy dinleyicileri başlatmaz. Dinleme portları, kimlik doğrulama ve yerel ağ bağlaması kullanılamaz.</string>
     <string name="advanced_controller_unavailable">meowz, kimlik doğrulamalı yerel denetleyiciyi yönetir. Android geçersiz kılmalarında denetleyici adresi, TLS, CORS ve kimlik bilgileri değiştirilemez.</string>
     <string name="advanced_routing_unavailable">Yönlendirme modu ana ekrandan yönetilir. Android profillere özel günlük düzeyi sunmaz.</string>
     <string name="advanced_sniffer_unavailable">Android VPN çekirdeğin trafik inceleyicisini çalıştırmaz. Protokol, port, alan adı, adres ve hedef seçenekleri kullanılamaz.</string>
