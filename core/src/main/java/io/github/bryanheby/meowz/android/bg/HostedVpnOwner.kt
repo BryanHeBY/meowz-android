@@ -633,7 +633,7 @@ internal class HostedVpnOwner(
     override fun writeHostedPacket(packet: ByteArray): Int = if (live.get()) packetActor?.writeHosted(packet) ?: -1 else -1
 
     companion object {
-        const val PRODUCT_TREE = "f9cba944f5d4f2dbe3269704ac1e9334487f7752"
-        const val RUSTTIER_ARCHIVE = "094e0a3d9044bbf2ca6e7004b687d66571d92b16e4625a048df48f075a500155"
+        const val PRODUCT_TREE = "1a5c2d46c2ed9688dc51f8842f2af2d1c0737b90"
+        const val RUSTTIER_ARCHIVE = "0b35f630f7f07cf139a39e291a4bb16a6670a80acdfb47e8a37de916a1fdb254"
     }
 }

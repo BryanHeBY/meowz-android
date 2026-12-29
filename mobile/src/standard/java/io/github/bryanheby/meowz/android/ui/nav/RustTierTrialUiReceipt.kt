@@ -159,8 +159,8 @@ internal class RustTierTrialUiReceipt private constructor(
     companion object {
         // Matches HostedVpnOwner.PRODUCT_TREE / RUSTTIER_ARCHIVE in :core.
         val expectedSdk = HostedSdkIdentity(
-            revision = "f9cba944f5d4f2dbe3269704ac1e9334487f7752",
-            sourceArchiveSha256 = "094e0a3d9044bbf2ca6e7004b687d66571d92b16e4625a048df48f075a500155",
+            revision = "1a5c2d46c2ed9688dc51f8842f2af2d1c0737b90",
+            sourceArchiveSha256 = "0b35f630f7f07cf139a39e291a4bb16a6670a80acdfb47e8a37de916a1fdb254",
         )
         private val supportedKinds = setOf("connection", "moons", "moonProbe", "peerSpeed")
         private val exactStatusKeys = setOf("nodeId", "profiles", "peers")

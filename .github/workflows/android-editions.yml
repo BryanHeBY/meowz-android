@@ -43,7 +43,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
   verify:
@@ -56,8 +55,6 @@ jobs:
           persist-credentials: false
 
       - name: Verify the pinned RustTier Kotlin SDK (arm64-v8a)
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: python3 -B tools/prepare_rusttier_sdk.py --abi arm64-v8a --download
 
       - name: Test SDK archive and cache verification

@@ -108,7 +108,7 @@ def trial_bridge_identity():
     return {"comparisonCommit": reference["rusttierMain"],
             "comparisonSdkTree": reference["rusttierAndroidSdkTree"],
             "sdkZipSha256": sdk["arm64-v8a.zipSha256"],
-            "sdkRunId": sdk["runId"],
+            "sdkReleaseTag": sdk["releaseTag"],
             "hostedSessionSha256": digest}
 
 

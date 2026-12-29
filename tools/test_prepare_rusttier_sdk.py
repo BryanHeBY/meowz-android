@@ -42,14 +42,14 @@ class PrepareRustTierSdkTest(unittest.TestCase):
             else:
                 self.files[base + ".aar"] = zipped({"classes.jar": b"classes"})
                 self.files[base + "-sources.jar"] = zipped({sdk.BRIDGE: self.bridge})
-        self.input = self.root / "actions.zip"
+        self.input = self.root / "release.zip"
         self.pins = {
             "revision": self.rev,
             "rusttierMain": self.rev,
             "rusttierReferenceBridge": sdk.sha(self.bridge),
             "sdkVersion": "0.1.0",
+            "releaseTag": "v0.1.0",
             f"{self.abi}.{sdk.JNI}": sdk.sha(self.binary),
-            f"{self.abi}.artifactId": "17",
         }
         pins = patch.object(sdk, "properties", return_value=self.pins)
         pins.start()
@@ -65,16 +65,13 @@ class PrepareRustTierSdkTest(unittest.TestCase):
         data["manifest.json"] = json.dumps(manifest).encode()
         data["SHA256SUMS"] = "".join(f"{sdk.sha(v)}  {k}\n" for k, v in data.items())
         self.inner = zipped(data)
-        self.wrapper = zipped({f"rusttier-one-android-sdk-{self.abi}-v0.1.0.zip": self.inner})
-        self.input.write_bytes(self.wrapper)
-        self.pins[f"{self.abi}.artifactSha256"] = sdk.sha(self.wrapper)
+        self.input.write_bytes(self.inner)
         self.pins[f"{self.abi}.zipSha256"] = sdk.sha(self.inner)
 
-    def test_offline_zip_and_actions_wrapper_produce_the_same_immutable_repository(self):
+    def test_offline_release_zip_stages_and_rechecks_the_immutable_repository(self):
         repo = sdk.prepare(self.abi, self.input)
         self.assertEqual(repo, self.root / "build/rusttier-sdk" / self.abi / self.rev / "maven")
-        self.input.write_bytes(self.inner)
-        self.assertEqual(repo, sdk.prepare(self.abi, self.input))
+        self.assertEqual(repo, sdk.prepare(self.abi))
         self.assertEqual(len(list(repo.rglob("*.aar"))), 5)
         extra = repo / "other.module"
         extra.write_bytes(b"stale")
@@ -88,15 +85,25 @@ class PrepareRustTierSdkTest(unittest.TestCase):
         self.assertEqual(aar.read_bytes(), b"another commit using the same version")
 
     def test_download_is_explicit_pinned_and_cached(self):
-        with patch.object(sdk.subprocess, "check_output", return_value=self.wrapper) as download:
+        with patch.object(sdk.subprocess, "check_output", return_value=self.inner) as download:
             with self.assertRaisesRegex(ValueError, "Missing RustTier SDK"):
                 sdk.prepare(self.abi)
+            with patch.dict(self.pins, {"releaseTag": "v0.2.0"}):
+                with self.assertRaisesRegex(ValueError, "Invalid SDK release pin"):
+                    sdk.prepare(self.abi, download=True)
+            download.assert_not_called()
             repo = sdk.prepare(self.abi, download=True)
             self.assertEqual(repo, sdk.prepare(self.abi, download=True))
-            download.assert_called_once_with(["gh", "api", "repos/BryanHeBY/RustTierOne/actions/artifacts/17/zip"])
+            download.assert_called_once_with([
+                "curl", "--fail", "--silent", "--show-error", "--location",
+                "--proto", "=https", "--proto-redir", "=https",
+                "--connect-timeout", "15", "--max-time", "120",
+                f"https://github.com/BryanHeBY/RustTierOne/releases/download/v0.1.0/"
+                f"rusttier-one-android-sdk-{self.abi}-v0.1.0.zip",
+            ])
 
     def test_byte_commit_bridge_and_native_substitution_rejected_before_staging(self):
-        for key in (f"{self.abi}.artifactSha256", f"{self.abi}.zipSha256", "rusttierMain",
+        for key in (f"{self.abi}.zipSha256", "rusttierMain",
                     "rusttierReferenceBridge", f"{self.abi}.{sdk.JNI}"):
             with self.subTest(key=key), patch.dict(self.pins, {key: "other"}):
                 with self.assertRaises(ValueError):

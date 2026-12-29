@@ -14,16 +14,12 @@ from android_artifact import ABI, ROOT, properties, require, sha
 ABIS = ("arm64-v8a", "x86_64")
 JNI = "libRustTierOneJNI.so"
 BRIDGE = "org/rusttier/android/RustTierHostedSession.kt"
+RELEASE_ROOT = "https://github.com/BryanHeBY/RustTierOne/releases/download"
 
 
 def verify_sdk(data, abi, pins, upstream):
     """Authenticate the bytes before reading the distribution's own metadata."""
     version = pins["sdkVersion"]
-    if sha(data) == pins[f"{abi}.artifactSha256"]:
-        name = f"rusttier-one-android-sdk-{abi}-v{version}.zip"
-        with ZipFile(BytesIO(data)) as artifact:
-            require(artifact.namelist() == [name], "Expected exactly one Android Kotlin SDK")
-            data = artifact.read(name)
     require(sha(data) == pins[f"{abi}.zipSha256"], "Wrong RustTier SDK ZIP digest or ABI")
     with ZipFile(BytesIO(data)) as sdk:
         names = sdk.namelist()
@@ -79,8 +75,11 @@ def prepare(abi, archive=None, download=False):
     pins = properties(ROOT / "gradle/rusttier-sdk.properties")
     upstream = properties(ROOT / "gradle/android-upstreams.properties")
     revision = pins["revision"]
+    version = pins["sdkVersion"]
+    tag = pins["releaseTag"]
     require(abi in ABIS and re.fullmatch(r"[0-9a-f]{40}", revision)
-            and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", pins["sdkVersion"]), "Invalid SDK pin")
+            and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+            and tag == f"v{version}", "Invalid SDK release pin")
     directory = ROOT / "build/rusttier-sdk" / abi / revision
     require(directory.resolve() == directory, "Unexpected SDK path symlink")
     if archive is not None:
@@ -91,9 +90,11 @@ def prepare(abi, archive=None, download=False):
         data = cached.read_bytes()
     else:
         require(download, "Missing RustTier SDK. Pass --zip FILE or --download.")
-        artifact = int(pins[f"{abi}.artifactId"])
-        data = subprocess.check_output(["gh", "api", f"repos/BryanHeBY/RustTierOne/actions/artifacts/{artifact}/zip"])
-        require(sha(data) == pins[f"{abi}.artifactSha256"], "Wrong Actions artifact digest")
+        asset = f"rusttier-one-android-sdk-{abi}-{tag}.zip"
+        data = subprocess.check_output(["curl", "--fail", "--silent", "--show-error", "--location",
+                                        "--proto", "=https", "--proto-redir", "=https",
+                                        "--connect-timeout", "15", "--max-time", "120",
+                                        f"{RELEASE_ROOT}/{tag}/{asset}"])
     files = verify_sdk(data, abi, pins, upstream)
     if not directory.exists():
         directory.parent.mkdir(parents=True, exist_ok=True)
@@ -123,7 +124,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--abi", required=True, choices=ABIS)
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--zip", type=Path, help="Pinned Kotlin SDK ZIP or its original Actions wrapper")
-    source.add_argument("--download", action="store_true", help="Fetch the pinned Actions artifact if not cached")
+    source.add_argument("--zip", type=Path, help="Pinned Android Kotlin SDK release ZIP")
+    source.add_argument("--download", action="store_true", help="Fetch the pinned release ZIP if not cached")
     args = parser.parse_args()
     print(prepare(args.abi, args.zip, args.download))

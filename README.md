@@ -39,9 +39,9 @@ Run `./gradlew :core:prepareMeowzAndroidBundle` to extract the verified bundle t
 
 Install JDK 17, Android SDK Platform 36, Build Tools 36, NDK `27.0.12077973`, and the Rust targets for your Android ABIs. Install NDK `28.2.13676358` for its libclang or set `LIBCLANG_PATH` to a compatible libclang directory for the JNI bindings.
 
-Standard builds use the four Kotlin AARs from the [RustTier Android SDK](https://github.com/BryanHeBY/RustTierOne/tree/main/docs/android-sdk). The current input is a CI snapshot. Its SDK version can occur in more than one build, so [the pin](gradle/rusttier-sdk.properties) identifies the exact commit, Actions artifact and ZIP hashes for each ABI. Prepare the matching Maven repository before the first build or after deleting the root `build/` directory. A standalone KernelSU client build does not need the SDK.
+Standard builds use the four Kotlin AARs from the [RustTier Android SDK](https://github.com/BryanHeBY/RustTierOne/tree/main/docs/android-sdk). Local builds and CI use the same [release pin](gradle/rusttier-sdk.properties), which records the release tag, source commit, SDK ZIP and Hosted JNI SHA-256 for each ABI. Prepare the matching Maven repository before the first build or after deleting the root `build/` directory. A standalone KernelSU client build does not need the SDK.
 
-For an online build, authenticate GitHub CLI with read access to the RustTierOne Actions artifact and run the following commands.
+For an online build, use curl to fetch the pinned SDK ZIP from GitHub Releases.
 
 ```sh
 rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
@@ -49,7 +49,7 @@ python3 -B tools/prepare_rusttier_sdk.py --abi arm64-v8a --download
 ./gradlew :mobile:assembleStandardDebug -PTARGET_ABI=arm64 -PCARGO_PROFILE=release
 ```
 
-For an offline SDK input, replace `--download` with `--zip /path/to/sdk.zip` or pass `-PRUSTTIER_SDK_ZIP=/path/to/sdk.zip` to Gradle. Both the original Actions archive and its enclosed Kotlin SDK ZIP are accepted. The verifier checks the pinned SHA-256, manifest, Kotlin bridge source and JNI, then stages only the reviewed Maven modules under `build/rusttier-sdk/<abi>/<commit>/maven`. Gradle rechecks cached files before resolving SDK dependencies. Use `--abi x86_64` for `-PTARGET_ABI=x86_64`. The other Standard builds, including universal, use the identical Kotlin modules from the ARM64 ZIP. Standard keeps the Full kernel's ZeroTier runtime.
+For an offline SDK input, replace `--download` with `--zip /path/to/sdk.zip` or pass `-PRUSTTIER_SDK_ZIP=/path/to/sdk.zip` to Gradle. The verifier checks the release ZIP SHA-256, manifest, Kotlin bridge source and JNI, then stages the verified Maven modules under `build/rusttier-sdk/<abi>/<commit>/maven`. Gradle rechecks cached files before resolving SDK dependencies. Use `--abi x86_64` for `-PTARGET_ABI=x86_64`. The other Standard builds, including universal, use the identical Kotlin modules from the ARM64 ZIP. Standard keeps the Full kernel's ZeroTier runtime.
 
 Use `./tools/build-editions.sh debug standard` or `./tools/build-editions.sh release standard` for an arm64 Full APK with ZeroTier. Use `./tools/build-editions.sh debug ksu` for the KernelSU client. The script reads the single output named by `mobile/build/outputs/apk/<standard|ksu>/<debug|release>/output-metadata.json` and stages it alongside a JSON receipt in `build/editions/<build-type>/`. An unsigned release keeps the `-unsigned` suffix. Verify its certificate again after external signing.
 
@@ -99,7 +99,7 @@ The E2E scripts require `adb`, an Android device or emulator, and local test ser
 
 Use `dev` for day-to-day development. CI runs on both `dev` and `main`. Periodically fast-forward `main` to a verified commit from `dev`. If the branches have diverged, merge `main` into `dev` and verify the result before promoting it.
 
-Jobs consuming RustTier request read-only access to contents and Actions. Only the SDK download step passes the job token to GitHub CLI. A repository token cannot grant access to a private upstream repository. If the artifact is inaccessible or expires, use a retained verified ZIP locally and update CI to consume a reviewed, accessible upstream distribution. Never expose a cross-repository credential to pull request code.
+CI downloads the pinned RustTier SDK ZIP from the public release without a cross-repository credential. Keep a verified copy for offline builds.
 
 For a signing preview, run `gh workflow run release.yml --ref main -f ref=main`. To release a version, wait for the release checks on `main`, then push the matching `vX.Y.Z` tag for that commit. GitHub Pages also uses `main`.
 
