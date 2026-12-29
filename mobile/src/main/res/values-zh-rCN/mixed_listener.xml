@@ -5,6 +5,7 @@
     <string name="mixed_port_range">请输入 1 至 65535 的端口。</string>
     <string name="mixed_source_subscription_override">订阅覆写</string>
     <string name="mixed_source_global_override">全局覆写</string>
+    <string name="mixed_source_legacy_ksu">KernelSU 原有设置</string>
     <string name="mixed_source_default">默认</string>
     <string name="mixed_configured">下次启动：%1$s（%2$s）</string>
     <string name="mixed_profile_policy">默认监听仅允许本机访问。局域网访问取决于订阅配置和后端支持的设置。</string>

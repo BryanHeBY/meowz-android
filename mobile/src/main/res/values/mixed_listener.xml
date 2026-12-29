@@ -5,6 +5,7 @@
     <string name="mixed_port_range">Enter a port from 1 to 65535.</string>
     <string name="mixed_source_subscription_override">Subscription override</string>
     <string name="mixed_source_global_override">Global override</string>
+    <string name="mixed_source_legacy_ksu">Previously saved KernelSU port</string>
     <string name="mixed_source_default">Default</string>
     <string name="mixed_configured">Next start: %1$s (%2$s)</string>
     <string name="mixed_profile_policy">A default listener is local only. LAN access follows the profile and the backend’s supported settings.</string>

@@ -235,7 +235,7 @@ data class KsuDaemonSnapshot(
     val actualMode: KsuProxyMode? = null,
     val actualFirewallV4: String? = null,
     val actualFirewallV6: String? = null,
-    val mixedPort: Int = 7890,
+    val mixedPort: Int = 0,
     val tproxyPort: Int = 7893,
     val systemProxyAutoSet: Boolean = false,
     val systemProxyApplied: Boolean = false,
@@ -250,6 +250,8 @@ data class KsuDaemonSnapshot(
     val retryInSeconds: Int = 0,
     // Absent when disconnected or using an older daemon that only knows wildcard allowLan.
     val lan: KsuLanSnapshot? = null,
+    // The daemon still honors a previously saved port beneath scoped user overrides.
+    val legacyMixedPort: Int? = null,
 ) {
     companion object {
         const val DEFAULT_KSU_SOCKET_PATH = "/dev/meowz/meowz.sock"

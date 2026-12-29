@@ -176,6 +176,9 @@ dependencies {
     "standardImplementation"(project(":core"))
     val rustTierVersion: String by project.extra
     "standardImplementation"("org.rusttier:rusttier-android-sdk-ui:$rustTierVersion")
+    // Unit tests exercise the shared host adapters in every Standard-derived
+    // variant. The APK's Lite runtime exclusion must not strip their test SDK.
+    "testStandardRuntimeOnly"("org.rusttier:rusttier-android-sdk-ui:$rustTierVersion")
     if (privateRustTierTrial) {
         require(targetAndroidAbi == "arm64-v8a") { "The private trial requires -PTARGET_ABI=arm64" }
         "standardRuntimeOnly"("org.rusttier:rusttier-android-jni-arm64-v8a:$rustTierVersion")

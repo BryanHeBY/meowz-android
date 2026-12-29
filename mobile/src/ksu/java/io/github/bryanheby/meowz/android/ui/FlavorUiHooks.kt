@@ -12,6 +12,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraphBuilder
 import io.github.bryanheby.meowz.android.AppGraph
 import io.github.bryanheby.meowz.android.R
+import io.github.bryanheby.meowz.android.contract.KsuLanMode
 import io.github.bryanheby.meowz.android.contract.KsuProxyMode
 import io.github.bryanheby.meowz.android.contract.KsuStartupPhase
 import io.github.bryanheby.meowz.android.ui.nav.Dest
@@ -79,6 +80,13 @@ internal object FlavorUiHooks {
     @Composable
     fun SettingsFlavorTopSection(snackbarHost: SnackbarHostState) {
         KsuSettingsDaemonSection(snackbarHost)
+    }
+
+    @Composable
+    fun MixedListenerHostSettings() {
+        val control = AppGraph.backend.ksuControl ?: return
+        val snapshot by control.snapshot.collectAsStateWithLifecycle()
+        if (snapshot.lan != null) KsuLanSettings(control, modes = listOf(KsuLanMode.EXPLICIT))
     }
 
     fun readVpnNotificationDetails(): Boolean = false

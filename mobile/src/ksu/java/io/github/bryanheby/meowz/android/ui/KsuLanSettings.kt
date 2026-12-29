@@ -70,7 +70,7 @@ private fun lanSaveError(error: Throwable) = when {
  * read the status only. They must never restart the proxy or rewrite settings.
  */
 @Composable
-internal fun KsuLanSettings(control: KsuDaemonControl) {
+internal fun KsuLanSettings(control: KsuDaemonControl, modes: List<KsuLanMode> = KsuLanMode.entries) {
     val snapshot by control.snapshot.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
@@ -110,7 +110,7 @@ internal fun KsuLanSettings(control: KsuDaemonControl) {
 
     SectionHeader(stringResource(R.string.ksu_lan_header))
     if (editor == null) failure?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-    for (mode in KsuLanMode.entries) {
+    for (mode in modes) {
         LanPolicyCard(snapshot, mode, online, editable) { enable ->
             failure = null
             val policy = snapshot.lan?.policy(mode) ?: return@LanPolicyCard

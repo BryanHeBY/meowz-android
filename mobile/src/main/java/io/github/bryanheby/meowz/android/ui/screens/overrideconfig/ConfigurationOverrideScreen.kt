@@ -46,6 +46,7 @@ import io.github.bryanheby.meowz.android.preference.AppQuicOverride
 import io.github.bryanheby.meowz.android.preference.ConfigurationOverride
 import io.github.bryanheby.meowz.android.preference.Ipv6Override
 import io.github.bryanheby.meowz.android.ui.BackButton
+import io.github.bryanheby.meowz.android.ui.FlavorUiHooks
 import io.github.bryanheby.meowz.android.ui.components.GlassCard
 import io.github.bryanheby.meowz.android.ui.components.MeowzAndroidScaffold
 import io.github.bryanheby.meowz.android.ui.components.SettingsScrollColumn
@@ -175,12 +176,15 @@ internal fun ConfigurationOverrideRoute(
                         onSave = { viewModel.save(OverrideSection.DNS_BOOTSTRAP) },
                     )
                 } else if (page == AdvancedOverridePage.LISTENERS) {
+                    val ksuSnapshot = AppGraph.backend.ksuControl?.snapshot?.collectAsStateWithLifecycle()?.value
                     MixedListenerEditor(
                         form, profile, global, runtime.mixedListener,
                         supported = AppGraph.backend.mixedListenerSettingsSupported,
+                        legacyPort = ksuSnapshot?.legacyMixedPort,
                         onEdit = { viewModel.edit(form.draft.copy(mixedPort = it)) },
                         onSave = { viewModel.save(OverrideSection.MIXED) },
                     )
+                    if (global) FlavorUiHooks.MixedListenerHostSettings()
                 } else {
                     AdvancedOverrideFields(
                         page, form, profile, global, { advanced = it },

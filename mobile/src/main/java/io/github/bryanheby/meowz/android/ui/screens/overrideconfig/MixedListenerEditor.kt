@@ -30,6 +30,7 @@ internal fun MixedListenerEditor(
     global: Boolean,
     status: MixedListenerStatus?,
     supported: Boolean,
+    legacyPort: Int?,
     onEdit: (Int?) -> Unit,
     onSave: () -> Unit,
 ) {
@@ -50,11 +51,12 @@ internal fun MixedListenerEditor(
         global && profile?.override?.mixedPort != null -> R.string.mixed_source_subscription_override
         !global && form.draft.mixedPort != null -> R.string.mixed_source_subscription_override
         configured != null -> R.string.mixed_source_global_override
+        legacyPort != null -> R.string.mixed_source_legacy_ksu
         profile?.profileValues?.mixedPort != null -> R.string.override_follow_profile
         else -> R.string.mixed_source_default
     }
     val proposed = if (choice == MixedPortChoice.Custom && entered == null) null
-        else configured ?: profile?.profileValues?.takeIf { it.mixedPortAvailable }?.let { it.mixedPort ?: 7895 }
+        else configured ?: legacyPort ?: profile?.profileValues?.takeIf { it.mixedPortAvailable }?.let { it.mixedPort ?: 7895 }
     GlassCard {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(if (supported) R.string.override_next_connection else R.string.mixed_backend_unavailable),

@@ -155,6 +155,20 @@ class KsuMeowzBackendTest {
     }
 
     @Test
+    fun `only an explicit daemon port preference counts as a saved override`() {
+        fun snapshot(settings: String) = KsuJson.decodeFromString<KsuStatusResponse>(
+            """{"settings":$settings}""",
+        ).toDaemonSnapshot("/dev/meowz/test.sock")
+
+        assertEquals(7890, snapshot("""{"mixedPort":7890,"inheritMixedPort":false}""").legacyMixedPort)
+        assertEquals(0, snapshot("""{"mixedPort":0,"inheritMixedPort":false}""").legacyMixedPort)
+        assertNull(snapshot("""{"mixedPort":7895,"inheritMixedPort":true}""").legacyMixedPort)
+        assertNull(snapshot("""{"mixedPort":7890}""").legacyMixedPort)
+        assertNull(snapshot("""{"inheritMixedPort":false}""").legacyMixedPort)
+        assertEquals(0, snapshot("{}").mixedPort)
+    }
+
+    @Test
     fun `only selected interfaces are written and active addresses come from the daemon`() = runBlocking {
         val readback = """{"pid":19,"revision":3,"settings":{"mixedPort":7788,"forwardEnabled":true,
             "forwardInterfaces":[{"name":"ap0"}]},"runtime":{"state":"connected","actualPorts":{"mixedPort":7890},

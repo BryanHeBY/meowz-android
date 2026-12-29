@@ -49,7 +49,7 @@ data class KsuPingResponse(
 
 @Serializable
 data class KsuActualPortsDto(
-    val mixedPort: Int = 7890,
+    val mixedPort: Int = 0,
     val tproxyPort: Int = 7893,
 )
 
@@ -164,7 +164,7 @@ data class KsuTunPlanDto(
 data class KsuSettingsDto(
     val mode: String = KsuProxyMode.TPROXY.wire,
     val systemProxyAutoSet: Boolean = false,
-    val mixedPort: Int = 7890,
+    val mixedPort: Int? = null,
     val tproxyPort: Int = 7893,
     val allowLan: Boolean = false,
     val lanInterfaces: List<KsuLanSelection> = emptyList(),
@@ -174,6 +174,7 @@ data class KsuSettingsDto(
     val perApp: KsuPerAppDto = KsuPerAppDto(),
     val tunAddressPlan: KsuTunPlanDto? = null,
     val startOnBoot: Boolean = false,
+    val inheritMixedPort: Boolean? = null,
 )
 
 @Serializable
@@ -233,7 +234,7 @@ data class KsuStatusResponse(
                 explicit = KsuLanPolicy(settings.allowLan, settings.lanInterfaces),
                 forward = KsuLanPolicy(settings.forwardEnabled, settings.forwardInterfaces),
                 interfaces = it,
-                configuredMixedPort = settings.mixedPort,
+                configuredMixedPort = runtime.mixedListener?.port ?: settings.mixedPort ?: 7895,
                 binding = binding,
             )
         },
@@ -245,6 +246,7 @@ data class KsuStatusResponse(
         retryInSeconds = if (runtime.startup().waiting) runtime.retryInSeconds.coerceAtLeast(0) else 0,
         pendingCleanup = runtime.pendingCleanup,
         selectedProfileId = selectedProfileId,
+        legacyMixedPort = settings.mixedPort.takeIf { settings.inheritMixedPort == false },
     )
 
     fun toVpnLifecycle(binding: Long, socketPath: String): VpnLifecycle = VpnLifecycle(

@@ -254,6 +254,9 @@ internal object FlavorUiHooks {
     @Composable
     fun SettingsFlavorTopSection(snackbarHost: SnackbarHostState) = Unit
 
+    @Composable
+    fun MixedListenerHostSettings() = Unit
+
     fun readVpnNotificationDetails(): Boolean = VpnNotificationStore.default.detailsEnabled()
 
     fun saveVpnNotificationDetails(context: Context, enabled: Boolean) {
