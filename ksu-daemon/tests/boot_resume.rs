@@ -120,7 +120,13 @@ async fn three_cold_starts_follow_package_availability_and_stop_cancels_sleep() 
             }
         })
         .await
-        .unwrap();
+        .unwrap_or_else(|_| {
+            let status = mgr.status().runtime;
+            panic!(
+                "cold start {cycle} did not connect: state={:?}, phase={:?}, error={:?}",
+                status.state, status.startup_phase, status.last_error_code
+            );
+        });
         let ready = mgr.status().runtime;
         assert!(ready.last_error_code.is_none() && ready.startup_phase.is_empty());
         assert_effective_global(&mgr, revision).await;

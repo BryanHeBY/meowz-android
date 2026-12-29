@@ -1088,6 +1088,8 @@ impl EngineManager {
                         }
                     }
                 }
+                // Claim the backing file only after the candidate has committed.
+                handle.tunnel.resolver().activate_fake_ip_persistence();
                 *self.active_clash_router.write() = Some(handle.clash_router.clone());
                 *self.running.lock().await = Some(handle);
                 {
@@ -1981,6 +1983,16 @@ impl EngineManager {
         }
         handle.tunnel.statistics().close_all_connections();
         handle.tunnel.close_all_udp_sessions();
+
+        // Flush the current resolver, including any live DNS replacement, after intake stops.
+        let resolver = handle.tunnel.resolver();
+        if !matches!(
+            tokio::task::spawn_blocking(move || resolver.shutdown_fake_ip()).await,
+            Ok(Ok(()))
+        ) {
+            warn!("Failed to persist Fake-IP mappings during shutdown");
+            self.store.record_fault("FAKE_IP_PERSIST_FAILED", 1);
+        }
 
         // 5. Drop handle to release HostResolverLease, HealthCheckSupervisor, refresh supervisors.
         drop(handle);
@@ -3093,8 +3105,83 @@ mod tests {
         assert_eq!(safe.chain().count(), 1);
     }
 
+    static ENGINE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[tokio::test]
+    async fn active_profile_wires_direct_policy_and_flushes_fake_ip_on_stop() {
+        let _engine = ENGINE_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        store
+            .patch_settings(KsuSettingsPatch {
+                mode: Some("system_proxy".into()),
+                system_proxy_auto_set: Some(false),
+                mixed_port: Some(port.into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let profile = store
+            .add_profile(
+                "Fake-IP lifecycle".into(),
+                String::new(),
+                r#"mode: rule
+disallow-inbound-private: true
+rules: ["MATCH,DIRECT"]
+dns:
+  enable: true
+  enhanced-mode: fake-ip
+  store-fake-ip: true
+  nameserver: [127.0.0.1:9]
+"#
+                .into(),
+                Default::default(),
+                false,
+                24,
+            )
+            .unwrap();
+        let mgr = EngineManager::new(
+            store.clone(),
+            Arc::new(DaemonConfig::default()),
+            Arc::new(PackageUidCache::new(dir.path().join("packages.list"))),
+        );
+        mgr.start(Some(profile.id)).await.unwrap();
+        let (range, old_pool) = {
+            let running = mgr.running.lock().await;
+            let tunnel = &running.as_ref().unwrap().tunnel;
+            assert!(tunnel.direct_policy_cell().disallow_inbound_private());
+            let resolver = tunnel.resolver();
+            let range = resolver.fake_ip_v4_net().unwrap();
+            (range, resolver.fakeip_pool_over(range).unwrap())
+        };
+        old_pool.lookup("first.test").unwrap();
+        let expected = old_pool.lookup("second.test").unwrap();
+        assert_eq!(mgr.stop().await.runtime.state, KsuServiceState::Stopped);
+        assert!(old_pool.lookup("late.test").is_none());
+
+        // Hold the old pool across restart to prove stop flushed the file.
+        mgr.start(Some(profile.id)).await.unwrap();
+        let new_pool = mgr
+            .running
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .tunnel
+            .resolver()
+            .fakeip_pool_over(range)
+            .unwrap();
+        assert_eq!(new_pool.look_back(expected).as_deref(), Some("second.test"));
+        mgr.stop().await;
+    }
+
     #[tokio::test]
     async fn post_boot_publish_conflict_restarts_previous_profile_without_overwriting_disk() {
+        let _engine = ENGINE_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(dir.path()).unwrap());
         let port = std::net::TcpListener::bind("127.0.0.1:0")
