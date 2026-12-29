@@ -1,0 +1,2 @@
+Use one Android build number across Full, Lite, KernelSU and the private RustTier build.
+Report Mixed listener failures separately so an independent VPN or transparent proxy can keep running.

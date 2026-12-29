@@ -45,6 +45,10 @@ fun Project.setupCommon() {
     android.apply {
         compileSdkVersion(36)
         defaultConfig {
+            // Use one release sequence for every edition, including private RT
+            // builds that share the Standard application ID.
+            versionCode = 1000122
+            versionName = "1.0.0"
             minSdk = 24
             targetSdk = 36
             testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -70,10 +74,6 @@ fun Project.setupCommon() {
 fun Project.setupContract() {
     setupCommon()
     android.apply {
-        defaultConfig {
-            versionCode = 1000029
-            versionName = "1.0.0"
-        }
         compileOptions.isCoreLibraryDesugaringEnabled = true
         lint.apply {
             warning += "RestrictedApi"
@@ -84,10 +84,6 @@ fun Project.setupContract() {
 fun Project.setupCore() {
     setupCommon()
     android.apply {
-        defaultConfig {
-            versionCode = 1000029
-            versionName = "1.0.0"
-        }
         compileOptions.isCoreLibraryDesugaringEnabled = true
         lint.apply {
             warning += "RestrictedApi"

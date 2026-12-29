@@ -55,11 +55,11 @@ android {
             buildConfigField("boolean", "ZEROTIER", withZeroTier.toString())
             buildConfigField("boolean", "RUSTTIER_PRIVATE_TRIAL", privateRustTierTrial.toString())
             if (privateRustTierTrial) {
-                val trialCode = providers.gradleProperty("MEOWZ_TRIAL_VERSION_CODE").orNull?.toIntOrNull()
-                require(trialCode != null && trialCode > maxOf(requireNotNull(defaultConfig.versionCode), 1000029) &&
-                    trialCode <= 2_100_000_000) { "Set -PMEOWZ_TRIAL_VERSION_CODE to a new code above the stock build" }
-                versionCode = trialCode
-                versionName = "1.0.0"
+                providers.gradleProperty("MEOWZ_TRIAL_VERSION_CODE").orNull?.let { expected ->
+                    require(expected.toIntOrNull() == defaultConfig.versionCode) {
+                        "MEOWZ_TRIAL_VERSION_CODE must match the shared Android versionCode (${defaultConfig.versionCode})"
+                    }
+                }
             } else if (!withZeroTier) {
                 applicationIdSuffix = ".lite"
                 versionNameSuffix = "-lite"

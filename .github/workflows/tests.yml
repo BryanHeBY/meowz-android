@@ -117,7 +117,7 @@ jobs:
         run: |
           python3 -B tools/with_bounded_https.py bash tools/gradle-ci.sh --continue \
             -PTARGET_ABI=arm64 -PCARGO_PROFILE=release -PZEROTIER=false \
-            -PRUSTTIER_PRIVATE_TRIAL=true -PMEOWZ_TRIAL_VERSION_CODE=1000118 \
+            -PRUSTTIER_PRIVATE_TRIAL=true \
             -PMEOWZ_TRIAL_KEYSTORE="$RUNNER_TEMP/unused-android-debug.keystore" \
             :core:testReleaseUnitTest :mobile:testStandardReleaseUnitTest --rerun
       - uses: actions/upload-artifact@v4
