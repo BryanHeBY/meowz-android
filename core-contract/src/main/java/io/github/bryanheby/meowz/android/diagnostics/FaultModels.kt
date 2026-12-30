@@ -22,7 +22,7 @@ enum class ProxyQueueRecoveryEvent(val code: Int) {
 enum class TunTransitionFailure(val code: Int) {
     VpnPermission(1), RouteInstall(2), InstallationMissing(3), PhysicalChanged(4),
     RetirementUnconfirmed(5), RollbackFailed(6), NativeRejected(7), PreflightFailed(8),
-    AddressConflict(9);
+    AddressConflict(9), RouteAcknowledgementRejected(10);
 
     companion object {
         fun from(code: String): TunTransitionFailure? = when (code) {
@@ -33,6 +33,7 @@ enum class TunTransitionFailure(val code: Int) {
             "retirement_unconfirmed" -> RetirementUnconfirmed
             "recovery_failed" -> RollbackFailed
             "native_installation_rejected" -> NativeRejected
+            "native_route_ack_rejected" -> RouteAcknowledgementRejected
             "tun_preflight_failed" -> PreflightFailed
             "physical_lan_conflict", "rusttier_address_lan_conflict", "transport_overlap" -> AddressConflict
             else -> null

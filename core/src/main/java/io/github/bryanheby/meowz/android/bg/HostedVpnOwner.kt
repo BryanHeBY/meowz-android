@@ -389,10 +389,26 @@ internal class HostedVpnOwner(
         if (MeowzHostedTunRoutes.physicalLan(physicalLinks) != physicalLan) return "physical_changed"
         if (!isCurrentOffer(next)) return "review_expired"
         val acknowledgedInstallation = installation ?: return "android_installation_missing"
+        // Never acknowledge an installation whose app capture cannot be served.
+        if (capture.needsOrdinaryDirect) return "rusttier_app_rules_need_direct"
         val nativePortOwnerBeforeAck = runCatching(runtime::privateSdkOwnerId).getOrDefault(0L)
-        if (!runtime.acknowledgeTransport(next, local, width)) {
-            return if (!isCurrentOffer(next)) "review_expired" else "native_installation_rejected"
-        }
+        val acknowledgementFailure = acknowledgeHostedInstallation(
+            currentFailure = {
+                when {
+                    !live.get() || !stillCurrent() -> "superseded"
+                    currentPhysicalPath()?.let { MeowzHostedTunRoutes.physicalLan(it.second) } != physicalLan ->
+                        "physical_changed"
+                    !isCurrentOffer(next) -> "review_expired"
+                    else -> null
+                }
+            },
+            // The SDK's route acknowledgement checks Android evidence and
+            // opens the native packet gate. Transport acknowledgement is a
+            // second phase and explicitly refuses a not-yet-acknowledged offer.
+            acknowledgeRoute = { runtime.acknowledge(next) },
+            acknowledgeTransport = { runtime.acknowledgeTransport(next, local, width) },
+        )
+        if (acknowledgementFailure != null) return acknowledgementFailure
         val nativePortOwnerAfterAck = runCatching(runtime::privateSdkOwnerId).getOrDefault(0L)
         // Optional read-only proof must not reject an otherwise accepted normal VPN installation.
         val portAttachment = HostedServicePortAttachment.afterTransportAck(
@@ -411,7 +427,6 @@ internal class HostedVpnOwner(
             val tuple = TunFlowTuple.read(packet) ?: return false
             return vote(configured, effective, ownerGroup(tuple, inventory)) == HostedAppVote.Allow
         }
-        if (capture.needsOrdinaryDirect) return "rusttier_app_rules_need_direct"
         val actor = try {
             MeowzHostedPacketActor(
                 fd, runtime, next, live::get, physicalLan.routes, effective.routes, proxy,

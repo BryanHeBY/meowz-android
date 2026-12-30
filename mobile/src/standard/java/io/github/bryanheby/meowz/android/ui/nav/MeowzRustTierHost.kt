@@ -141,7 +141,7 @@ internal fun ObserveMeowzRustTier(host: MeowzRustTierHost) {
 internal fun safeHostedRouteFailureCode(code: String): String = when (code) {
     "android_installation_missing", "android_vpn_permission", "binding_unconfirmed",
     "backend_error", "disconnect_before_network_change", "invalid_profile", "invalid_request",
-    "invalid_selection", "missing_owner", "native_installation_rejected",
+    "invalid_selection", "missing_owner", "native_installation_rejected", "native_route_ack_rejected",
     "physical_changed", "physical_lan_conflict", "physical_unavailable", "preference_changed",
     "profile_changed", "proxy_preflight_failed", "proxy_reader_stopped", "reader_unavailable",
     "recovery_failed", "retirement_unconfirmed", "review_expired", "route_install_failed",
