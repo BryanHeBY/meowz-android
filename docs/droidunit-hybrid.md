@@ -21,9 +21,11 @@ lifecycle actions rather than falling back.
 - DU package ID meowz-managed owns service meowz-daemon. It requires native
   meowz-ksu at the original versionCode and authenticated substrate readiness.
   The managed manifest requires 30 s graceful stop, mandatory graceful
-  cleanup status, no autostart until physical acceptance, and a dedicated
+  cleanup status, cold-boot autostart of the enabled control daemon, and a dedicated
   /data/local/meowz/du-ready.sock readiness endpoint. The existing business
-  UDS remains /dev/meowz/meowz.sock. The wrapper uses a one-run owned group,
+  UDS remains /dev/meowz/meowz.sock. The existing persisted MeowZ startOnBoot setting independently decides whether
+  proxy engine/network forwarding starts after the control daemon initializes.
+  No setting is rewritten by the split. The wrapper uses a one-run owned group,
   the same supervisor lock and exact PID start-time identity, same app UID
   relabel/ping logic. It never respawns itself; DU restart policy owns retries.
 - State remains /data/local/meowz (config, profiles, ledger, network ownership
@@ -97,7 +99,9 @@ No trust enrollment or install is included. The separate KSU ZIP and DU TAR.GZ
 must not simultaneously own the original daemon. Real migration should first
 record/stop the native owner and verify its existing cleanup, back up state,
 stage both packages, reboot only when required for KSU substrate change, prove
-the current boot attestation, then explicitly start DU. Rollback stops DU and
+the current boot attestation, then verify the enabled DU daemon starts; request an explicit start only if
+needed and the provider is proven ready. Existing startOnBoot remains the
+independent engine activation policy. Rollback stops DU and
 verifies cleanup before returning to original native ZIP, while preserving data.
 Do not run this sequence on the current user's device without direction.
 

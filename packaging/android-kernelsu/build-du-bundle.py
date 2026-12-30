@@ -126,7 +126,10 @@ def prepare(args):
         "version": props["version"].lstrip("v") + "-du." + str(code),
         "key_id": args.key_id, "files": files,
         "services": [{"id": "meowz-daemon", "argv": ["bin/run-du.sh"],
-                      "autostart": False,
+                      # Boot the control daemon just as native KSU does. The
+                      # daemon's existing persisted startOnBoot independently
+                      # governs whether the proxy engine starts.
+                      "autostart": True,
                       "inherit_android_runtime": True,
                       "readiness": {"kind": "unix_socket", "path": "/data/local/meowz/du-ready.sock", "timeout_ms": 120000},
                       "restart": "on_failure", "stop_grace_ms": 30000, "require_graceful_stop": True}],

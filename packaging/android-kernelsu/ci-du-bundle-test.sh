@@ -39,7 +39,7 @@ with ZipFile(source) as native, ZipFile(out/"meowz-ksu-du-substrate-QA-ONLY.zip"
     assert manifest["requires_ksu"]==[{"id":"meowz-ksu","min_version_code":code}]
     assert manifest["services"][0]["require_graceful_stop"] is True
     assert manifest["services"][0]["readiness"]["path"]=="/data/local/meowz/du-ready.sock"
-    assert manifest["services"][0]["autostart"] is False
+    assert manifest["services"][0]["autostart"] is True
     assert manifest["services"][0]["inherit_android_runtime"] is True
     assert hashlib.sha256(native.read("apk/meowz-ksu.apk")).hexdigest()==json.loads((out/"prepared/DU_PREPARE_RECEIPT.json").read_text())["embeddedApkSha256"]
 print("PASS: byte-identical APK/daemon, split ownership, signed prerequisite and strict readiness")
