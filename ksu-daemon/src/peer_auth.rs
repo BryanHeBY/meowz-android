@@ -190,7 +190,7 @@ pub struct ControlSocketOwner {
 }
 
 impl ControlSocketOwner {
-    fn capture(path: &Path) -> io::Result<Self> {
+    pub(crate) fn capture(path: &Path) -> io::Result<Self> {
         #[cfg(any(target_os = "android", target_os = "linux"))]
         let pin = {
             use std::os::unix::fs::OpenOptionsExt;

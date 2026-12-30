@@ -37,6 +37,10 @@ enum Command {
         config: Option<PathBuf>,
         #[arg(long)]
         no_selinux_check: bool,
+        /// DroidUnit-managed lifecycle: expose a private readiness socket only
+        /// after the wrapper has verified and labelled the business socket.
+        #[arg(long)]
+        du_managed: bool,
     },
     Cli(CliArgs),
 }
@@ -54,7 +58,8 @@ async fn main() -> Result<()> {
             socket,
             config,
             no_selinux_check,
-        } => run_serve(data_dir, socket, config, no_selinux_check).await,
+            du_managed,
+        } => run_serve(data_dir, socket, config, no_selinux_check, du_managed).await,
     }
 }
 
@@ -63,7 +68,24 @@ async fn run_serve(
     socket_override: Option<PathBuf>,
     config_override: Option<PathBuf>,
     no_selinux_check: bool,
+    du_managed: bool,
 ) -> Result<()> {
+    // Register before binding the business listener. A wrapper readiness
+    // signal must never take the default termination action on startup.
+    let du_signal = if du_managed {
+        anyhow::ensure!(!no_selinux_check, "DU managed mode requires SELinux checks");
+        #[cfg(target_os = "android")]
+        anyhow::ensure!(
+            data_dir == std::path::Path::new("/data/local/meowz")
+                && unsafe { libc::geteuid() } == 0,
+            "DU managed mode requires the owned Android root state"
+        );
+        Some(tokio::signal::unix::signal(
+            tokio::signal::unix::SignalKind::user_defined1(),
+        )?)
+    } else {
+        None
+    };
     // A failure before bind looks like a missing socket to the app. Keep the
     // startup stage and the original error chain in the supervisor log.
     let _lease = ksu_daemon::storage::lock_data_dir(&data_dir)
@@ -78,6 +100,10 @@ async fn run_serve(
         cfg.enforce_selinux = false;
     }
     cfg.validate().context("validate daemon overrides")?;
+    anyhow::ensure!(
+        !du_managed || cfg.enforce_selinux,
+        "DU managed mode requires configured SELinux checks"
+    );
     let cfg = Arc::new(cfg);
 
     let packages = Arc::new(PackageUidCache::android_default());
@@ -100,6 +126,19 @@ async fn run_serve(
     let router = build_router(Arc::clone(&engine), auth);
 
     let shutdown = CancellationToken::new();
+    let du_ready = du_signal.map(|signal| {
+        let shutdown = shutdown.clone();
+        let ready_dir = data_dir.clone();
+        tokio::spawn(async move {
+            let result =
+                ksu_daemon::du_readiness::serve_after_label(ready_dir, signal, shutdown.clone())
+                    .await;
+            if result.is_err() {
+                shutdown.cancel();
+            }
+            result
+        })
+    });
     let updater = engine.spawn_auto_updater(shutdown.clone());
 
     engine.initialize();
@@ -110,7 +149,10 @@ async fn run_serve(
     let shutdown_signal = {
         let shutdown = shutdown.clone();
         async move {
-            wait_for_shutdown().await;
+            tokio::select! {
+                _ = wait_for_shutdown() => {},
+                _ = shutdown.cancelled() => {},
+            }
             shutdown.cancel();
         }
     };
@@ -140,7 +182,14 @@ async fn run_serve(
         }
     };
     let unlink = socket_owner.remove_if_current();
+    // Close and unlink DU's private readiness endpoint even if engine
+    // cleanup failed; the wrapper retains the failure and ownership journal.
+    let du_unlink = match du_ready {
+        Some(task) => task.await.context("join DU readiness task")?,
+        None => Ok(()),
+    };
     cleanup?;
+    du_unlink?;
     updates?;
     serving?;
     unlink.context("release daemon control socket")?;

@@ -2,6 +2,7 @@ pub mod android_net;
 pub mod cli;
 mod command;
 pub mod config_patch;
+pub mod du_readiness;
 pub mod http_api;
 mod lan;
 pub mod peer_auth;

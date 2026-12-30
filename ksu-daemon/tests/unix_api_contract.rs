@@ -1194,9 +1194,13 @@ mod daemon_process {
         }
 
         fn serve(&self) -> ChildGuard {
+            self.serve_args(&["serve"])
+        }
+
+        fn serve_args(&self, args: &[&str]) -> ChildGuard {
             let mut child = ChildGuard(
                 self.command()
-                    .arg("serve")
+                    .args(args)
                     .stdout(Stdio::null())
                     .spawn()
                     .unwrap(),
@@ -1223,6 +1227,43 @@ mod daemon_process {
     fn identity(path: &Path) -> (u64, u64) {
         let m = fs::symlink_metadata(path).unwrap();
         (m.dev(), m.ino())
+    }
+
+    #[test]
+    fn du_private_readiness_follows_label_signal_and_owned_daemon_exit() {
+        let f = Fixture::new();
+        let ready = f.dir.path().join("du-ready.sock");
+        let native = f.serve();
+        assert!(
+            !ready.exists(),
+            "standalone must never publish DU readiness"
+        );
+        native.terminate();
+
+        let live = f.serve_args(&["serve", "--du-managed"]);
+        assert!(!ready.exists(), "business status alone is not DU readiness");
+        // Only the fixture's own unreaped child is signalled. In production
+        // the signed wrapper sends this after the verified business UDS label.
+        assert_eq!(
+            unsafe { libc::kill(live.0.id() as libc::pid_t, libc::SIGUSR1) },
+            0
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if std::os::unix::net::UnixStream::connect(&ready).is_ok() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "private readiness endpoint missing"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(fs::symlink_metadata(&ready).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(f.status().unwrap()["pid"], live.0.id());
+        live.terminate();
+        assert!(!ready.exists());
+        assert!(!f.socket.exists());
     }
 
     #[test]
