@@ -13,7 +13,7 @@ proxies=$app.ui.screens.proxies
 standard="$app.MixedListenerNavigationTest,$app.ConfigurationOverrideNavigationTest,$proxies.AdaptiveProxyScreenTest,$proxies.SelectorDelayAcceptanceTest"
 ksu="$app.KsuConnectionAcceptanceTest,$app.MixedListenerNavigationTest"
 vpn=("$app.LocalTunAddressPlanTest" "$app.ProfileMixedListenerTest"
-     "$proxies.AdaptiveProxyRuntimeTest" "$app.ui.screens.zerotier.FullOverlayNetworkTest")
+     "$proxies.AdaptiveProxyRuntimeTest")
 excluded=$(IFS=,; echo "${vpn[*]}")
 
 # Keep each runner's class filter and fixture flags local to its own invocation.

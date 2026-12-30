@@ -5,8 +5,7 @@ on:
     branches-ignore: [master, main]
     paths:
       - 'core/src/main/java/io/github/bryanheby/meowz/android/repo/InstalledAppsRepository.kt'
-      - 'core/src/withZeroTier/java/io/github/bryanheby/meowz/android/repo/OverlayAppRepository.kt'
-      - 'core/src/testWithZeroTier/java/io/github/bryanheby/meowz/android/repo/OverlayAppRepositoryTest.kt'
+      - 'core/src/main/java/io/github/bryanheby/meowz/android/bg/HostedAppPolicy.kt'
       - 'mobile/src/main/java/io/github/bryanheby/meowz/android/ui/screens/perapp/**'
       - 'mobile/src/test/java/io/github/bryanheby/meowz/android/ui/screens/perapp/**'
       - '.github/workflows/per-app-tests.yml'

@@ -24,7 +24,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - uses: actions/checkout@v4
@@ -67,15 +67,18 @@ jobs:
       - name: Gradle cache
         uses: gradle/actions/setup-gradle@v6
 
+      - name: Build the exact public Core source bundle (arm64-v8a)
+        run: bash tools/prepare_meowz_source_bundle.sh arm64-v8a
+
       - name: Run Full and KSU Release unit tests
         run: |
-          bash tools/gradle-ci.sh --continue -PTARGET_ABI=arm64 -PCARGO_PROFILE=release -PZEROTIER=true \
+          bash tools/gradle-ci.sh --continue -PTARGET_ABI=arm64 -PCARGO_PROFILE=release \
             :core-contract:testReleaseUnitTest :ksu-client:testReleaseUnitTest :core:testReleaseUnitTest \
             :mobile:testStandardReleaseUnitTest :mobile:testKsuReleaseUnitTest
 
       # No KEYSTORE_PATH, so AGP leaves the release APKs unsigned.
       - name: Build release APKs (arm64-v8a standard + ksu)
-        run: ./gradlew :mobile:assembleStandardRelease :mobile:assembleKsuRelease -PTARGET_ABI=arm64 -PCARGO_PROFILE=release -PZEROTIER=true
+        run: ./gradlew :mobile:assembleStandardRelease :mobile:assembleKsuRelease -PTARGET_ABI=arm64 -PCARGO_PROFILE=release
 
       - name: Verify and align
         run: |

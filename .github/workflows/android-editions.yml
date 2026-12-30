@@ -12,6 +12,9 @@ on:
       - 'build.gradle.kts'
       - 'gradle/android-upstreams.properties'
       - 'gradle/rusttier-sdk.properties'
+      - 'gradle/rusttier-hosted.properties'
+      - 'tools/prepare_meowz_source_bundle.sh'
+      - 'tools/package_meowz_arm64.py'
       - 'tools/prepare_rusttier_sdk.py'
       - 'tools/test_prepare_rusttier_sdk.py'
       - 'tools/android_artifact.py'
@@ -33,6 +36,9 @@ on:
       - 'build.gradle.kts'
       - 'gradle/android-upstreams.properties'
       - 'gradle/rusttier-sdk.properties'
+      - 'gradle/rusttier-hosted.properties'
+      - 'tools/prepare_meowz_source_bundle.sh'
+      - 'tools/package_meowz_arm64.py'
       - 'tools/prepare_rusttier_sdk.py'
       - 'tools/test_prepare_rusttier_sdk.py'
       - 'tools/android_artifact.py'
@@ -52,7 +58,7 @@ jobs:
   verify:
     # The pinned lwip's bindgen 0.69 needs an older libclang.
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
         with:
@@ -95,9 +101,11 @@ jobs:
           test -f "$llvm/lib/libclang.so"
           echo "LIBCLANG_PATH=$llvm/lib" >> "$GITHUB_ENV"
           echo "CLANG_PATH=$llvm/bin/clang" >> "$GITHUB_ENV"
+      - name: Build the exact public Core source bundle (arm64-v8a)
+        run: bash tools/prepare_meowz_source_bundle.sh arm64-v8a
       - name: Verify pinned MeowZ Full bundle
         run: |
-          bash tools/gradle-ci.sh :core:prepareMeowzAndroidBundle
+          bash tools/gradle-ci.sh -PTARGET_ABI=arm64 :core:prepareMeowzAndroidBundle
           bash tools/verify-meowz-release-link.sh core/build/meowz/android-bundle \
             "$ANDROID_HOME/ndk/28.2.13676358"
       - name: Test and build

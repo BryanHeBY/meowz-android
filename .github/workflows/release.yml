@@ -51,7 +51,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     defaults:
       run:
         working-directory: meowz-android
@@ -124,13 +124,15 @@ jobs:
           ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358" CARGO_LOCKED=1 bash scripts/build-ksu-daemon.sh
           install -m 0755 ksu-daemon/target/aarch64-linux-android/release/meowz-daemon "$RUNNER_TEMP/unsigned/meowz-daemon"
 
+      - name: Build the exact public Core source bundle (arm64-v8a)
+        if: ${{ !inputs.ksu_only }}
+        run: bash tools/prepare_meowz_source_bundle.sh arm64-v8a
+
       - name: Build and verify the unsigned Full and Lite APKs
         if: ${{ !inputs.ksu_only }}
         run: |
           ./gradlew :mobile:assembleStandardRelease -PCARGO_PROFILE=release -PTARGET_ABI=arm64
           bash .github/scripts/stage-release-apk.sh arm64-v8a "$RUNNER_TEMP/unsigned"
-          ./gradlew :mobile:assembleStandardRelease -PCARGO_PROFILE=release
-          bash .github/scripts/stage-release-apk.sh universal "$RUNNER_TEMP/unsigned"
           bash tools/build-editions.sh release lite
           bash .github/scripts/stage-release-apk.sh lite-arm64-v8a "$RUNNER_TEMP/unsigned"
 
@@ -147,7 +149,6 @@ jobs:
 
           sys.path.insert(0, "tools")
           from android_artifact import properties
-          from prepare_meowz_headers import PIN, read_pin
 
           metadata = {
               "source": os.environ["SOURCE"],
@@ -160,7 +161,8 @@ jobs:
           }
           if os.environ["KSU_ONLY"] != "true":
               sdk = properties(Path("gradle/rusttier-sdk.properties"))
-              kernel_tag, kernel_digest = read_pin(PIN)
+              source_pin = properties(Path(os.environ["ORG_GRADLE_PROJECT_MEOWZ_SOURCE_BUNDLE_PIN"]))
+              kernel_tag, kernel_digest = source_pin["releaseTag"], source_pin["archiveSha256"]
               bundle = json.loads(Path("core/build/meowz/android-bundle/manifest.json").read_text())
               if bundle.get("kernel_version") != kernel_tag.removeprefix("v"):
                   raise SystemExit(f"The prepared MeowZ bundle does not match {kernel_tag}")
@@ -175,7 +177,6 @@ jobs:
                   kernel={"tag": kernel_tag, "zipSha256": kernel_digest, "manifest": bundle},
                   apks={
                       "arm64-v8a": ["arm64-v8a"],
-                      "universal": ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"],
                       "lite-arm64-v8a": lite["targetAbis"],
                   },
                   liteVersionCode=lite["versionCode"],
@@ -229,7 +230,6 @@ jobs:
           sign ksu ksu
           if [[ "$KSU_ONLY" != "true" ]]; then
             sign arm64-v8a full-arm64-v8a
-            sign universal full-universal
             sign lite-arm64-v8a lite-arm64-v8a
           fi
       - name: Package and verify the signed KSU module
@@ -280,6 +280,6 @@ jobs:
             exit 1
           fi
           gh release create "$TAG" "meowz-android-$TAG-full-arm64-v8a.apk" \
-            "meowz-android-$TAG-full-universal.apk" "meowz-android-$TAG-lite-arm64-v8a.apk" \
+            "meowz-android-$TAG-lite-arm64-v8a.apk" \
             "meowz-android-$TAG-ksu.apk" "meowz-android-$TAG-ksu-module.zip" SHA256SUMS build-info.json \
             --draft --verify-tag --title "$TAG" --notes-file notes.md --repo "$GITHUB_REPOSITORY"

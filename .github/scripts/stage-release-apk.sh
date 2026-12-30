@@ -10,7 +10,6 @@ version_code="$VERSION_CODE"
 
 case "$edition" in
     arm64-v8a) abis=(arm64-v8a) ;;
-    universal) abis=(arm64-v8a armeabi-v7a x86 x86_64) ;;
     lite-arm64-v8a)
         # build-editions.sh verified the output and its fresh receipt.
         apk=build/editions/release/meowz-android-lite-arm64-v8a-release-unsigned.apk
@@ -27,7 +26,7 @@ case "$edition" in
 esac
 
 mkdir -p "$output"
-if [[ "$edition" == arm64-v8a || "$edition" == universal ]]; then
+if [[ "$edition" == arm64-v8a ]]; then
     python3 tools/verify-android-edition.py full "$apk" --aapt "$bt/aapt" --release --abis "${abis[@]}"
 fi
 badging=$("$bt/aapt" dump badging "$apk")

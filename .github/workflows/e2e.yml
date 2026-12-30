@@ -16,7 +16,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - uses: actions/checkout@v4
@@ -64,6 +64,9 @@ jobs:
 
       - name: Gradle cache
         uses: gradle/actions/setup-gradle@v6
+
+      - name: Build the exact public Core source bundle (x86_64)
+        run: bash tools/prepare_meowz_source_bundle.sh x86_64
 
       - name: Build debug APK (x86_64)
         run: ./gradlew :mobile:assembleStandardDebug -PTARGET_ABI=x86_64 -PCARGO_PROFILE=debug
