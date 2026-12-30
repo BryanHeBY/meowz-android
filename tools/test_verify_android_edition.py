@@ -1,8 +1,10 @@
 import importlib.util
+import sys
 import unittest
 from pathlib import Path
 
 MODULE_PATH = Path(__file__).with_name("verify-android-edition.py")
+sys.path.insert(0, str(MODULE_PATH.resolve().parent))
 SPEC = importlib.util.spec_from_file_location("verify_android_edition", MODULE_PATH)
 MOD = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MOD)
