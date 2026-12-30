@@ -10,6 +10,10 @@ on:
         required: true
         default: main
         type: string
+      ksu_only:
+        description: Build only the KSU APK and module for the signing preview
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -48,23 +52,43 @@ jobs:
       contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: meowz-android
     env:
       CARGO_INCREMENTAL: 0
       SOURCE: ${{ needs.verify.outputs.source }}
       VERSION: ${{ needs.verify.outputs.version }}
       VERSION_CODE: ${{ needs.verify.outputs.version_code }}
+      KSU_ONLY: ${{ inputs.ksu_only == true }}
 
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.verify.outputs.source }}
+          path: meowz-android
+          persist-credentials: false
+
+      - name: Resolve the KSU Core commit
+        id: ksu-core
+        run: |
+          sha=$(sed -n 's/^meowzDev=//p' gradle/android-upstreams.properties)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: BryanHeBY/MeowZ
+          ref: ${{ steps.ksu-core.outputs.sha }}
+          path: MeowZ
           persist-credentials: false
 
       - name: Verify the pinned RustTier Kotlin SDK (arm64-v8a)
+        if: ${{ !inputs.ksu_only }}
         run: python3 -B tools/prepare_rusttier_sdk.py --abi arm64-v8a --download
 
       - name: Decode google-services.json
-        if: env.GOOGLE_SERVICES_JSON != ''
+        if: ${{ !inputs.ksu_only && env.GOOGLE_SERVICES_JSON != '' }}
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: echo "$GOOGLE_SERVICES_JSON" | base64 -d > mobile/google-services.json
@@ -84,7 +108,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: android-release-cargo-${{ runner.os }}-${{ hashFiles('core/src/main/rust/**/Cargo.lock') }}
+          key: android-release-cargo-${{ runner.os }}-${{ hashFiles('meowz-android/core/src/main/rust/**/Cargo.lock', 'meowz-android/ksu-daemon/Cargo.lock') }}
 
       - name: Install Android SDK components
         run: |
@@ -93,14 +117,26 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
-      - name: Build and verify both unsigned APKs
+      - name: Build and stage the unsigned KSU inputs
+        run: |
+          ./gradlew :mobile:assembleKsuRelease
+          bash .github/scripts/stage-release-apk.sh ksu "$RUNNER_TEMP/unsigned"
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358" CARGO_LOCKED=1 bash scripts/build-ksu-daemon.sh
+          install -m 0755 ksu-daemon/target/aarch64-linux-android/release/meowz-daemon "$RUNNER_TEMP/unsigned/meowz-daemon"
+
+      - name: Build and verify the unsigned Full and Lite APKs
+        if: ${{ !inputs.ksu_only }}
         run: |
           ./gradlew :mobile:assembleStandardRelease -PCARGO_PROFILE=release -PTARGET_ABI=arm64
           bash .github/scripts/stage-release-apk.sh arm64-v8a "$RUNNER_TEMP/unsigned"
           ./gradlew :mobile:assembleStandardRelease -PCARGO_PROFILE=release
           bash .github/scripts/stage-release-apk.sh universal "$RUNNER_TEMP/unsigned"
+          bash tools/build-editions.sh release lite
+          bash .github/scripts/stage-release-apk.sh lite-arm64-v8a "$RUNNER_TEMP/unsigned"
 
       - name: Record the release inputs
+        env:
+          KSU_CORE_SHA: ${{ steps.ksu-core.outputs.sha }}
         run: |
           cp "fastlane/metadata/android/en-US/changelogs/$VERSION_CODE.txt" "$RUNNER_TEMP/unsigned/notes.md"
           python3 - "$RUNNER_TEMP/unsigned/build-info.json" <<'PY'
@@ -113,32 +149,37 @@ jobs:
           from android_artifact import properties
           from prepare_meowz_headers import PIN, read_pin
 
-          sdk = properties(Path("gradle/rusttier-sdk.properties"))
-          kernel_tag, kernel_digest = read_pin(PIN)
-          bundle = json.loads(Path("core/build/meowz/android-bundle/manifest.json").read_text())
-          if bundle.get("kernel_version") != kernel_tag.removeprefix("v"):
-              raise SystemExit(f"The prepared MeowZ bundle does not match {kernel_tag}")
-
           metadata = {
               "source": os.environ["SOURCE"],
               "versionName": os.environ["VERSION"],
               "versionCode": int(os.environ["VERSION_CODE"]),
-              "rusttierKotlin": {
-                  "releaseTag": sdk["releaseTag"],
-                  "revision": sdk["revision"],
-                  "sdkVersion": sdk["sdkVersion"],
-                  "zipSha256": sdk["arm64-v8a.zipSha256"],
-              },
-              "kernel": {
-                  "tag": kernel_tag,
-                  "zipSha256": kernel_digest,
-                  "manifest": bundle,
-              },
-              "apks": {
-                  "arm64-v8a": ["arm64-v8a"],
-                  "universal": ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"],
+              "ksu": {
+                  "kernelCommit": os.environ["KSU_CORE_SHA"],
+                  "daemonAbi": "arm64-v8a",
               },
           }
+          if os.environ["KSU_ONLY"] != "true":
+              sdk = properties(Path("gradle/rusttier-sdk.properties"))
+              kernel_tag, kernel_digest = read_pin(PIN)
+              bundle = json.loads(Path("core/build/meowz/android-bundle/manifest.json").read_text())
+              if bundle.get("kernel_version") != kernel_tag.removeprefix("v"):
+                  raise SystemExit(f"The prepared MeowZ bundle does not match {kernel_tag}")
+              lite = json.loads(Path("build/editions/release/meowz-android-lite-arm64-v8a-release-unsigned.json").read_text())
+              metadata.update(
+                  rusttierKotlin={
+                      "releaseTag": sdk["releaseTag"],
+                      "revision": sdk["revision"],
+                      "sdkVersion": sdk["sdkVersion"],
+                      "zipSha256": sdk["arm64-v8a.zipSha256"],
+                  },
+                  kernel={"tag": kernel_tag, "zipSha256": kernel_digest, "manifest": bundle},
+                  apks={
+                      "arm64-v8a": ["arm64-v8a"],
+                      "universal": ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"],
+                      "lite-arm64-v8a": lite["targetAbis"],
+                  },
+                  liteVersionCode=lite["versionCode"],
+              )
           Path(sys.argv[1]).write_text(json.dumps(metadata, indent=2) + "\n")
           PY
 
@@ -159,7 +200,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.verify.outputs.source }}
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            packaging/android-kernelsu
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -167,9 +210,10 @@ jobs:
           path: ${{ runner.temp }}/unsigned
       - name: Install Android Build Tools
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"'
-      - name: Sign both APKs with the release key
+      - name: Sign Full, Lite, and KSU APKs with the release key
         env:
           TAG: ${{ needs.verify.outputs.tag }}
+          KSU_ONLY: ${{ inputs.ksu_only == true }}
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
@@ -177,13 +221,30 @@ jobs:
           RELEASE_CERT_SHA256: ${{ vars.RELEASE_CERT_SHA256 }}
         run: |
           mkdir -p "$RUNNER_TEMP/release"
-          for edition in arm64-v8a universal; do
-            apk="$RUNNER_TEMP/release/meowz-android-$TAG-full-$edition.apk"
-            bash .github/scripts/sign-apk.sh "$RUNNER_TEMP/unsigned/$edition.apk" "$apk"
+          sign() {
+            local input="$1" apk="$RUNNER_TEMP/release/meowz-android-$TAG-$2.apk"
+            bash .github/scripts/sign-apk.sh "$RUNNER_TEMP/unsigned/$input.apk" "$apk"
             "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
-          done
+          }
+          sign ksu ksu
+          if [[ "$KSU_ONLY" != "true" ]]; then
+            sign arm64-v8a full-arm64-v8a
+            sign universal full-universal
+            sign lite-arm64-v8a lite-arm64-v8a
+          fi
+      - name: Package and verify the signed KSU module
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          VERSION_CODE: ${{ needs.verify.outputs.version_code }}
+        run: |
+          apk="$RUNNER_TEMP/release/meowz-android-$TAG-ksu.apk"
+          module="$RUNNER_TEMP/release/meowz-android-$TAG-ksu-module.zip"
+          bash packaging/android-kernelsu/build.sh --binary "$RUNNER_TEMP/unsigned/meowz-daemon" \
+            --apk "$apk" --version "$VERSION" --version-code "$VERSION_CODE" --out "$module"
+          python3 packaging/android-kernelsu/test_package.py "$module" --expected-apk "$apk"
           cp "$RUNNER_TEMP/unsigned/"{notes.md,build-info.json} "$RUNNER_TEMP/release/"
-          (cd "$RUNNER_TEMP/release" && sha256sum -- *.apk build-info.json > SHA256SUMS)
+          (cd "$RUNNER_TEMP/release" && sha256sum -- *.apk *.zip build-info.json > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: meowz-android-${{ needs.verify.outputs.tag }}-signed
@@ -219,5 +280,6 @@ jobs:
             exit 1
           fi
           gh release create "$TAG" "meowz-android-$TAG-full-arm64-v8a.apk" \
-            "meowz-android-$TAG-full-universal.apk" SHA256SUMS build-info.json \
+            "meowz-android-$TAG-full-universal.apk" "meowz-android-$TAG-lite-arm64-v8a.apk" \
+            "meowz-android-$TAG-ksu.apk" "meowz-android-$TAG-ksu-module.zip" SHA256SUMS build-info.json \
             --draft --verify-tag --title "$TAG" --notes-file notes.md --repo "$GITHUB_REPOSITORY"

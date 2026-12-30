@@ -9,8 +9,8 @@ git merge-base --is-ancestor "$source_sha" refs/remotes/origin/main || {
 }
 
 config=buildSrc/src/main/kotlin/Helpers.kt
-version=$(sed -n 's/^ *versionName = "\([0-9.]*\)"$/\1/p' "$config")
-version_code=$(sed -n 's/^ *versionCode = \([0-9]*\)$/\1/p' "$config")
+version=$(sed -n 's/^ *versionName = "\([0-9.]*\)"$/\1/p' "$config" | sort -u)
+version_code=$(sed -n 's/^ *versionCode = \([0-9]*\)$/\1/p' "$config" | sort -u)
 [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
 [[ "$version_code" =~ ^[1-9][0-9]*$ ]]
 test -s "fastlane/metadata/android/en-US/changelogs/$version_code.txt"
@@ -21,7 +21,7 @@ if [[ "$GITHUB_EVENT_NAME" == push ]]; then
         echo "::error::Expected tag $tag for Android version $version."
         exit 1
     }
-    for workflow in lint.yml tests.yml e2e.yml android-editions.yml; do
+    for workflow in lint.yml tests.yml e2e.yml android-editions.yml ksu.yml; do
         run=$(gh run list --workflow "$workflow" --commit "$source_sha" --event push \
             --branch main --status success --json url --jq '.[0].url // empty')
         if [[ -z "$run" ]]; then
