@@ -10,6 +10,8 @@ import tempfile
 from pathlib import Path
 from zipfile import ZipFile
 
+from android_artifact import native_libraries, properties, verify_edition_dex, ROOT
+
 
 def dex_classes(data):
     if not data.startswith(b"dex\n"):
@@ -154,6 +156,7 @@ def verify_ksu(args):
     label = "MeowZ KSU"
     prefix = b"Lio/github/bryanheby/meowz/android/"
     with ZipFile(args.apk) as apk:
+        verify_edition_dex(apk, "ksu")
         forbidden_libs = sorted(
             name for name in apk.namelist()
             if re.fullmatch(r"lib/[^/]+/(?:libmeowz[^/]*|libRustTier[^/]*)\.so", name)
@@ -237,45 +240,26 @@ def main():
     manifest = json.loads((args.bundle / "manifest.json").read_text())
     prefix = b"Lio/github/bryanheby/meowz/android/"
     with ZipFile(args.apk) as apk, tempfile.TemporaryDirectory() as directory:
-        libraries = {
-            name for name in apk.namelist()
-            if name.endswith(("/libmeowz_android_ffi.so", "/libmeowz_ffi.so"))
-        }
-        expected = {
-            f"lib/{abi}/{name}" for abi in args.abis
-            for name in ("libmeowz_android_ffi.so", "libmeowz_ffi.so")
-        }
-        require(libraries == expected, f"Unexpected APK native libraries: {libraries}")
+        verify_edition_dex(apk, "standard")
+        sdk = properties(ROOT / "gradle/rusttier-sdk.properties")
+        hosted = properties(ROOT / "gradle/rusttier-trial.properties")
+        require(hosted["revision"] == sdk["revision"], "Hosted runtime revision mismatch")
+        hosted.update({key: value for key, value in sdk.items()
+                       if key.endswith(".libRustTierOneJNI.so")})
+        native_libraries(apk, "standard", args.abis, manifest, hosted,
+                         "release" if args.release else "debug")
         require("assets/licenses/meowz/MeowZ.txt" in apk.namelist(), "Missing MeowZ notices")
         for abi in args.abis:
             adapter = Path(directory, f"adapter-{abi}.so")
             with apk.open(f"lib/{abi}/libmeowz_android_ffi.so") as source, adapter.open("wb") as target:
                 shutil.copyfileobj(source, target)
-            core = apk.read(f"lib/{abi}/libmeowz_ffi.so")
-            require(hashlib.sha256(core).hexdigest() == manifest["libraries"][abi],
-                    f"The APK has the wrong MeowZ release library for {abi}")
             elf = subprocess.check_output([args.readelf, "-W", "--dyn-syms", "-d", adapter], text=True)
             require("(NEEDED)" in elf and "[libmeowz_ffi.so]" in elf,
                     f"The Android adapter does not link the bundled engine core for {abi}")
-            for name in ("MeowzAndroidCore_nativeStartTun2Socks", "ZeroTierNative_nativeApplyZeroTier",
-                         "ZeroTierNative_nativeSetProxyForwarding", "ZeroTierNative_nativeInspectMoon",
-                         "meowz_engine_create", "meowz_zerotier_api_v1"):
+            for name in ("MeowzAndroidCore_nativeStartTun2Socks", "meowz_engine_create"):
                 require(name in elf, f"Missing Android adapter entry point for {abi}: {name}")
-        classes = {
-            name
-            for file in apk.namelist()
-            if file.startswith("classes") and file.endswith(".dex")
-            for name in dex_classes(apk.read(file))
-            if name.startswith(prefix)
-        }
-        for name in (b"core/ZeroTierNative;", b"repo/OverlaySettingsRepository;",
-                     b"ui/nav/ZeroTierDestination;", b"ui/screens/zerotier/ZeroTierScreenKt;"):
-            # R8 may inline or rename implementation classes. Full release still
-            # has to expose JNI and the navigation destination. Lite must contain
-            # none of the named ZeroTier classes in either build type.
-            stable = {b"core/ZeroTierNative;", b"ui/nav/ZeroTierDestination;"}
-            if not args.release or name in stable:
-                require(prefix + name in classes, f"Missing Full DEX class: {name.decode()}")
+            require("ZeroTierNative_native" not in elf,
+                    f"Legacy ZeroTier JNI entrypoint in fixed hosted Full adapter: {abi}")
     manifest = subprocess.check_output(
         [args.aapt, "dump", "xmltree", args.apk, "AndroidManifest.xml"], text=True)
     badging = subprocess.check_output([args.aapt, "dump", "badging", args.apk], text=True)
@@ -303,16 +287,8 @@ def main():
     for shared in ("perapp_show_system", "perapp_hide_system", "perapp_invert_visible"):
         require(f":string/{shared}:" in resources,
                 f"Missing shared per-app menu string: {shared}")
-    overlay_strings = set(re.findall(
-        r":string/((?:zt_apps_|home_proxy_forwarding)[a-z_]*|tab_zerotier):", resources,
-    ))
-    expected = {
-        "tab_zerotier", "zt_apps_title", "zt_apps_mode_all", "zt_apps_mode_allow",
-        "zt_apps_mode_exclude", "zt_apps_scope",
-        "zt_apps_none_allowed", "home_proxy_forwarding", "home_proxy_forwarding_scope",
-        "home_proxy_forwarding_requires_zt", "home_proxy_forwarding_failed",
-    }
-    require(overlay_strings == expected, f"Incorrect ZeroTier string set: {overlay_strings}")
+    require(":string/tab_rusttier:" in resources, "Missing Full RustTier navigation resource")
+    require(":string/tab_zerotier:" not in resources, "Legacy ZeroTier navigation resource in Full APK")
     print(f"{args.edition}: JNI, DEX, resources, release core, application ID, launcher and deep link verified")
 
 

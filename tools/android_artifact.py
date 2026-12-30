@@ -79,7 +79,7 @@ def native_libraries(apk, edition, abis, manifest, hosted, profile="release"):
         require(actual == set(abis), f"Unexpected APK ABI set: {sorted(actual)}")
     for abi in actual:
         names = {name.split("/")[2] for name in digests if name.startswith(f"lib/{abi}/")}
-        required = set() if edition == "ksu" else CORE_LIBS
+        required = set() if edition == "ksu" else set(CORE_LIBS)
         if edition == "standard":
             required.add("libRustTierOneJNI.so")
             if abi == "arm64-v8a":
