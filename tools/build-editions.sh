@@ -5,20 +5,19 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 profile=${1:-debug}
 edition=${2:-standard}
 usage() {
-    echo "Usage: $0 [debug|release] [standard|lite|ksu|rusttier] [Gradle options...]" >&2
+    echo "Usage: $0 [debug|release] [standard|lite|ksu] [Gradle options...]" >&2
     exit 2
 }
 [[ "$profile" == debug || "$profile" == release ]] || usage
 if (( $# >= 2 )); then shift 2; else set --; fi
 case "$edition" in
-    standard) flavor=standard; flags=(-PZEROTIER=true -PRUSTTIER_PRIVATE_TRIAL=false -PTARGET_ABI=arm64) ;;
+    standard) flavor=standard; flags=(-PTARGET_ABI=arm64) ;;
     lite)
         [[ "$profile" == release ]] || { echo "Lite requires the shrunk Release build" >&2; exit 2; }
         flavor=standard
-        flags=(-PMEOWZ_LITE_PACKAGE=true -PZEROTIER=false -PRUSTTIER_PRIVATE_TRIAL=false -PTARGET_ABI=arm64)
+        flags=(-PMEOWZ_LITE_PACKAGE=true -PTARGET_ABI=arm64)
         ;;
-    rusttier) flavor=standard; flags=(-PZEROTIER=false -PRUSTTIER_PRIVATE_TRIAL=true -PTARGET_ABI=arm64) ;;
-    ksu) flavor=ksu; flags=(-PRUSTTIER_PRIVATE_TRIAL=false) ;;
+    ksu) flavor=ksu; flags=() ;;
     *) usage ;;
 esac
 variant="${flavor}${profile^}"

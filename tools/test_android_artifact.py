@@ -98,13 +98,13 @@ class AndroidArtifactTest(unittest.TestCase):
                 self.check_bridge(refs | sdk)
 
     def check_bridge(self, refs):
-        bridge = artifact.trial_bridge_identity()
+        bridge = artifact.hosted_bridge_identity()
         self.assertEqual(bridge["comparisonCommit"], refs["rusttierMain"])
         self.assertEqual(bridge["comparisonSdkTree"], refs["rusttierAndroidSdkTree"])
         self.assertEqual(bridge["hostedSessionSha256"], refs["rusttierReferenceBridge"])
         with patch.object(artifact, "properties", return_value=refs | {"rusttierReferenceBridge": "0" * 64}):
             with self.assertRaisesRegex(ValueError, "Unreviewed"):
-                artifact.trial_bridge_identity()
+                artifact.hosted_bridge_identity()
 
     def test_missing_wrong_abi_or_replaced_jni_is_rejected(self):
         elf = b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00"
@@ -116,7 +116,7 @@ class AndroidArtifactTest(unittest.TestCase):
             with ZipFile(io.BytesIO(), "w") as apk:
                 for name, binary in values.items():
                     apk.writestr(f"lib/arm64-v8a/{name}", binary)
-                return artifact.native_libraries(apk, "rusttier", ["arm64-v8a"], manifest, trial)
+                return artifact.native_libraries(apk, "standard", ["arm64-v8a"], manifest, trial)
 
         self.assertEqual(len(check(records)), 4)
         for name in artifact.RT_LIBS:

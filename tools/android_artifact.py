@@ -63,7 +63,7 @@ def select_apk(directory, variant, package):
     return apk, item
 
 
-def native_libraries(apk, edition, abis, manifest, trial):
+def native_libraries(apk, edition, abis, manifest, hosted, profile="release"):
     digests = {}
     for name in apk.namelist():
         if not name.startswith("lib/") or not name.endswith(".so"):
@@ -80,26 +80,32 @@ def native_libraries(apk, edition, abis, manifest, trial):
     for abi in actual:
         names = {name.split("/")[2] for name in digests if name.startswith(f"lib/{abi}/")}
         required = set() if edition == "ksu" else CORE_LIBS
-        if edition == "rusttier":
-            required = required | RT_LIBS
+        if edition == "standard":
+            required.add("libRustTierOneJNI.so")
+            if abi == "arm64-v8a":
+                required.add("libmeowz_hosted_ordinary.so")
+            else:
+                require(abi == "x86_64" and profile == "debug",
+                        "Full release requires the admitted ARM64 hosted runtime")
+
         require(names & (RT_LIBS | CORE_LIBS) == required, f"Missing or unexpected VPN library for {abi}")
         if edition != "ksu":
             require(digests[f"lib/{abi}/libmeowz_ffi.so"] == manifest["libraries"][abi],
                     f"MeowZ library does not match the verified bundle for {abi}")
-        if edition == "rusttier":
-            for lib in RT_LIBS:
-                require(digests[f"lib/{abi}/{lib}"] == trial.get(f"{abi}.{lib}"),
-                        f"Unapproved trial binary: {abi}/{lib}")
+        if edition == "standard":
+            for lib in required & RT_LIBS:
+                require(digests[f"lib/{abi}/{lib}"] == hosted.get(f"{abi}.{lib}"),
+                        f"Unapproved hosted binary: {abi}/{lib}")
     return digests
 
 
-def trial_bridge_identity():
+def hosted_bridge_identity(abi="arm64-v8a"):
     # Recheck the exact ZIP and Maven files that Gradle resolved. Reading a
     # checked-out Kotlin file would say nothing about the distributed AAR.
     from prepare_rusttier_sdk import BRIDGE, prepare
     reference = properties(ROOT / "gradle/android-upstreams.properties")
     sdk = properties(ROOT / "gradle/rusttier-sdk.properties")
-    repo = prepare("arm64-v8a")
+    repo = prepare(abi)
     version = sdk["sdkVersion"]
     base = repo / "org/rusttier/rusttier-android-sdk" / version
     with ZipFile(base / f"rusttier-android-sdk-{version}-sources.jar") as archive:
@@ -107,15 +113,15 @@ def trial_bridge_identity():
     require(digest == reference["rusttierReferenceBridge"], "Unreviewed RustTier hosted session source")
     return {"comparisonCommit": reference["rusttierMain"],
             "comparisonSdkTree": reference["rusttierAndroidSdkTree"],
-            "sdkZipSha256": sdk["arm64-v8a.zipSha256"],
+            "sdkZipSha256": sdk[f"{abi}.zipSha256"],
             "sdkReleaseTag": sdk["releaseTag"],
             "hostedSessionSha256": digest}
 
 
-def trial_identity(apk, pins):
+def hosted_identity(apk, pins):
     sdk = properties(ROOT / "gradle/rusttier-sdk.properties")
     require(all(pins[key] == sdk[key] for key in ("revision", "sdkVersion", "arm64-v8a.libRustTierOneJNI.so")),
-            "Trial and Kotlin SDK pins differ")
+            "Hosted runtime and Kotlin SDK pins differ")
     require(pins["revision"] == properties(ROOT / "gradle/android-upstreams.properties")["rusttierMain"],
             "The Kotlin SDK and Hosted JNI must come from the same revision")
     package = "io/github/bryanheby/meowz/android"
@@ -161,24 +167,38 @@ def write_json(path, data):
     os.replace(tmp.name, path)
 
 
-def verify_lite_dex(apk):
-    overlay_types = (
-        b"Lorg/rusttier/",
-        b"/ui/nav/RustTierUiDestination",
-        b"/ui/nav/ZeroTierDestination",
-        b"/core/ZeroTierNative;",
-    )
+LEGACY_TYPES = (
+    b"/ui/nav/ZeroTierDestination", b"/ui/screens/zerotier/",
+    b"/core/ZeroTierNative", b"/repo/OverlaySettingsRepository",
+    b"/repo/OverlayAppRepository",
+)
+HOSTED_TYPES = (b"Lorg/rusttier/", b"/ui/nav/RustTierUiDestination",
+                b"/bg/HostedOrdinaryLane")
+def verify_edition_dex(apk, edition):
+    dexes = []
     for name in apk.namelist():
         if re.fullmatch(r"classes\d*\.dex", name):
             dex = apk.read(name)
-            require(not any(marker in dex for marker in overlay_types), f"Overlay code or references in Lite DEX: {name}")
+            dexes.append(dex)
+            require(not any(marker in dex for marker in LEGACY_TYPES),
+                    f"Legacy ZeroTier class or reference in {edition} DEX: {name}")
+            if edition != "standard":
+                require(not any(marker in dex for marker in HOSTED_TYPES),
+                        f"Hosted networking code or references in {edition} DEX: {name}")
+    if edition == "standard":
+        for marker in HOSTED_TYPES[:2]:
+            require(any(marker in dex for dex in dexes),
+                    f"Missing hosted Full SDK/navigation type: {marker.decode()}")
+
+def verify_lite_dex(apk):
+    verify_edition_dex(apk, "lite")
 
 
 def verify(args):
     variant = variant_name(args.edition, args.profile)
     apk, item = select_apk(args.directory, variant, args.package)
     digest = sha(apk.read_bytes())
-    manifest, trial = {}, {}
+    manifest, hosted = {}, {}
     receipt = {"variant": variant, "edition": args.edition, "package": args.package,
                "versionName": args.version_name, "versionCode": args.version_code, "outputFile": apk.name,
                "invocation": args.invocation, "sha256": digest,
@@ -189,20 +209,23 @@ def verify(args):
         pin = properties(ROOT / "gradle" / args.bundle_pin)
         require(pin["releaseTag"].removeprefix("v") == manifest["kernel_version"], "Kernel version mismatch")
         receipt.update(kernel=pin, kernelCommit=manifest["kernel_commit"], cargoProfile=args.cargo_profile,
-                       targetAbis=args.abis, zerotier=args.edition == "standard")
+                       targetAbis=args.abis, rusttierHosted=args.edition == "standard")
     with ZipFile(apk) as archive:
+        verify_edition_dex(archive, args.edition)
         if args.edition == "lite":
-            verify_lite_dex(archive)
             resources = subprocess.check_output([args.build_tools / "aapt", "dump", "--values", "resources", apk],
                                                 text=True)
             require(not re.search(r"\(string\d+\)[^\n]*(?:RustTier|ZeroTier)", resources, re.I),
                     "Overlay wording in Lite resources")
-        if args.edition == "rusttier":
-            trial = properties(ROOT / "gradle/rusttier-trial.properties")
-            trial_identity(archive, trial)
-            receipt["rusttier"] = trial
-            receipt["rusttierKotlin"] = trial_bridge_identity()
-        receipt["nativeSha256"] = native_libraries(archive, args.edition, args.abis, manifest, trial)
+        if args.edition == "standard":
+            hosted = properties(ROOT / "gradle/rusttier-trial.properties")
+            sdk = properties(ROOT / "gradle/rusttier-sdk.properties")
+            require(hosted["revision"] == sdk["revision"], "Hosted and SDK revision differ")
+            hosted.update({k: v for k, v in sdk.items() if k.endswith(".libRustTierOneJNI.so")})
+            hosted_identity(archive, hosted)
+            receipt["rusttier"] = hosted
+            receipt["rusttierKotlin"] = {abi: hosted_bridge_identity(abi) for abi in args.abis}
+        receipt["nativeSha256"] = native_libraries(archive, args.edition, args.abis, manifest, hosted, args.profile)
     require(sha(apk.read_bytes()) == digest, "APK changed during verification")
     write_json(args.receipt, receipt)
     print(f"Verified {variant} {args.edition} {digest} -> {args.receipt}")
@@ -222,7 +245,7 @@ def stage(args):
                 "The requested arm64 Cargo build was not verified")
     require(sha(apk.read_bytes()) == receipt["sha256"], "APK changed after verification")
     brand = {"standard": "full-arm64-v8a", "lite": "lite-arm64-v8a",
-             "rusttier": "rusttier-arm64-v8a", "ksu": "ksu"}[args.edition]
+             "ksu": "ksu"}[args.edition]
     suffix = "" if receipt["certificatesSha256"] else "-unsigned"
     args.output.mkdir(exist_ok=True, parents=True)
     target = args.output / f"meowz-android-{brand}-{args.profile}{suffix}.apk"
@@ -238,7 +261,7 @@ def stage(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("stage", "verify"))
-    parser.add_argument("--edition", choices=("standard", "lite", "rusttier", "ksu"), required=True)
+    parser.add_argument("--edition", choices=("standard", "lite", "ksu"), required=True)
     parser.add_argument("--profile", choices=("debug", "release", "playRelease"), required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--directory", type=Path, required=True)

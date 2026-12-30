@@ -44,7 +44,7 @@ def prepare(ordinary, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ordinary", type=Path, help=ORDINARY)
-    parser.add_argument("output", type=Path, help="JNI root for -PRTO_TRIAL_JNI")
+    parser.add_argument("output", type=Path, help="JNI root for -PRUSTTIER_HOSTED_JNI")
     args = parser.parse_args()
     prepare(args.ordinary, args.output)
-    print(f"-PRTO_TRIAL_JNI={args.output.resolve()}")
+    print(f"-PRUSTTIER_HOSTED_JNI={args.output.resolve()}")
