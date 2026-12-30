@@ -902,6 +902,12 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             }
         }
         val appCapture = hostedInventoryCapture(appPolicy.proxy, appPolicy.rustTier, hostedAppInventory(this))
+        fun captureSummary(capture: VpnAppCapture?): String = capture?.let {
+            val mode = it.mode.takeIf { value -> value in setOf("all", "allow", "exclude") } ?: "unknown"
+            "$mode:${it.packages.size}"
+        } ?: "off"
+        android.util.Log.i("MeowzSharedVpn", "effectiveCapture proxy=${captureSummary(appCapture.proxy)}" +
+            " rt=${captureSummary(appCapture.rustTier)} direct=${appCapture.needsOrdinaryDirect}")
         appCapture.emptyScope()?.let { throw HostedFailure(it.channel, it.code) }
         // Public SDK direct forwarding is not yet available; retain the saved rules.
         if (appCapture.needsOrdinaryDirect) throw HostedFailure(

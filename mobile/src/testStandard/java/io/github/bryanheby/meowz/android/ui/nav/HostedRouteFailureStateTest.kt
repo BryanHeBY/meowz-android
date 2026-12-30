@@ -1,5 +1,6 @@
 package io.github.bryanheby.meowz.android.ui.nav
 
+import io.github.bryanheby.meowz.android.aidl.HostedVpnModeState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -18,6 +19,16 @@ class HostedRouteFailureStateTest {
         assertEquals(pending, state.decorateOffline(pending) { it })
         state.clear()
         assertNull(state.decorateOffline(ConnectionState()) { it }.error)
+    }
+
+    @Test fun diagnosticIncludesOnlyFixedChannelBooleans() {
+        val state = HostedRouteFailureState()
+        val mode = HostedVpnModeState(5, false, true, false, false, "Rejected", null,
+            "native_route_ack_rejected", proxyAppPolicy = "secret-app-policy")
+        assertEquals("native_route_ack_rejected; proxy=0/0; rt=1/0",
+            state.remember("native_route_ack_rejected", mode))
+        assertEquals("native_route_ack_rejected; proxy=0/0; rt=1/0",
+            state.decorateOffline(ConnectionState()) { it }.error)
     }
 
     @Test fun arbitraryInputCanNeverBeShownAsDiagnosticCode() {

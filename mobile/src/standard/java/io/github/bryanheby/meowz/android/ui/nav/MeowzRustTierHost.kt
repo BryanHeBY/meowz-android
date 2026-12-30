@@ -155,7 +155,15 @@ internal fun safeHostedRouteFailureCode(code: String): String = when (code) {
 internal class HostedRouteFailureState {
     private val code = AtomicReference<String?>(null)
 
-    fun remember(raw: String): String = safeHostedRouteFailureCode(raw).also(code::set)
+    fun remember(raw: String, mode: HostedVpnModeState? = null): String {
+        val safe = safeHostedRouteFailureCode(raw)
+        val detail = mode?.let {
+            "$safe; proxy=${if (it.desiredProxy) 1 else 0}/${if (it.actualProxy) 1 else 0}" +
+                "; rt=${if (it.desiredRustTier) 1 else 0}/${if (it.actualRustTier) 1 else 0}"
+        } ?: safe
+        code.set(detail)
+        return detail
+    }
     fun clear() = code.set(null)
 
     fun decorateOffline(state: ConnectionState, format: (String) -> String): ConnectionState {
@@ -608,7 +616,7 @@ class MeowzRustTierHost(
                         if (pending != null && (hosted.reviewId != pending.reviewId ||
                             !pendingJoin.compareAndSet(pending, null))) return@collect
                         if (failureCode != "superseded") {
-                            val safeCode = lastRouteFailure.remember(failureCode)
+                            val safeCode = lastRouteFailure.remember(failureCode, hosted)
                             _uiMessages.tryEmit(appContext.getString(R.string.rt_hosted_connect_failed, safeCode))
                         }
                         _connection.value = offlineConnection()
