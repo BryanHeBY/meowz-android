@@ -216,7 +216,7 @@ androidComponents.onVariants { variant ->
     val invocation = providers.gradleProperty("MEOWZ_APK_INVOCATION").orElse("gradle")
     val cargoProfile = providers.gradleProperty("CARGO_PROFILE").orElse(currentFlavor)
     val abis = targetAndroidAbi?.let { listOf(it) } ?: if (rustTierHosted) listOf("arm64-v8a", "x86_64") else listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
-    val pin = if (providers.gradleProperty("MEOWZ_LOCAL_ARM64_BUNDLE").orNull == "true")
+    val pin = providers.gradleProperty("MEOWZ_SOURCE_BUNDLE_PIN").orNull ?: if (providers.gradleProperty("MEOWZ_LOCAL_ARM64_BUNDLE").orNull == "true")
         "meowz-android-arm64-preview.properties" else "meowz-android-bundle.properties"
     val applicationId = variant.applicationId
     val code = output.versionCode

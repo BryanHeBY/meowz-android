@@ -27,10 +27,26 @@ require(!arm64CorePreview || targetAndroidAbi == "arm64-v8a") {
     "The local MeowZ Full preview requires -PTARGET_ABI=arm64"
 }
 
+val sourceBundlePin = providers.gradleProperty("MEOWZ_SOURCE_BUNDLE_PIN").orNull
+require(!arm64CorePreview || sourceBundlePin == null) { "Choose one Core source pin" }
+val sourcePin = sourceBundlePin?.let { rootProject.file(it) }
 val pinFile = if (arm64CorePreview) "meowz-android-arm64-preview.properties" else "meowz-android-bundle.properties"
 val meowzBundlePin = providers.fileContents(
-    rootProject.layout.projectDirectory.file("gradle/$pinFile"),
+    sourcePin?.let { rootProject.layout.file(providers.provider { it }).get() }
+        ?: rootProject.layout.projectDirectory.file("gradle/$pinFile"),
 ).asText.map { raw -> Properties().apply { raw.reader().use { load(it) } } }
+val sourceAbi = if (sourcePin != null) meowzBundlePin.get().let { pin ->
+    val upstream = Properties().apply {
+        rootProject.file("gradle/android-upstreams.properties").reader().use { load(it) }
+    }
+    require(pin.stringPropertyNames() == setOf("releaseTag", "kernelCommit", "archiveSha256", "abi"))
+    require(pin.getProperty("kernelCommit") == upstream.getProperty("meowzDev"))
+    require(pin.getProperty("archiveSha256").matches(Regex("[0-9a-f]{64}")))
+    require(pin.getProperty("abi") in listOf("arm64-v8a", "x86_64") &&
+        pin.getProperty("abi") == targetAndroidAbi)
+    require(providers.gradleProperty("MEOWZ_ANDROID_ZIP").isPresent)
+    pin.getProperty("abi")
+} else null
 
 val prepareMeowz = tasks.register<PrepareMeowzAndroidBundle>("prepareMeowzAndroidBundle") {
     group = "build setup"
@@ -38,9 +54,10 @@ val prepareMeowz = tasks.register<PrepareMeowzAndroidBundle>("prepareMeowzAndroi
     releaseTag.set(meowzBundlePin.map { it.getProperty("releaseTag") })
     archiveSha256.set(meowzBundlePin.map { it.getProperty("archiveSha256") })
     arm64Preview.set(arm64CorePreview)
-    if (arm64CorePreview) {
+    if (arm64CorePreview || sourceAbi != null) {
         kernelCommit.set(meowzBundlePin.map { it.getProperty("kernelCommit") })
     }
+    if (sourceAbi != null) sourceBundleAbi.set(sourceAbi)
     localArchive.set(layout.file(providers.gradleProperty("MEOWZ_ANDROID_ZIP").map { rootProject.file(it) }))
     bundleDirectory.set(layout.buildDirectory.dir("meowz/android-bundle"))
 }
