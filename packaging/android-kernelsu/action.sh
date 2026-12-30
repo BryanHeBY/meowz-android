@@ -4,6 +4,14 @@
 MODDIR=${0%/*}
 . "$MODDIR/common.sh"
 
+if du_managed; then
+    echo "MeowZ lifecycle is managed by DroidUnit. Use the DU manager to start/stop the service."
+    exit 0
+elif du_mode_declared; then
+    echo "Invalid MeowZ duManaged marker; refusing lifecycle action" >&2
+    exit 1
+fi
+
 if ! pid_file_alive "$SUPERVISOR_PID_FILE" && ! pid_file_alive "$DAEMON_PID_FILE"; then
     echo "meowz-daemon is not running; launching supervisor..."
     sh "$MODDIR/service.sh" >/dev/null 2>&1 &

@@ -4,6 +4,13 @@
 MODDIR=${0%/*}
 . "$MODDIR/common.sh"
 
+if du_managed; then
+    exec /system/bin/sh "$MODDIR/du-substrate.sh"
+elif du_mode_declared; then
+    echo "Invalid MeowZ duManaged marker; refusing lifecycle action" >&2
+    exit 1
+fi
+
 umask 077
 mkdir -p "$DATA_DIR/logs" || exit 1
 lock_supervisor || exit 1

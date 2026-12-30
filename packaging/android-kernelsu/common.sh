@@ -172,3 +172,24 @@ rotate_log() {
         mv -f "$DAEMON_LOG" "${DAEMON_LOG}.1" 2>/dev/null || true
     fi
 }
+
+# Exact opt-in. A malformed/missing thin marker never falls through to the
+# standalone daemon supervisor (the standalone ZIP omits du-substrate.sh).
+du_managed() {
+    [ -f "$MODDIR/module.prop" ] && [ ! -L "$MODDIR/module.prop" ] &&
+        awk -F= '
+            {k=$1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)}
+            tolower(k)=="dumanaged" {n++; if ($0=="duManaged=1") valid++}
+            END {exit !(n==1 && valid==1)}
+        ' "$MODDIR/module.prop"
+}
+
+du_mode_declared() {
+    [ -e "$MODDIR/du-substrate.sh" ] || [ -L "$MODDIR/du-substrate.sh" ] ||
+        { [ -f "$MODDIR/module.prop" ] && [ ! -L "$MODDIR/module.prop" ] &&
+          awk -F= '
+            {k=$1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)}
+            tolower(k)=="dumanaged" {found=1}
+            END {exit !found}
+          ' "$MODDIR/module.prop"; }
+}

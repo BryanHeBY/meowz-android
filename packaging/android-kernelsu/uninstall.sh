@@ -4,6 +4,20 @@
 MODDIR=${0%/*}
 . "$MODDIR/common.sh"
 
+if du_managed; then
+    . "$MODDIR/du-readiness.sh"
+    # Never stop a DU-owned service or purge shared state from KSU.
+    du_invalidate_readiness /data/local/droidunit 0 || exit 1
+    if pid_file_alive "$DAEMON_PID_FILE" || pid_file_alive "$SUPERVISOR_PID_FILE"; then
+        echo "Stop MeowZ in DroidUnit before removing its native substrate." >&2
+        exit 1
+    fi
+    exit 0
+elif du_mode_declared; then
+    echo "Invalid MeowZ duManaged marker; refusing lifecycle action" >&2
+    exit 1
+fi
+
 [ -d "$DATA_DIR" ] || exit 0
 [ ! -L "$DATA_DIR" ] || exit 1
 stop_pid_file "$SUPERVISOR_PID_FILE" || exit 1
