@@ -37,13 +37,24 @@ curl --fail --silent --show-error --location --retry 3 \
 printf '%s  %s\n' 83b71181fb62b4fe8f26067a9321448572e7a43bd04ff6c7f54a24c33698f16d "$work/$cmake_archive" | sha256sum -c
 tar -xzf "$work/$cmake_archive" -C "$work"
 export PATH="$work/${cmake_archive%.tar.gz}/bin:$PATH"
-rustup target add "$target"
 git init -q "$work/core"
 git -C "$work/core" fetch --depth=1 https://github.com/BryanHeBY/MeowZ.git "$commit"
 git -C "$work/core" checkout --detach FETCH_HEAD
 [[ $(git -C "$work/core" rev-parse HEAD) == "$commit" ]]
 export CARGO_TARGET_DIR="$work/target"
-(cd "$work/core" && bash scripts/release/build-android-ffi.sh "$abi" "$work/incoming")
+(
+    cd "$work/core"
+    # Core has its own pinned rust-toolchain. Install the Android target for
+    # that toolchain, not the Android repository's active runner toolchain.
+    rustup target add "$target"
+    rustc --version
+    target_libdir=$(rustc --print target-libdir --target "$target")
+    if ! compgen -G "$target_libdir/libcore-*.rlib" >/dev/null; then
+        printf 'Pinned Core toolchain has no libcore for %s in %s\n' "$target" "$target_libdir" >&2
+        exit 1
+    fi
+    bash scripts/release/build-android-ffi.sh "$abi" "$work/incoming"
+)
 python3 tools/package_meowz_arm64.py --meowz "$work/core" --commit "$commit" \
     --ndk "$ndk" --abi "$abi" --source-pin "$work/incoming" "$out" > "$out/source-pin.properties"
 archive=$(find "$out" -maxdepth 1 -name 'meowz-android-ffi-*.zip' -type f)
