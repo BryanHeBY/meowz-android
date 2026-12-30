@@ -26,7 +26,8 @@ abstract class PrepareMeowzAndroidBundle : DefaultTask() {
     @get:Input abstract val releaseTag: Property<String>
     @get:Input abstract val archiveSha256: Property<String>
     @get:Input abstract val arm64Preview: Property<Boolean>
-    @get:Input @get:Optional abstract val kernelCommit: Property<String>\n    @get:Input @get:Optional abstract val sourceBundleAbi: Property<String>
+    @get:Input @get:Optional abstract val kernelCommit: Property<String>
+    @get:Input @get:Optional abstract val sourceBundleAbi: Property<String>
 
     @get:InputFile
     @get:Optional
@@ -41,11 +42,13 @@ abstract class PrepareMeowzAndroidBundle : DefaultTask() {
     @TaskAction
     fun prepare() {
         val tag = releaseTag.get()
-        val preview = arm64Preview.get()\n        val sourceAbi = sourceBundleAbi.orNull\n        val singleAbi = preview || sourceAbi != null
+        val preview = arm64Preview.get()
+        val sourceAbi = sourceBundleAbi.orNull
+        val singleAbi = preview || sourceAbi != null
         val suffix = if (preview) "full-arm64.zip" else "full.zip"
         val asset = "meowz-android-ffi-$tag-$suffix"
         val local = localArchive.asFile.orNull
-        require(!singleAbi || local != null) { "An exact local Core ARM64 archive is required" }
+        require(!singleAbi || local != null) { "An exact local Core single-ABI archive is required" }
         val libraries = if (singleAbi) listOf(sourceAbi ?: "arm64-v8a") else listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
         val required = bundleFiles + libraries.map { "jniLibs/$it/libmeowz_ffi.so" } +
             if (singleAbi) listOf("include/meowz_scoped_dns_ffi.h") else emptyList()
@@ -65,7 +68,7 @@ abstract class PrepareMeowzAndroidBundle : DefaultTask() {
             ZipFile(archive).use { zip ->
                 if (singleAbi) {
                     val entries = zip.entries().asSequence().filterNot { it.isDirectory }.map { it.name }.toList()
-                    check(entries.sorted() == required.sorted()) { "Unexpected MeowZ ARM64 preview entries" }
+                    check(entries.sorted() == required.sorted()) { "Unexpected MeowZ single-ABI source bundle entries" }
                 }
                 for (path in required) {
                     val entry = zip.getEntry(path)?.takeUnless { it.isDirectory }
@@ -85,7 +88,7 @@ abstract class PrepareMeowzAndroidBundle : DefaultTask() {
                     manifest["abis"] == libraries && manifest["libraries"] == mapOf(
                         libraries.single() to sha256(extracted.resolve("jniLibs/${libraries.single()}/libmeowz_ffi.so")),
                     )
-                ) { "MeowZ ARM64 preview identity or library digest does not match the pin" }
+                ) { "MeowZ single-ABI bundle identity or library digest does not match the pin" }
             }
             fileSystem.sync {
                 from(extracted)
