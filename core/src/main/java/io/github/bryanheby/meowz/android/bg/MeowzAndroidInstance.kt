@@ -203,7 +203,7 @@ class MeowzAndroidInstance(profile: ClashProfile) {
         val routeMode = RouteModeStore.default.load()?.wire.orEmpty()
         // Read the global switch even when recovering a profile. A rollback
         // must not restore an old enabled preference after the user turned it off.
-        val captivePortal = if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) CaptivePortalConfig()
+        val captivePortal = if (BuildConfig.RUSTTIER_HOSTED) CaptivePortalConfig()
             else CaptivePortalStore.forContext(context).load()
         val capability = mintCredential()
         // Before the start, so the traffic ledger counts days in the

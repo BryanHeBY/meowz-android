@@ -76,7 +76,7 @@ open class VpnTileService : TileService() {
         val tile = qsTile ?: return
         val look = tileLook(state)
         tile.state = look.tileState
-        tile.label = getString(if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && tileTap(state) == TileTap.Stop)
+        tile.label = getString(if (BuildConfig.RUSTTIER_HOSTED && tileTap(state) == TileTap.Stop)
             R.string.tile_stop_shared_vpn else R.string.tile_label)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) tile.subtitle = getString(look.subtitle)
         tile.updateTile()

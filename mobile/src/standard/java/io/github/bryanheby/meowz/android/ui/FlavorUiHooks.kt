@@ -106,14 +106,14 @@ internal object FlavorUiHooks {
 
     @StringRes
     fun appTitleRes(): Int =
-        if (BuildConfig.ZEROTIER || BuildConfig.RUSTTIER_PRIVATE_TRIAL) R.string.app_name
+        if (BuildConfig.ZEROTIER || BuildConfig.RUSTTIER_HOSTED) R.string.app_name
         else R.string.app_name_lite
 
     fun noProxyProfileMessage(context: Context): String =
         context.getString(io.github.bryanheby.meowz.android.core.R.string.vpn_start_select_profile)
 
     fun extraTabs(): List<TabDestination> = buildList {
-        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+        if (BuildConfig.RUSTTIER_HOSTED) {
             add(TabDestination(RustTierUiDestination, R.string.tab_rusttier, Icons.Filled.Hub, "tab_zerotier"))
         } else {
             ZeroTierUi.tab?.let(::add)
@@ -125,12 +125,12 @@ internal object FlavorUiHooks {
         get() = ZeroTierUi.forwardingError
 
     val zeroTierTabDest get() = ZeroTierUi.tab?.dest
-    val rustTierTabDest: Dest? get() = if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) RustTierUiDestination else null
+    val rustTierTabDest: Dest? get() = if (BuildConfig.RUSTTIER_HOSTED) RustTierUiDestination else null
 
     @Composable
     fun ObserveFlavorHost(snackbarHost: SnackbarHostState) {
         val context = LocalContext.current
-        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+        if (BuildConfig.RUSTTIER_HOSTED) {
             val host = rustTierHost(context)
             ObserveMeowzRustTier(host)
             LaunchedEffect(host) {
@@ -143,7 +143,7 @@ internal object FlavorUiHooks {
         snackbarHost: SnackbarHostState,
         bottomBar: @Composable () -> Unit,
     ) {
-        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+        if (BuildConfig.RUSTTIER_HOSTED) {
             composable<RustTierUiDestination> {
                 val context = LocalContext.current
                 val host = rustTierHost(context)
@@ -237,7 +237,7 @@ internal object FlavorUiHooks {
         onOpenZeroTier: () -> Unit,
         onOpenRustTier: (() -> Unit)?,
     ) {
-        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && onOpenRustTier != null) {
+        if (BuildConfig.RUSTTIER_HOSTED && onOpenRustTier != null) {
             item { LegacyRustTierSummary(onOpen = onOpenRustTier) }
         } else {
             ZeroTierUi.addHomeSummary(this, onOpenZeroTier)

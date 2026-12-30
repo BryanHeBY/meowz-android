@@ -198,7 +198,7 @@ private fun StatusCard(
 ) {
     val colors = MaterialTheme.meowzAndroid
     val proxyStateKnown = state.state != ServiceState.Idle
-    val proxyAppearsOn = if (BuildConfig.RUSTTIER_PRIVATE_TRIAL)
+    val proxyAppearsOn = if (BuildConfig.RUSTTIER_HOSTED)
         state.isConnected && state.proxyForwarding else state.isConnected || state.state == ServiceState.Stopping
     val recovering = state.isConnected && state.proxyRecovering
     val label = stringResource(

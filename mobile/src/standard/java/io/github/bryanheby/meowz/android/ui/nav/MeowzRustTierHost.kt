@@ -118,7 +118,7 @@ internal fun hostedPeerObservation(state: String?, readAt: Long?, observed: Bool
 
 @Composable
 internal fun ObserveMeowzRustTier(host: MeowzRustTierHost) {
-    if (!BuildConfig.RUSTTIER_PRIVATE_TRIAL) return
+    if (!BuildConfig.RUSTTIER_HOSTED) return
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle, host) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -300,7 +300,7 @@ class MeowzRustTierHost(
         supportsSpeedResponderToggle = false,
         supportsPeerSpeedTest = false,
         supportsMoonSpeedTest = true,
-        supportsMoonFileImport = BuildConfig.RUSTTIER_PRIVATE_TRIAL &&
+        supportsMoonFileImport = BuildConfig.RUSTTIER_HOSTED &&
             Build.VERSION.SDK_INT >= 33 && RustTierHostedSession.supportsMoonFileImport,
         supportsPeerIpRequest = false,
         supportsOidcSignIn = false,

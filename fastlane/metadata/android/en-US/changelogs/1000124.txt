@@ -1,0 +1,1 @@
+Use the RustTier SDK UI and hosted runtime as the default Full edition. Remove the legacy in-house overlay screens; keep Lite and KSU separate.

@@ -10,26 +10,15 @@ plugins {
 
 setupApp()
 
-val withZeroTier = zerotierEnabled
-val privateRustTierTrial = providers.gradleProperty("RUSTTIER_PRIVATE_TRIAL").orElse("false").get().toBooleanStrict()
-require(!privateRustTierTrial || !withZeroTier) { "The private RustTier trial requires -PZEROTIER=false" }
-val coexistTest = providers.gradleProperty("MEOWZ_COEXIST_TEST").orElse("false").map {
-    it.toBooleanStrictOrNull() ?: throw GradleException("MEOWZ_COEXIST_TEST must be true or false")
-}.get()
-check(!coexistTest || withZeroTier) { "MEOWZ_COEXIST_TEST requires the Full edition" }
-val parallelTrial = providers.gradleProperty("MEOWZ_PARALLEL_TRIAL").orElse("false").map {
-    it.toBooleanStrictOrNull() ?: throw GradleException("MEOWZ_PARALLEL_TRIAL must be true or false")
-}.get()
-check(!parallelTrial || coexistTest) { "MEOWZ_PARALLEL_TRIAL requires MEOWZ_COEXIST_TEST" }
-val litePackage = providers.gradleProperty("MEOWZ_LITE_PACKAGE").orElse("false").get().toBooleanStrict()
-require(!litePackage || (!withZeroTier && !privateRustTierTrial && !coexistTest)) {
-    "MEOWZ_LITE_PACKAGE requires ZEROTIER=false and RUSTTIER_PRIVATE_TRIAL=false"
-}
+// Standard is always the RT-hosted Full product. Lite is the explicit
+// overlay-free edition; KSU has its own separate backend flavor.
+val litePackage = meowzLitePackage
+val rustTierHosted = !litePackage
 
 // google-services.json is a CI secret that is not exposed to fork PRs. Apply the
 // Firebase plugins only when it exists so fork/CI builds still configure; the
 // Firebase SDKs no-op at runtime without a google_app_id.
-if (!litePackage && !coexistTest && withZeroTier && file("google-services.json").exists()) {
+if (!litePackage && file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
     apply(plugin = "com.google.firebase.crashlytics")
 } else {
@@ -66,25 +55,21 @@ android {
         create("standard") {
             dimension = "backend"
             buildConfigField("boolean", "KSU_DAEMON", "false")
-            buildConfigField("boolean", "ZEROTIER", withZeroTier.toString())
-            buildConfigField("boolean", "RUSTTIER_PRIVATE_TRIAL", privateRustTierTrial.toString())
-            if (privateRustTierTrial) {
-                providers.gradleProperty("MEOWZ_TRIAL_VERSION_CODE").orNull?.let { expected ->
-                    require(expected.toIntOrNull() == defaultConfig.versionCode) {
-                        "MEOWZ_TRIAL_VERSION_CODE must match the shared Android versionCode (${defaultConfig.versionCode})"
-                    }
-                }
-            } else if (litePackage || !withZeroTier) {
+            buildConfigField("boolean", "ZEROTIER", "false")
+            buildConfigField("boolean", "RUSTTIER_HOSTED", rustTierHosted.toString())
+            if (litePackage) {
                 applicationIdSuffix = ".lite"
                 versionNameSuffix = "-lite"
             }
-            manifestPlaceholders["appLabel"] =
-                if (litePackage || (!withZeroTier && !privateRustTierTrial)) "@string/app_name_lite" else "@string/app_name"
-            manifestPlaceholders["allowBackup"] = (!privateRustTierTrial).toString()
+            manifestPlaceholders["appLabel"] = if (litePackage) "@string/app_name_lite" else "@string/app_name"
+            manifestPlaceholders["allowBackup"] = litePackage.toString()
             manifestPlaceholders["subscriptionClashScheme"] = "clash"
             manifestPlaceholders["subscriptionClashMetaScheme"] = "clashmeta"
             manifestPlaceholders["analyticsEnabled"] = "false"
-            targetAndroidAbi?.let { ndk.abiFilters += it }
+            targetAndroidAbi?.let {
+                require(!rustTierHosted || it in setOf("arm64-v8a", "x86_64")) { "Full RT supports arm64-v8a and x86_64 SDK ABIs" }
+                ndk.abiFilters += it
+            } ?: if (rustTierHosted) ndk.abiFilters.addAll(listOf("arm64-v8a", "x86_64")) else Unit
         }
         create("ksu") {
             dimension = "backend"
@@ -92,7 +77,7 @@ android {
             versionNameSuffix = "-ksu"
             buildConfigField("boolean", "KSU_DAEMON", "true")
             buildConfigField("boolean", "ZEROTIER", "false")
-            buildConfigField("boolean", "RUSTTIER_PRIVATE_TRIAL", "false")
+            buildConfigField("boolean", "RUSTTIER_HOSTED", "false")
             manifestPlaceholders["appLabel"] = "@string/app_name_ksu"
             manifestPlaceholders["allowBackup"] = "false"
             manifestPlaceholders["subscriptionClashScheme"] = "clash"
@@ -101,15 +86,8 @@ android {
         }
     }
 
-    sourceSets.named("standard") {
-        java.srcDir(if (withZeroTier) "src/withZeroTier/java" else "src/withoutZeroTier/java")
-        if (withZeroTier) res.srcDir("src/withZeroTier/res")
-    }
-    if (withZeroTier) {
-        sourceSets.named("testStandard") { java.srcDir("src/testWithZeroTier/java") }
-        // The legacy preview exercises ZeroTier storage and UI, absent from the private RT trial.
-        sourceSets.named("androidTestStandard") { java.srcDir("src/androidTestWithZeroTier/java") }
-    }
+    // The historical in-house overlay UI is no longer linked.
+    sourceSets.named("standard") { java.srcDir("src/withoutZeroTier/java") }
 
     defaultConfig {
         buildConfigField("String", "INSTALL_CONFIG_SCHEME_SUFFIX", "\"\"")
@@ -119,24 +97,6 @@ android {
         manifestPlaceholders["subscriptionClashScheme"] = "clash"
         manifestPlaceholders["subscriptionClashMetaScheme"] = "clashmeta"
         manifestPlaceholders["analyticsEnabled"] = "false"
-    }
-
-    if (coexistTest) {
-        buildTypes.named("debug") {
-            val schemeSuffix = if (parallelTrial) "-reasons" else "-test"
-            applicationIdSuffix = if (parallelTrial) ".speedreasons" else ".testbuild"
-            versionNameSuffix = if (parallelTrial) "-speed-reasons" else "-test"
-            buildConfigField("String", "INSTALL_CONFIG_SCHEME_SUFFIX", "\"$schemeSuffix\"")
-            manifestPlaceholders["appLabel"] = if (parallelTrial) "MeowZ Speed Reasons" else "MeowZ Test"
-            manifestPlaceholders["allowBackup"] = "false"
-            manifestPlaceholders["subscriptionClashScheme"] = "clash$schemeSuffix"
-            manifestPlaceholders["subscriptionClashMetaScheme"] = "clashmeta$schemeSuffix"
-        }
-    }
-
-    if (privateRustTierTrial) {
-        signingConfigs.getByName("debug").storeFile =
-            File(providers.gradleProperty("MEOWZ_TRIAL_KEYSTORE").get())
     }
 
     buildTypes.configureEach {
@@ -153,10 +113,10 @@ android {
         generateLocaleConfig = true
     }
 
-    val keystorePath = if (privateRustTierTrial) null else prop("KEYSTORE_PATH")
+    val keystorePath = prop("KEYSTORE_PATH")
     val keystoreFile = keystorePath?.let { File(it) }
 
-    if (!coexistTest && keystoreFile != null && keystoreFile.exists()) {
+    if (keystoreFile != null && keystoreFile.exists()) {
         signingConfigs {
             create("release") {
                 storeFile = keystoreFile
@@ -177,11 +137,7 @@ android {
 }
 
 androidComponents.beforeVariants { variant ->
-    val isKsu = variant.flavorName == "ksu"
-    if (isKsu && (variant.buildType == "playRelease" || coexistTest || privateRustTierTrial)) {
-        variant.enable = false
-    }
-    if (coexistTest && variant.buildType != "debug") {
+    if (variant.flavorName == "ksu" && variant.buildType == "playRelease") {
         variant.enable = false
     }
 }
@@ -199,9 +155,12 @@ dependencies {
     // Unit tests exercise the shared host adapters in every Standard-derived
     // variant. The APK's Lite runtime exclusion must not strip their test SDK.
     "testStandardRuntimeOnly"("org.rusttier:rusttier-android-sdk-ui:$rustTierVersion")
-    if (privateRustTierTrial) {
-        require(targetAndroidAbi == "arm64-v8a") { "The private trial requires -PTARGET_ABI=arm64" }
-        "standardRuntimeOnly"("org.rusttier:rusttier-android-jni-arm64-v8a:$rustTierVersion")
+    if (rustTierHosted) {
+        val hostedAbis = targetAndroidAbi?.let(::listOf) ?: listOf("arm64-v8a", "x86_64")
+        for (abi in hostedAbis) {
+            require(abi in setOf("arm64-v8a", "x86_64")) { "Unsupported Full RT ABI $abi" }
+            "standardRuntimeOnly"("org.rusttier:rusttier-android-jni-$abi:$rustTierVersion")
+        }
     }
     "standardImplementation"(platform(libs.firebase.bom))
     "standardImplementation"(libs.firebase.analytics)
@@ -246,10 +205,8 @@ androidComponents.onVariants { variant ->
     val type = requireNotNull(variant.buildType)
     val edition = when {
         variant.flavorName == "ksu" -> "ksu"
-        privateRustTierTrial -> "rusttier"
         litePackage -> "lite"
-        withZeroTier -> "standard"
-        else -> return@onVariants
+        else -> "standard"
     }
     val suffix = variant.name.replaceFirstChar { it.uppercaseChar() }
     val apk = variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.APK)
@@ -258,7 +215,7 @@ androidComponents.onVariants { variant ->
     val tools = androidComponents.sdkComponents.sdkDirectory.map { it.dir("build-tools/36.0.0") }
     val invocation = providers.gradleProperty("MEOWZ_APK_INVOCATION").orElse("gradle")
     val cargoProfile = providers.gradleProperty("CARGO_PROFILE").orElse(currentFlavor)
-    val abis = targetAndroidAbi?.let { listOf(it) } ?: listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+    val abis = targetAndroidAbi?.let { listOf(it) } ?: if (rustTierHosted) listOf("arm64-v8a", "x86_64") else listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
     val pin = if (providers.gradleProperty("MEOWZ_LOCAL_ARM64_BUNDLE").orNull == "true")
         "meowz-android-arm64-preview.properties" else "meowz-android-bundle.properties"
     val applicationId = variant.applicationId

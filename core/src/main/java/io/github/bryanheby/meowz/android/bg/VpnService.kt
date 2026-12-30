@@ -65,13 +65,13 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         private const val EXTRA_REVIEW_ID = "hostedReviewId"
 
         fun hasRustTierBootNetwork(context: Context): Boolean =
-            BuildConfig.RUSTTIER_PRIVATE_TRIAL && supportsHostedRoutes(Build.VERSION.SDK_INT) &&
+            BuildConfig.RUSTTIER_HOSTED && supportsHostedRoutes(Build.VERSION.SDK_INT) &&
                 HostedBootRoutes(context).isAutoConnectReady()
 
         fun startOnBoot(context: Context, proxy: Boolean, rustTier: Boolean): Boolean {
             val hostedRt = rustTier && supportsHostedRoutes(Build.VERSION.SDK_INT)
             if (!proxy && !hostedRt) return false
-            if (!BuildConfig.RUSTTIER_PRIVATE_TRIAL) return proxy && start(context)
+            if (!BuildConfig.RUSTTIER_HOSTED) return proxy && start(context)
             return try {
                 ContextCompat.startForegroundService(context, Intent(context, VpnService::class.java)
                     .setAction(ACTION_BOOT)
@@ -163,7 +163,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         data.binder.launch {
             tunChanges.withLock {
                 // A replaced or stopped attachment cannot shut down its successor.
-                if (!BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+                if (!BuildConfig.RUSTTIER_HOSTED) {
                     if (attachment == ownedAttachment && tunPlan != null &&
                         data.state in listOf(
                             io.github.bryanheby.meowz.android.vpn.ServiceState.Connecting,
@@ -192,7 +192,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
 
     override fun onRevoke() {
         stockTunRecovery = null
-        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+        if (BuildConfig.RUSTTIER_HOSTED) {
             hostedPermissionRevoked.set(true)
             data.binder.launch(Dispatchers.Main.immediate) {
                 stopRunner(msg = getString(io.github.bryanheby.meowz.android.core.R.string.vpn_permission_revoked))
@@ -206,7 +206,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         underlying = null
         networkChanges?.stop()
         networkChanges = null
-        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+        if (BuildConfig.RUSTTIER_HOSTED) {
             synchronized(hostedObserverState) {
                 hostedObserverGeneration++
                 hostedPhysical.value = null
@@ -245,19 +245,19 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) handleModeIntent(intent)
+        if (BuildConfig.RUSTTIER_HOSTED) handleModeIntent(intent)
         return super<BaseService.Interface>.onStartCommand(intent, flags, startId)
     }
 
     override suspend fun preInit() {
-        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) hostedPermissionRevoked.set(false)
+        if (BuildConfig.RUSTTIER_HOSTED) hostedPermissionRevoked.set(false)
         if (prepare(this) != null) {
             tunFailure(io.github.bryanheby.meowz.android.core.R.string.tun_start_permission)
         }
     }
 
     override suspend fun startProcesses() = tunChanges.withLock {
-        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+        if (BuildConfig.RUSTTIER_HOSTED) {
             if (supportsHostedRoutes(Build.VERSION.SDK_INT)) startHostedObserver()
             reconcileModes(modes.request)
             resumeHostedBoot()
@@ -296,7 +296,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     private var hostedLanRefreshJob: kotlinx.coroutines.Job? = null
     private var runningHostedLanRefresh = false
     private var restartPreview = false
-    private val hostedBootRoutes = if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+    private val hostedBootRoutes = if (BuildConfig.RUSTTIER_HOSTED) {
         lazy { HostedBootRoutes(this) }
     } else null
     private val bootRoutes get() = checkNotNull(hostedBootRoutes).value
@@ -339,12 +339,12 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     /** Retain the exact descriptor and native owner until retirement is confirmed. */
     private class HostedRetirementPending(val installation: HostedInstallation) : IllegalStateException()
 
-    override fun needsProxyProfile(): Boolean = !BuildConfig.RUSTTIER_PRIVATE_TRIAL
+    override fun needsProxyProfile(): Boolean = !BuildConfig.RUSTTIER_HOSTED
 
     override fun onExplicitStop() {
         stockForwardingRequest++
         stockTunRecovery = null
-        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+        if (BuildConfig.RUSTTIER_HOSTED) {
             modes.revoke()
             bootResumeRequested = false
             cancelHostedLanRefresh()
@@ -355,7 +355,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         }
     }
 
-    override fun wantsStartAfterStop(): Boolean = BuildConfig.RUSTTIER_PRIVATE_TRIAL &&
+    override fun wantsStartAfterStop(): Boolean = BuildConfig.RUSTTIER_HOSTED &&
         modes.request.desired.hasTun && prepare(this) == null
 
     private fun handleModeIntent(intent: Intent?) {
@@ -712,7 +712,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     }
 
     override fun reloadIfChanged() {
-        if (!BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+        if (!BuildConfig.RUSTTIER_HOSTED) {
             super<BaseService.Interface>.reloadIfChanged()
             return
         }
@@ -1097,7 +1097,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
 
     /** Network notices can invalidate a queue without producing a packet-ready event. */
     internal fun hostedProxyPathChanged(engine: MeowzAndroidInstance) {
-        if (!BuildConfig.RUSTTIER_PRIVATE_TRIAL) return
+        if (!BuildConfig.RUSTTIER_HOSTED) return
         data.binder.launch(Dispatchers.Main) {
             if (data.engineInstance === engine) active?.routes?.owner?.wakeProxyQueue()
         }
@@ -1735,7 +1735,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                 if (!modes.current(request)) return HostedFailure(HostedModeCoordinator.Channel.System, "superseded")
                 val result = reject(request, cause)
                 val message = getString(
-                    if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && cause.channel != HostedModeCoordinator.Channel.Proxy)
+                    if (BuildConfig.RUSTTIER_HOSTED && cause.channel != HostedModeCoordinator.Channel.Proxy)
                         io.github.bryanheby.meowz.android.core.R.string.vpn_stopped_rt_unavailable
                     else io.github.bryanheby.meowz.android.core.R.string.vpn_stopped_proxy_unavailable,
                 )
@@ -1761,7 +1761,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     }
 
     private fun hostedAddressConflictMessage(code: String): String? =
-        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && code == "rusttier_address_lan_conflict")
+        if (BuildConfig.RUSTTIER_HOSTED && code == "rusttier_address_lan_conflict")
             getString(io.github.bryanheby.meowz.android.core.R.string.vpn_rusttier_address_lan_conflict)
         else null
 
@@ -1790,15 +1790,15 @@ class VpnService : BaseVpnService(), BaseService.Interface {
                     FaultDiagnostics.record(FaultProcess.VPN, FaultKind.TUN_TRANSITION_FAILED, it.code)
                 }
             }
-            val message = if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && failure.code == "rusttier_app_rules_need_direct") {
+            val message = if (BuildConfig.RUSTTIER_HOSTED && failure.code == "rusttier_app_rules_need_direct") {
                 getString(io.github.bryanheby.meowz.android.core.R.string.vpn_rusttier_app_rules_need_direct)
-            } else if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && failure.code == "rusttier_app_rules_invalid") {
+            } else if (BuildConfig.RUSTTIER_HOSTED && failure.code == "rusttier_app_rules_invalid") {
                 getString(io.github.bryanheby.meowz.android.core.R.string.vpn_rusttier_app_rules_invalid)
             } else if (failure.code == "vpn_proxy_app_rules_invalid") {
                 getString(io.github.bryanheby.meowz.android.core.R.string.vpn_proxy_app_rules_invalid)
             } else if (failure.code == "vpn_proxy_app_rules_empty") {
                 getString(io.github.bryanheby.meowz.android.core.R.string.vpn_proxy_app_rules_empty)
-            } else if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && failure.code == "rusttier_app_rules_empty") {
+            } else if (BuildConfig.RUSTTIER_HOSTED && failure.code == "rusttier_app_rules_empty") {
                 getString(io.github.bryanheby.meowz.android.core.R.string.vpn_rusttier_app_rules_empty)
             } else if (failure.code == "vpn_app_capture_unavailable") {
                 getString(io.github.bryanheby.meowz.android.core.R.string.vpn_app_capture_unavailable)
@@ -2093,13 +2093,13 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     ): TunPlan {
         // The trial never requests the legacy runtime, irrespective of
         // dormant build-time C ABI compatibility features.
-        val overlayConfig = if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) JSONObject()
+        val overlayConfig = if (BuildConfig.RUSTTIER_HOSTED) JSONObject()
             else overlayConfig(reconfiguring)
         // A retained or inactive lane never depends on an unrelated draft.
         val clash = retainedProxy ?: try {
             PerAppRepository().read().let { VpnAppCapture.fromClash(it.mode, it.packages) }
         } catch (_: Exception) {
-            if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+            if (BuildConfig.RUSTTIER_HOSTED) {
                 throw HostedFailure(HostedModeCoordinator.Channel.Proxy, "vpn_proxy_app_rules_invalid")
             }
             tunFailure(io.github.bryanheby.meowz.android.core.R.string.vpn_proxy_app_rules_invalid)
@@ -2122,7 +2122,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         } else {
             // A combined TUN must continue to serve the other lane's captures.
             clash.withPortalLoginBypass(
-                !BuildConfig.RUSTTIER_PRIVATE_TRIAL && instance?.appliedCaptivePortal?.enabled == true,
+                !BuildConfig.RUSTTIER_HOSTED && instance?.appliedCaptivePortal?.enabled == true,
                 ::systemPortalLoginPackages,
             )
         }
@@ -2160,7 +2160,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         val builder = Builder().setSession("MeowZ VPN").setMtu(mtu).setBlocking(false)
         if (customize != null) customize(builder) else {
             configureVpnIp(plan.envelope.ipv6, builder::addAddress, builder::addRoute, builder::addDnsServer, plan.envelope.addresses)
-            if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && Build.VERSION.SDK_INT >= 33) {
+            if (BuildConfig.RUSTTIER_HOSTED && Build.VERSION.SDK_INT >= 33) {
                 val physical = directNetwork ?: connectivity.activeNetwork
                 val links = physical?.let(connectivity::getLinkProperties)
                 if (physical != null && links != null && connectivity.getNetworkCapabilities(physical)
@@ -2291,7 +2291,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     }
 
     override suspend fun currentRustTierTrialSnapshot(observePeers: Boolean): String? {
-        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+        if (BuildConfig.RUSTTIER_HOSTED) {
             val previewOwner = preview
             val attached = active?.routes?.owner
             val owner = previewOwner ?: attached
@@ -2437,7 +2437,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         fun failure(code: String): String = JSONObject().put("ok", false).put("error", code).toString()
         if (commandJson.length > 128 * 1024 || commandJson.encodeToByteArray().size > 128 * 1024)
             return failure("invalid_request")
-        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+        if (BuildConfig.RUSTTIER_HOSTED) {
             val command = runCatching { JSONObject(commandJson) }.getOrNull() ?: return failure("invalid_request")
             val operation = command.optString("op")
             if (operation == "enableHostedPortPreference" || operation == "disableHostedPortPreference") {
@@ -2550,7 +2550,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
             }
             if (e is MeowzAndroidInstance.TunRetirementPending ||
                 e is kotlinx.coroutines.CancellationException) throw e
-            tunFailure(if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && plan.rustTierPrivate != null) {
+            tunFailure(if (BuildConfig.RUSTTIER_HOSTED && plan.rustTierPrivate != null) {
                 io.github.bryanheby.meowz.android.core.R.string.tun_start_rusttier
             } else {
                 io.github.bryanheby.meowz.android.core.R.string.tun_start_native
@@ -2585,7 +2585,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
     }
 
     override suspend fun applyZeroTier(): Int = tunChanges.withLock {
-        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL || !BuildConfig.ZEROTIER) return@withLock ForwardingControl.OFFLINE
+        if (BuildConfig.RUSTTIER_HOSTED || !BuildConfig.ZEROTIER) return@withLock ForwardingControl.OFFLINE
         if (data.state != io.github.bryanheby.meowz.android.vpn.ServiceState.Connected) {
             return@withLock if (data.state == io.github.bryanheby.meowz.android.vpn.ServiceState.Stopped)
                 ForwardingControl.OFFLINE else ForwardingControl.FAILED
@@ -2816,7 +2816,7 @@ class VpnService : BaseVpnService(), BaseService.Interface {
 
     override suspend fun setProxyForwarding(enabled: Boolean): Int {
         if (data.state != io.github.bryanheby.meowz.android.vpn.ServiceState.Connected) return ForwardingControl.OFFLINE
-        if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+        if (BuildConfig.RUSTTIER_HOSTED) {
             // Register intent before waiting for another request's preflight.
             val request = modes.requestProxy(enabled)
             return tunChanges.withLock {

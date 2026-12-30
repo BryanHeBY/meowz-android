@@ -247,7 +247,6 @@ class StringsParityTest {
         val RES_DIRS = listOf(
             File("src/main/res"),
             File("../core/src/main/res"),
-            File("src/withZeroTier/res"),
             File("src/ksu/res"),
         )
 

@@ -143,7 +143,7 @@ internal class StandardMeowzBackend(
             }
 
         override suspend fun disconnect(context: Context): String? =
-            if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) {
+            if (BuildConfig.RUSTTIER_HOSTED) {
                 if (VpnService.stopProxy(context)) null
                 else context.getString(R.string.home_vpn_stop_refused)
             } else {

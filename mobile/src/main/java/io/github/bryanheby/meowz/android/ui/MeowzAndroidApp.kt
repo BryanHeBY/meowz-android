@@ -525,7 +525,7 @@ private fun HomeRoute(
             onToggle = { checked ->
                 localVpnIssue = null
                 if (checked) {
-                    if (BuildConfig.RUSTTIER_PRIVATE_TRIAL && !state.hasProfile) {
+                    if (BuildConfig.RUSTTIER_HOSTED && !state.hasProfile) {
                         localVpnIssue = noProxyProfile
                     } else {
                         connect()

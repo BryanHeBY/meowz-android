@@ -683,7 +683,7 @@ object BaseService {
                 // Joining without an imported Clash profile is a legitimate
                 // ZeroTier-only use. Non-overlay traffic stays direct.
                 ClashProfile(
-                    name = if (BuildConfig.RUSTTIER_PRIVATE_TRIAL) "RustTier" else "ZeroTier",
+                    name = if (BuildConfig.RUSTTIER_HOSTED) "RustTier" else "ZeroTier",
                     yamlContent = "mode: rule\nipv6: false\nrules: ['MATCH,DIRECT']\n",
                     autoUpdate = false,
                 )

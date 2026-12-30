@@ -103,7 +103,7 @@ object AppGraph {
     /** Settings flips it; Home's exit-IP card follows. */
     val showExitIp: ExitIpPreference get() = backend.showExitIp
     private val captivePortal by lazy {
-        if (BuildConfig.KSU_DAEMON || BuildConfig.RUSTTIER_PRIVATE_TRIAL) null
+        if (BuildConfig.KSU_DAEMON || BuildConfig.RUSTTIER_HOSTED) null
         else CaptivePortalPreference(CaptivePortalStore.forContext(appContext))
     }
     val dnsPreference: DnsPreference get() = backend.dnsPreference

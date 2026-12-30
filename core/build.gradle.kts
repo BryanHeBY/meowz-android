@@ -20,8 +20,8 @@ plugins {
 
 setupCore()
 
-val privateRustTierTrial = providers.gradleProperty("RUSTTIER_PRIVATE_TRIAL").orElse("false").get().toBooleanStrict()
-val litePackage = providers.gradleProperty("MEOWZ_LITE_PACKAGE").orElse("false").get().toBooleanStrict()
+val litePackage = meowzLitePackage
+val rustTierHosted = !litePackage
 val arm64CorePreview = providers.gradleProperty("MEOWZ_LOCAL_ARM64_BUNDLE").orElse("false").get().toBooleanStrict()
 require(!arm64CorePreview || targetAndroidAbi == "arm64-v8a") {
     "The local MeowZ Full preview requires -PTARGET_ABI=arm64"
@@ -112,26 +112,22 @@ val stageMeowzNotices = tasks.register<StageMeowzNotices>("stageMeowzNotices") {
     outputDir.set(layout.buildDirectory.dir("generated/meowz-notices"))
 }
 
-val withZeroTier = zerotierEnabled
-
 android {
     namespace = "io.github.bryanheby.meowz.android.core"
 
     sourceSets.named("main") {
-        java.srcDir(if (withZeroTier) "src/withZeroTier/java" else "src/withoutZeroTier/java")
+        java.srcDir("src/withoutZeroTier/java")
         jniLibs.srcDir(prepareMeowz.flatMap { it.bundleDirectory.dir("jniLibs") })
-        if (privateRustTierTrial) {
-            providers.gradleProperty("RTO_TRIAL_JNI").orNull?.let { jniLibs.srcDir(it) }
+        if (rustTierHosted) {
+            providers.gradleProperty("RUSTTIER_HOSTED_JNI").orNull?.let { jniLibs.srcDir(it) }
         }
-    }
-    if (withZeroTier) {
-        sourceSets.named("test") { java.srcDir("src/testWithZeroTier/java") }
     }
 
     defaultConfig {
         targetAndroidAbi?.let { ndk.abiFilters += it }
-        buildConfigField("boolean", "ZEROTIER", withZeroTier.toString())
-        buildConfigField("boolean", "RUSTTIER_PRIVATE_TRIAL", privateRustTierTrial.toString())
+            ?: if (rustTierHosted) ndk.abiFilters.addAll(listOf("arm64-v8a", "x86_64")) else Unit
+        buildConfigField("boolean", "ZEROTIER", "false")
+        buildConfigField("boolean", "RUSTTIER_HOSTED", rustTierHosted.toString())
         consumerProguardFiles("proguard-rules.pro")
 
         ksp {
@@ -161,9 +157,8 @@ extensions.getByType(LibraryAndroidComponentsExtension::class.java).onVariants {
 cargo {
     module = "src/main/rust/meowz-android-ffi"
     libname = "meowz_android_ffi"
-    extraCargoBuildArguments = if (withZeroTier) listOf("--locked", "--features", "zerotier")
-        else listOf("--locked", "--no-default-features")
-    targets = if (targetAbi != null) listOf(targetAbi) else listOf("arm", "arm64", "x86", "x86_64")
+    extraCargoBuildArguments = listOf("--locked", "--no-default-features")
+    targets = if (targetAbi != null) listOf(targetAbi) else if (rustTierHosted) listOf("arm64", "x86_64") else listOf("arm", "arm64", "x86", "x86_64")
     profile = findProperty("CARGO_PROFILE")?.toString() ?: currentFlavor
     exec = { spec, _ ->
         run {
@@ -198,12 +193,7 @@ cargo {
 tasks.matching { it.name.startsWith("cargoBuild") }.configureEach {
     dependsOn(prepareMeowz)
     inputs.dir(prepareMeowz.flatMap { it.bundleDirectory })
-    inputs.property("withZeroTier", withZeroTier)
-    doFirst {
-        check(withZeroTier || privateRustTierTrial || litePackage) {
-            "Select the Lite or RustTier build explicitly when disabling the ZeroTier adapter."
-        }
-    }
+    inputs.property("rustTierHosted", rustTierHosted)
 }
 
 tasks.whenTaskAdded {

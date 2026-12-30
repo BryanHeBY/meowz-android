@@ -96,7 +96,7 @@ class PerAppProxyViewModel(
 ) : ViewModel() {
 
     private val config = MutableStateFlow(PerAppConfig())
-    private val inspectHosted = BuildConfig.RUSTTIER_PRIVATE_TRIAL && Build.VERSION.SDK_INT >= 33
+    private val inspectHosted = BuildConfig.RUSTTIER_HOSTED && Build.VERSION.SDK_INT >= 33
     private var savedMeowZ: PerAppConfig? = null
     private val apps = MutableStateFlow<List<InstalledApp>>(emptyList())
     private enum class Load { Loading, Failed, Ready }

@@ -146,7 +146,7 @@ object RustTierPrivateEnrollment {
         review.witness.close()
     }
 
-    private fun available() = BuildConfig.RUSTTIER_PRIVATE_TRIAL && !BuildConfig.ZEROTIER &&
+    private fun available() = BuildConfig.RUSTTIER_HOSTED && !BuildConfig.ZEROTIER &&
         runCatching { MeowzAndroidCore.nativeRustTierPrivateTrialAbi() == 1 }.getOrDefault(false)
 
     /** Same source of truth as the actual VpnService/BaseService engine selection. */

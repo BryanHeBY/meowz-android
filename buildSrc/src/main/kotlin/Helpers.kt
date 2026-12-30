@@ -20,12 +20,9 @@ val Project.currentFlavor get() = gradle.startParameter.taskNames.let { tasks ->
     }
 }
 
-/** Keep Android and Cargo on the same build-time feature selection. */
-val Project.zerotierEnabled: Boolean
-    get() = providers.gradleProperty("ZEROTIER").orElse("true").get().let { value ->
-        value.toBooleanStrictOrNull()
-            ?: throw org.gradle.api.GradleException("ZEROTIER must be true or false, was: " + value)
-    }
+/** The only Standard-derived alternative is the explicit overlay-free Lite edition. */
+val Project.meowzLitePackage: Boolean
+    get() = providers.gradleProperty("MEOWZ_LITE_PACKAGE").orElse("false").get().toBooleanStrict()
 
 /** Keep the app and the native library on the same APK ABI filter. */
 val Project.targetAndroidAbi: String?
@@ -47,7 +44,7 @@ fun Project.setupCommon() {
         defaultConfig {
             // Use one release sequence for every edition, including private RT
             // builds that share the Standard application ID.
-            versionCode = 1000123
+            versionCode = 1000124
             versionName = "1.0.0"
             minSdk = 24
             targetSdk = 36

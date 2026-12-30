@@ -54,7 +54,7 @@ open class BootReceiver : BroadcastReceiver() {
     private fun start(context: Context) {
         val wantsProxy = StartOnBoot.isEnabled(context)
         val proxy = wantsProxy && Core.currentProfile != null
-        val wantsRustTier = CoreBuildConfig.RUSTTIER_PRIVATE_TRIAL && StartOnBoot.isEnabled(context, rustTier = true)
+        val wantsRustTier = CoreBuildConfig.RUSTTIER_HOSTED && StartOnBoot.isEnabled(context, rustTier = true)
         val targets = BootTargets(proxy, wantsRustTier && VpnService.hasRustTierBootNetwork(context))
         val needsRustTierSetup = wantsRustTier && !targets.rustTier
         android.util.Log.i("MeowzBoot", "proxyEnabled=$wantsProxy proxyReady=${targets.proxy} " +
@@ -101,7 +101,7 @@ open class BootReceiver : BroadcastReceiver() {
             .setSmallIcon(CoreR.drawable.ic_stat_meowz_android)
             .setContentTitle(context.getString(R.string.boot_connect_title))
             .setContentText(context.getString(
-                if (CoreBuildConfig.RUSTTIER_PRIVATE_TRIAL && configureRustTier)
+                if (CoreBuildConfig.RUSTTIER_HOSTED && configureRustTier)
                     R.string.boot_rusttier_setup else R.string.boot_connect_text,
             ))
             .setCategory(NotificationCompat.CATEGORY_ERROR)
