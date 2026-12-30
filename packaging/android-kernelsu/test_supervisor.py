@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import socket
+import shutil
 import subprocess
 import tempfile
 import time
@@ -19,6 +20,13 @@ class SupervisorTest(unittest.TestCase):
         self.data = Path(tmp.name)
         self.logs = self.data / "logs"
         self.logs.mkdir()
+        # Exercise the actual native ZIP layout, not the source directory
+        # which also contains scripts exclusive to the thin DU variant.
+        self.module = self.data / "native_module"
+        self.module.mkdir()
+        for name in ("action.sh", "common.sh", "service.sh", "uninstall.sh"):
+            shutil.copyfile(MODULE / name, self.module / name)
+        (self.module / "module.prop").write_text("id=meowz-ksu\nversionCode=1000122\n")
         self.env = dict(os.environ, PATH=f"{self.data}:{os.environ['PATH']}",
                         DATA_DIR=tmp.name, SOCK_DIR=f"{tmp.name}/socket",
                         PACKAGES_LIST=f"{tmp.name}/packages.list",
@@ -35,14 +43,14 @@ class SupervisorTest(unittest.TestCase):
             path.chmod(0o700)
 
     def run_module(self, script):
-        return subprocess.run(["sh", MODULE / script], env=self.env, timeout=15,
+        return subprocess.run(["sh", self.module / script], env=self.env, timeout=15,
                               capture_output=True, text=True)
 
     def test_stale_start_time_cannot_keep_readiness_wait_alive(self):
         start = Path(f"/proc/{os.getpid()}/stat").read_text().split()[21]
         (self.logs / "daemon.pid").write_text(f"{os.getpid()} {start}\n")
         result = subprocess.run(
-            ["sh", "-c", '. "$0"; wait_and_label_socket "$1" "$2"', MODULE / "common.sh",
+            ["sh", "-c", '. "$0"; wait_and_label_socket "$1" "$2"', self.module / "common.sh",
              str(os.getpid()), str(int(start) + 1)],
             env=self.env, timeout=3, capture_output=True, text=True,
         )
@@ -93,7 +101,7 @@ exit "$result"
             stub = self.data / name
             stub.write_text(f'#!/bin/sh\necho "{name} $*" >> "$DATA_DIR/labels"\n')
             stub.chmod(0o700)
-        proc = subprocess.Popen(["sh", MODULE / "service.sh"], env=self.env)
+        proc = subprocess.Popen(["sh", self.module / "service.sh"], env=self.env)
         try:
             labels = self.data / "labels"
             for _ in range(1000):
@@ -136,7 +144,7 @@ echo "$*" >> "$log"
 """)
             stub.chmod(0o700)
         result = subprocess.run(
-            ["sh", "-c", '. "$0"; wait_and_label_socket "$1" "$2"', MODULE / "common.sh",
+            ["sh", "-c", '. "$0"; wait_and_label_socket "$1" "$2"', self.module / "common.sh",
              str(os.getpid()), start],
             env=self.env, timeout=10, capture_output=True, text=True,
         )
@@ -192,7 +200,7 @@ echo "$*" >> "$log"
             child.stdout.close()
 
     def test_backoff_and_repeated_action_do_not_start_second_supervisor(self):
-        proc = subprocess.Popen(["sh", MODULE / "service.sh"], env=self.env)
+        proc = subprocess.Popen(["sh", self.module / "service.sh"], env=self.env)
         try:
             log = self.logs / "daemon.log"
             for _ in range(300):
