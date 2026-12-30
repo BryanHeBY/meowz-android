@@ -137,6 +137,33 @@ internal fun ObserveMeowzRustTier(host: MeowzRustTierHost) {
     }
 }
 
+/** Only product-defined error labels may leave the IPC failure boundary. */
+internal fun safeHostedRouteFailureCode(code: String): String = when (code) {
+    "android_installation_missing", "android_vpn_permission", "binding_unconfirmed",
+    "backend_error", "disconnect_before_network_change", "invalid_profile", "invalid_request",
+    "invalid_selection", "missing_owner", "native_installation_rejected",
+    "physical_changed", "physical_lan_conflict", "physical_unavailable", "preference_changed",
+    "profile_changed", "proxy_preflight_failed", "proxy_reader_stopped", "reader_unavailable",
+    "recovery_failed", "retirement_unconfirmed", "review_expired", "route_install_failed",
+    "rt_start_failed", "rusttier_address_lan_conflict", "rusttier_app_rules_empty",
+    "rusttier_app_rules_invalid", "rusttier_app_rules_need_direct", "select_profile",
+    "select_signed_address", "stale_owner", "transport_overlap", "tun_preflight_failed",
+    "vpn_app_capture_unavailable", "vpn_proxy_app_rules_empty", "vpn_proxy_app_rules_invalid" -> code
+    else -> "unknown_route_failure"
+}
+
+internal class HostedRouteFailureState {
+    private val code = AtomicReference<String?>(null)
+
+    fun remember(raw: String): String = safeHostedRouteFailureCode(raw).also(code::set)
+    fun clear() = code.set(null)
+
+    fun decorateOffline(state: ConnectionState, format: (String) -> String): ConnectionState {
+        val failure = code.get() ?: return state
+        return if (state.selectedProfiles.isEmpty()) state.copy(error = format(failure)) else state
+    }
+}
+
 internal fun unavailableHostedPerAppHost(): RustTierPerAppHost? = null
 
 internal class MeowzRustTierPerAppHost(
@@ -469,6 +496,7 @@ class MeowzRustTierHost(
     @Volatile private var management: HostedManagementSession? = null
     private var lastConfirmedInstallation: Long? = null
     private var lastReportedFailureKey: String? = null
+    private val lastRouteFailure = HostedRouteFailureState()
     private var lastProgressSequence = 0L
     private var switchJob: Job? = null
 
@@ -569,6 +597,7 @@ class MeowzRustTierHost(
         scope.launch(Dispatchers.Main.immediate) {
             vpn.hostedMode.collect { hosted ->
                 if (hosted == null) return@collect
+                if (hosted.actualRustTier) lastRouteFailure.clear()
                 val failureCode = hosted.reviewFailure ?: hosted.rustTierFailure
                 if (failureCode != null && !hosted.actualRustTier) {
                     val key = "${hosted.generation}:$failureCode"
@@ -577,10 +606,11 @@ class MeowzRustTierHost(
                         val pending = pendingJoin.get()
                         if (pending != null && (hosted.reviewId != pending.reviewId ||
                             !pendingJoin.compareAndSet(pending, null))) return@collect
-                        _connection.value = offlineConnection()
                         if (failureCode != "superseded") {
-                            _uiMessages.tryEmit(appContext.getString(R.string.rt_hosted_connect_failed))
+                            val safeCode = lastRouteFailure.remember(failureCode)
+                            _uiMessages.tryEmit(appContext.getString(R.string.rt_hosted_connect_failed, safeCode))
                         }
+                        _connection.value = offlineConnection()
                     }
                 }
             }
@@ -666,7 +696,10 @@ class MeowzRustTierHost(
                 receipt.reviewNetwork == pending.target && decoded.profiles[pending.target]?.interfaceReady == true
             ) pendingJoin.compareAndSet(pending, null)
         }
-        _connection.value = decoded
+        if (vpn.hostedMode.value?.actualRustTier == true) lastRouteFailure.clear()
+        _connection.value = lastRouteFailure.decorateOffline(decoded) {
+            appContext.getString(R.string.rt_hosted_connect_failed, it)
+        }
 
         val activeCall = moonCalls.active
         if (activeCall != null && activeCall.isSpeedTest) {
@@ -743,7 +776,9 @@ class MeowzRustTierHost(
     }
 
     private fun offlineConnection(): ConnectionState {
-        val pending = pendingJoin.get()?.target ?: return ConnectionState()
+        val pending = pendingJoin.get()?.target ?: return lastRouteFailure.decorateOffline(ConnectionState()) {
+            appContext.getString(R.string.rt_hosted_connect_failed, it)
+        }
         return ConnectionState(
             profileId = pending,
             status = "CONNECTING",
@@ -757,6 +792,7 @@ class MeowzRustTierHost(
 
     override fun configureNetworks(ids: Set<String>) {
         switchJob?.cancel()
+        lastRouteFailure.clear()
         if (ids.isEmpty()) {
             pendingJoin.set(null)
             if (!VpnService.leaveRustTier(appContext)) {

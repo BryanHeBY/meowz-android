@@ -12,7 +12,7 @@
     <string name="perapp_rule_unverified">Android app identity could not be verified</string>
     <string name="perapp_rule_view_issue">Review the app selection for %1$s</string>
     <string name="tab_rusttier">RustTier</string>
-    <string name="rt_hosted_connect_failed">Could not apply the RustTier routes. Open the network details or try connecting again.</string>
+    <string name="rt_hosted_connect_failed">Could not apply the RustTier routes. Open the network details or try connecting again. (%1$s)</string>
     <string name="perapp_currently_applied">Applied to the current connection</string>
     <string name="tile_stop_shared_vpn">Disconnect MeowZ and RustTier</string>
 </resources>
