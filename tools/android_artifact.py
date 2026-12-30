@@ -69,6 +69,8 @@ def native_libraries(apk, edition, abis, manifest, hosted, profile="release"):
         if not name.startswith("lib/") or not name.endswith(".so"):
             continue
         _, abi, library = name.split("/")
+        require("zerotier" not in library.lower() and not library.lower().startswith("libzt"),
+                f"Legacy standalone native library: {name}")
         require(name not in digests and abi in ABI, f"Duplicate native entry or unknown ABI: {name}")
         binary = apk.read(name)
         require(len(binary) >= 20 and binary[:4] == b"\x7fELF" and binary[5] == 1 and
@@ -183,7 +185,7 @@ def verify_edition_dex(apk, edition):
                 require(not any(marker in dex for marker in HOSTED_TYPES),
                         f"Hosted networking code or references in {edition} DEX: {name}")
     if edition == "standard":
-        for marker in HOSTED_TYPES[:2]:
+        for marker in (b"Lorg/rusttier/android/RustTierHostedNative;", HOSTED_TYPES[1]):
             require(any(marker in dex for dex in dexes),
                     f"Missing hosted Full SDK/navigation type: {marker.decode()}")
 

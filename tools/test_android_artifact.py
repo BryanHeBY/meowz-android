@@ -66,6 +66,21 @@ class AndroidArtifactTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "classes2.dex"):
                     artifact.verify_lite_dex(apk)
 
+    def test_full_requires_public_sdk_navigation_and_rejects_old_companion(self):
+        modern = b"Lorg/rusttier/android/RustTierHostedNative; Lio/github/bryanheby/meowz/android/ui/nav/RustTierUiDestination;"
+        for bad in (b"/bg/HostedOrdinaryLane;", b"/core/ZeroTierNative;",
+                    b"/ui/screens/zerotier/ZeroTierScreenKt;"):
+            with self.subTest(bad=bad), ZipFile(io.BytesIO(), "w") as apk:
+                apk.writestr("classes.dex", modern)
+                artifact.verify_edition_dex(apk, "standard")
+                apk.writestr("classes2.dex", bad)
+                with self.assertRaises(ValueError):
+                    artifact.verify_edition_dex(apk, "standard")
+        with ZipFile(io.BytesIO(), "w") as apk:
+            apk.writestr("classes.dex", b"Lexample/Activity;")
+            with self.assertRaises(ValueError):
+                artifact.verify_edition_dex(apk, "standard")
+
     def test_refuses_ambiguous_metadata_stale_receipt_and_modified_output(self):
         with self.assertRaises(ValueError):
             self.stage(invocation="old")
