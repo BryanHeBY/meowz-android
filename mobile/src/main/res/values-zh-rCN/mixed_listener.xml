@@ -17,6 +17,5 @@
     <string name="mixed_address_in_use">%1$s 已被占用（EADDRINUSE）</string>
     <string name="mixed_endpoint_failed">%1$s 监听失败</string>
     <string name="mixed_unconfirmed">暂无监听状态回执</string>
-    <string name="mixed_edit_or_disable">修改端口或关闭</string>
     <string name="mixed_backend_unavailable">当前后端未提供可确认的 Mixed 监听设置。</string>
 </resources>

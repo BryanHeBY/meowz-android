@@ -17,6 +17,5 @@
     <string name="mixed_address_in_use">%1$s is in use (EADDRINUSE)</string>
     <string name="mixed_endpoint_failed">Listener failed on %1$s</string>
     <string name="mixed_unconfirmed">Listener state unavailable</string>
-    <string name="mixed_edit_or_disable">Change port or disable</string>
     <string name="mixed_backend_unavailable">This backend has no verified Mixed listener controls.</string>
 </resources>

@@ -49,7 +49,6 @@ data class HomeUiState(
     val overlayForwarding: Boolean = false,
     val forwardingChangePending: Boolean = false,
     val proxyRecovering: Boolean = false,
-    val mixedListener: io.github.bryanheby.meowz.android.contract.MixedListenerStatus? = null,
 ) {
     val isConnected: Boolean get() = state == ServiceState.Connected
 
@@ -131,7 +130,6 @@ class HomeViewModel(
             overlayForwarding = channel.overlay,
             forwardingChangePending = channel.pending,
             proxyRecovering = channel.recovering,
-            mixedListener = lifecycle.mixedListener,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), HomeUiState())
 

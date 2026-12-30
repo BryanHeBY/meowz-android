@@ -70,7 +70,6 @@ internal fun ConfigurationOverrideRoute(
     routeModeOwner: HomeViewModel,
     snackbarHost: SnackbarHostState,
     onBack: () -> Unit,
-    openListeners: Boolean = false,
 ) {
     val viewModel: ConfigurationOverrideViewModel = viewModel(factory = AppGraph.viewModelFactory)
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -78,16 +77,12 @@ internal fun ConfigurationOverrideRoute(
     val dnsStatus by viewModel.dnsStatus.collectAsStateWithLifecycle()
     val saving = form?.saving == true
     val global = viewModel.profileId == null
-    var advanced by rememberSaveable {
-        mutableStateOf(if (openListeners) AdvancedOverridePage.LISTENERS else null)
-    }
-    val runtime by AppGraph.runtime.lifecycle.collectAsStateWithLifecycle()
+    var advanced by rememberSaveable { mutableStateOf<AdvancedOverridePage?>(null) }
     val goBack = {
         if (!saving) {
             when (advanced) {
                 null -> onBack()
                 AdvancedOverridePage.INDEX -> advanced = null
-                AdvancedOverridePage.LISTENERS -> if (openListeners) onBack() else advanced = AdvancedOverridePage.INDEX
                 else -> advanced = AdvancedOverridePage.INDEX
             }
         }
@@ -138,7 +133,17 @@ internal fun ConfigurationOverrideRoute(
                     form.draftDns?.let {
                         DnsOverrideFields(it, form, profile, dnsStatus, viewModel::editDns) { viewModel.saveDns(profile?.id) }
                     }
+                    val runtime by AppGraph.runtime.lifecycle.collectAsStateWithLifecycle()
+                    val ksuSnapshot = AppGraph.backend.ksuControl?.snapshot?.collectAsStateWithLifecycle()?.value
+                    MixedListenerEditor(
+                        form, profile, global, runtime.mixedListener,
+                        supported = AppGraph.backend.mixedListenerSettingsSupported,
+                        legacyPort = ksuSnapshot?.legacyMixedPort,
+                        onEdit = { viewModel.edit(form.draft.copy(mixedPort = it)) },
+                        onSave = { viewModel.save(OverrideSection.MIXED) },
+                    )
                     OverrideFields(form, profile, global, viewModel::edit) { viewModel.save(OverrideSection.MAIN) }
+                    if (global) FlavorUiHooks.MixedListenerHostSettings()
                     TextButton(
                         onClick = { advanced = AdvancedOverridePage.INDEX }, enabled = !saving,
                         modifier = Modifier.testTag("open_advanced_override"),
@@ -175,16 +180,6 @@ internal fun ConfigurationOverrideRoute(
                         onEdit = { viewModel.edit(form.draft.copy(dnsBootstrap = it)) },
                         onSave = { viewModel.save(OverrideSection.DNS_BOOTSTRAP) },
                     )
-                } else if (page == AdvancedOverridePage.LISTENERS) {
-                    val ksuSnapshot = AppGraph.backend.ksuControl?.snapshot?.collectAsStateWithLifecycle()?.value
-                    MixedListenerEditor(
-                        form, profile, global, runtime.mixedListener,
-                        supported = AppGraph.backend.mixedListenerSettingsSupported,
-                        legacyPort = ksuSnapshot?.legacyMixedPort,
-                        onEdit = { viewModel.edit(form.draft.copy(mixedPort = it)) },
-                        onSave = { viewModel.save(OverrideSection.MIXED) },
-                    )
-                    if (global) FlavorUiHooks.MixedListenerHostSettings()
                 } else {
                     AdvancedOverrideFields(
                         page, form, profile, global, { advanced = it },

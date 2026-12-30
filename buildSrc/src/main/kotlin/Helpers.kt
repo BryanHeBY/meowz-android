@@ -47,7 +47,7 @@ fun Project.setupCommon() {
         defaultConfig {
             // Use one release sequence for every edition, including private RT
             // builds that share the Standard application ID.
-            versionCode = 1000122
+            versionCode = 1000123
             versionName = "1.0.0"
             minSdk = 24
             targetSdk = 36

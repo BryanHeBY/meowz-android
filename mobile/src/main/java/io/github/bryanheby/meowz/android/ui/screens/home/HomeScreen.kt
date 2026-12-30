@@ -96,7 +96,6 @@ fun HomeScreen(
     onOpenTrafficRow: (TrafficGroup, TrafficRow) -> Unit,
     modifier: Modifier = Modifier,
     onOpenRustTier: (() -> Unit)? = null,
-    onOpenMixedListener: (() -> Unit)? = null,
 ) {
     val offlineHint = stringResource(R.string.settings_engine_offline)
 
@@ -129,13 +128,6 @@ fun HomeScreen(
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.testTag("home_vpn_issue"),
-                )
-            }
-        }
-        if (state.mixedListener != null || (state.isConnected && state.proxyForwarding)) {
-            item {
-                io.github.bryanheby.meowz.android.ui.screens.overrideconfig.MixedListenerCard(
-                    state.mixedListener, onOpenMixedListener,
                 )
             }
         }
