@@ -108,8 +108,8 @@ class AndroidArtifactTest(unittest.TestCase):
 
     def test_missing_wrong_abi_or_replaced_jni_is_rejected(self):
         elf = b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\x00"
-        records = {name: elf + name.encode() for name in artifact.RT_LIBS | artifact.CORE_LIBS}
-        trial = {f"arm64-v8a.{name}": artifact.sha(records[name]) for name in artifact.RT_LIBS}
+        records = {name: elf + name.encode() for name in {"libRustTierOneJNI.so"} | artifact.CORE_LIBS}
+        trial = {"arm64-v8a.libRustTierOneJNI.so": artifact.sha(records["libRustTierOneJNI.so"])}
         manifest = {"libraries": {"arm64-v8a": artifact.sha(records["libmeowz_ffi.so"])}}
 
         def check(values):
@@ -118,8 +118,10 @@ class AndroidArtifactTest(unittest.TestCase):
                     apk.writestr(f"lib/arm64-v8a/{name}", binary)
                 return artifact.native_libraries(apk, "standard", ["arm64-v8a"], manifest, trial)
 
-        self.assertEqual(len(check(records)), 4)
-        for name in artifact.RT_LIBS:
+        self.assertEqual(len(check(records)), 3)
+        with self.assertRaises(ValueError):
+            check(records | {"libmeowz_hosted_ordinary.so": elf+b"private"})
+        for name in {"libRustTierOneJNI.so"}:
             with self.assertRaises(ValueError):
                 check({k: v for k, v in records.items() if k != name})
             with self.assertRaises(ValueError):

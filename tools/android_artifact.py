@@ -82,11 +82,8 @@ def native_libraries(apk, edition, abis, manifest, hosted, profile="release"):
         required = set() if edition == "ksu" else set(CORE_LIBS)
         if edition == "standard":
             required.add("libRustTierOneJNI.so")
-            if abi == "arm64-v8a":
-                required.add("libmeowz_hosted_ordinary.so")
-            else:
-                require(abi == "x86_64" and profile == "debug",
-                        "Full release requires the admitted ARM64 hosted runtime")
+            require(abi in ("arm64-v8a", "x86_64"),
+                    "Full requires an admitted public RustTier SDK ABI")
 
         require(names & (RT_LIBS | CORE_LIBS) == required, f"Missing or unexpected VPN library for {abi}")
         if edition != "ksu":
@@ -170,7 +167,7 @@ def write_json(path, data):
 LEGACY_TYPES = (
     b"/ui/nav/ZeroTierDestination", b"/ui/screens/zerotier/",
     b"/core/ZeroTierNative", b"/repo/OverlaySettingsRepository",
-    b"/repo/OverlayAppRepository",
+    b"/repo/OverlayAppRepository", b"/bg/HostedOrdinaryLane",
 )
 HOSTED_TYPES = (b"Lorg/rusttier/", b"/ui/nav/RustTierUiDestination",
                 b"/bg/HostedOrdinaryLane")
