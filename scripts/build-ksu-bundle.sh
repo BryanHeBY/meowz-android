@@ -16,6 +16,27 @@ if [[ "$BUILD_TYPE" != "release" && "$BUILD_TYPE" != "debug" ]]; then
     exit 2
 fi
 
+# Cargo.toml resolves its Core path dependencies under the sibling checkout.
+CORE_DIR=$(realpath -e "$REPO_ROOT/../MeowZ")
+if [[ -n "${MEOWZ_DIR:-}" && "$(realpath -e "$MEOWZ_DIR")" != "$CORE_DIR" ]]; then
+    echo "MEOWZ_DIR must resolve to Cargo's Core checkout at $CORE_DIR" >&2
+    exit 1
+fi
+MEOWZ_PIN=$(sed -n 's/^meowzDev=//p' "$REPO_ROOT/gradle/android-upstreams.properties")
+
+verify_core_checkout() {
+    MEOWZ_SHA=$(git -C "$CORE_DIR" rev-parse HEAD)
+    if [[ ! "$MEOWZ_PIN" =~ ^[0-9a-f]{40}$ || "$MEOWZ_SHA" != "$MEOWZ_PIN" ]]; then
+        echo "Core checkout commit $MEOWZ_SHA does not match meowzDev=$MEOWZ_PIN" >&2
+        exit 1
+    fi
+    if ! git -C "$CORE_DIR" diff --quiet HEAD --; then
+        echo "Core checkout at $CORE_DIR has tracked changes" >&2
+        exit 1
+    fi
+}
+verify_core_checkout
+
 if [[ -z "${ANDROID_HOME:-}" ]]; then
     if [[ -f "$REPO_ROOT/local.properties" ]]; then
         ANDROID_HOME=$(awk -F= '/^sdk\.dir=/{print $2; exit}' "$REPO_ROOT/local.properties" | tr -d '\r')
@@ -117,7 +138,8 @@ python3 "$REPO_ROOT/tools/verify-android-edition.py" ksu "$STANDALONE_APK" --aap
 
 echo "=== [2/4] Cross-compiling meowz-daemon (aarch64-linux-android, $PROFILE) ==="
 ANDROID_NDK_HOME="$ANDROID_NDK_HOME" PROFILE="$PROFILE" CARGO_LOCKED="${CARGO_LOCKED:-1}" bash "$REPO_ROOT/scripts/build-ksu-daemon.sh"
-DAEMON_BIN="$REPO_ROOT/ksu-daemon/target/aarch64-linux-android/$PROFILE/meowz-daemon"
+verify_core_checkout
+DAEMON_BIN="${CARGO_TARGET_DIR:-$REPO_ROOT/ksu-daemon/target}/aarch64-linux-android/$PROFILE/meowz-daemon"
 [[ -f "$DAEMON_BIN" ]] || { echo "Daemon binary missing: $DAEMON_BIN" >&2; exit 1; }
 
 echo "=== [3/4] Packaging zero-mount KernelSU module ZIP ==="
@@ -146,8 +168,6 @@ cp -f "$MODULE_ZIP" "$REPO_ROOT/ksu-daemon/target/meowz-ksu-module.zip"
 echo "=== [4/4] Verifying ZIP integrity & byte-identical APK ==="
 python3 "$REPO_ROOT/packaging/android-kernelsu/test_package.py" "$MODULE_ZIP" --expected-apk "$STANDALONE_APK"
 
-MEOWZ_DIR="${MEOWZ_DIR:-$REPO_ROOT/../MeowZ}"
-MEOWZ_SHA=$(git -C "$MEOWZ_DIR" rev-parse HEAD 2>/dev/null || echo "unknown")
 BADGING=$("$BT_DIR/aapt" dump badging "$STANDALONE_APK")
 RECEIPT_PATH="$OUT_DIR/BUILD_RECEIPT.json"
 python3 - "$RECEIPT_PATH" "$GIT_SHA" "$MEOWZ_SHA" "$VERSION" "$BUILD_TYPE" "$SIGNING_SOURCE" "$CERT_SHA256" \
