@@ -92,6 +92,7 @@ jobs:
         run: |
           PYTHONDONTWRITEBYTECODE=1 python3 meowz-android/packaging/android-kernelsu/test_package.py
           PYTHONDONTWRITEBYTECODE=1 python3 meowz-android/packaging/android-kernelsu/test_supervisor.py
+          PYTHONDONTWRITEBYTECODE=1 python3 meowz-android/packaging/android-kernelsu/test_du_prototype.py
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest meowz-android/tools/test_verify_android_edition.py
 
   ksu-module-package:
@@ -243,6 +244,41 @@ jobs:
           sha256sum "$RUNNER_TEMP/meowz-ksu-test.apk" \
             meowz-android/ksu-daemon/target/aarch64-linux-android/release/meowz-daemon \
             meowz-android/ksu-daemon/target/meowz-ksu-module.zip
+
+      - name: Prepare separate fixture-signed DU and KSU substrate packages
+        if: matrix.target == 'aarch64-linux-android'
+        run: |
+          set -euo pipefail
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          "$bt/zipalign" -c -P 16 -v 4 "$RUNNER_TEMP/meowz-ksu-test.apk"
+          "$bt/apksigner" verify --verbose --print-certs "$RUNNER_TEMP/meowz-ksu-test.apk"
+          # The paired substrate records the exact APK versionCode, unlike
+          # the historical standalone test ZIP's semver-derived code.
+          code=$("$bt/aapt" dump badging "$RUNNER_TEMP/meowz-ksu-test.apk" | sed -n "s/^package: .*versionCode='\([0-9][0-9]*\)'.*/\1/p")
+          [[ "$code" =~ ^[1-9][0-9]*$ ]]
+          bash meowz-android/packaging/android-kernelsu/build.sh \
+            --binary meowz-android/ksu-daemon/target/aarch64-linux-android/release/meowz-daemon \
+            --apk "$RUNNER_TEMP/meowz-ksu-test.apk" --version 1.0.0 --version-code "$code" \
+            --out "$RUNNER_TEMP/meowz-ksu-paired-QA-ONLY.zip"
+          bash meowz-android/packaging/android-kernelsu/ci-du-bundle-test.sh \
+            "$RUNNER_TEMP/meowz-ksu-paired-QA-ONLY.zip" "$RUNNER_TEMP/meowz-du-QA-ONLY"
+
+      - name: Upload dual packaging test artifacts (never production trust)
+        if: matrix.target == 'aarch64-linux-android'
+        uses: actions/upload-artifact@v4
+        with:
+          name: meowz-droidunit-QA-ONLY
+          path: |
+            ${{ runner.temp }}/meowz-ksu-paired-QA-ONLY.zip
+            ${{ runner.temp }}/meowz-du-QA-ONLY/*.zip
+            ${{ runner.temp }}/meowz-du-QA-ONLY/*.tar
+            ${{ runner.temp }}/meowz-du-QA-ONLY/*.zst
+            ${{ runner.temp }}/meowz-du-QA-ONLY/fixture-public.pem
+            ${{ runner.temp }}/meowz-du-QA-ONLY/DU_PREPARE_RECEIPT.json
+            ${{ runner.temp }}/meowz-du-QA-ONLY/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
 
       - name: Upload standalone KSU APK (byte-identical to ZIP)
         if: matrix.target == 'aarch64-linux-android'

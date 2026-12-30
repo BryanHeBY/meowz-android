@@ -68,16 +68,18 @@ GIT_SHA=$(git -C "$REPO_ROOT" rev-parse HEAD)
 SHORT_SHA=${GIT_SHA:0:9}
 mkdir -p "$OUT_DIR"
 
+GRADLE_ARGS=()
+[[ "${GRADLE_OFFLINE:-0}" != 1 ]] || GRADLE_ARGS+=(--offline)
 echo "=== [1/4] Building :mobile KSU ($BUILD_TYPE) from commit $SHORT_SHA ==="
 if [[ "$BUILD_TYPE" == "release" ]]; then
-    (cd "$REPO_ROOT" && ANDROID_HOME="$ANDROID_HOME" ./gradlew :mobile:assembleKsuRelease)
+    (cd "$REPO_ROOT" && ANDROID_HOME="$ANDROID_HOME" ./gradlew "${GRADLE_ARGS[@]}" :mobile:assembleKsuRelease)
     APK_INPUT="$REPO_ROOT/mobile/build/outputs/apk/ksu/release/mobile-ksu-release-unsigned.apk"
     if [[ ! -f "$APK_INPUT" ]]; then
         APK_INPUT="$REPO_ROOT/mobile/build/outputs/apk/ksu/release/mobile-ksu-release.apk"
     fi
     VERIFY_ARGS=(--release)
 else
-    (cd "$REPO_ROOT" && ANDROID_HOME="$ANDROID_HOME" ./gradlew :mobile:assembleKsuDebug)
+    (cd "$REPO_ROOT" && ANDROID_HOME="$ANDROID_HOME" ./gradlew "${GRADLE_ARGS[@]}" :mobile:assembleKsuDebug)
     APK_INPUT="$REPO_ROOT/mobile/build/outputs/apk/ksu/debug/mobile-ksu-debug.apk"
     VERIFY_ARGS=()
 fi
@@ -120,10 +122,24 @@ DAEMON_BIN="$REPO_ROOT/ksu-daemon/target/aarch64-linux-android/$PROFILE/meowz-da
 
 echo "=== [3/4] Packaging zero-mount KernelSU module ZIP ==="
 MODULE_ZIP="$OUT_DIR/meowz-ksu-module-${VERSION}-${SHORT_SHA}.zip"
+MODULE_CODE_ARGS=()
+# Opt in only for a paired DU/substrate release. Standalone legacy callers
+# retain the existing module version-code policy by default.
+case "${MODULE_VERSION_CODE_FROM_APK:-0}" in
+    0) ;;
+    1)
+        apk_version_code=$("$BT_DIR/aapt" dump badging "$STANDALONE_APK" |
+            sed -n "s/^package: .*versionCode='\([0-9][0-9]*\)'.*/\1/p")
+        [[ "$apk_version_code" =~ ^[1-9][0-9]{0,17}$ ]] || exit 1
+        MODULE_CODE_ARGS=(--version-code "$apk_version_code")
+        ;;
+    *) echo "Invalid MODULE_VERSION_CODE_FROM_APK" >&2; exit 2 ;;
+esac
 bash "$REPO_ROOT/packaging/android-kernelsu/build.sh" \
     --binary "$DAEMON_BIN" \
     --apk "$STANDALONE_APK" \
     --version "$VERSION" \
+    "${MODULE_CODE_ARGS[@]}" \
     --out "$MODULE_ZIP"
 cp -f "$MODULE_ZIP" "$REPO_ROOT/ksu-daemon/target/meowz-ksu-module.zip"
 
