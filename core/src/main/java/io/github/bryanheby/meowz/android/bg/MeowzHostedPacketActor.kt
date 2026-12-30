@@ -39,7 +39,6 @@ internal class MeowzHostedPacketActor(
     private val proxyRetired: (ProxyQueue) -> Unit,
     private val permitRustTier: ((ByteArray) -> Boolean)? = null,
     private val permitProxy: ((ByteArray) -> Boolean)? = null,
-    ordinaryFactory: ((() -> Unit) -> HostedOrdinaryLane)? = null,
     private val confirmServiceInstallation: () -> Unit,
 ) : Closeable {
     internal class ProxyQueue(
@@ -86,13 +85,6 @@ internal class MeowzHostedPacketActor(
     private var started = false
     private var closed = false
     private val changedByte = byteArrayOf(1)
-    private val ordinary = try {
-        ordinaryFactory?.invoke(::wake)
-    } catch (error: Throwable) {
-        changed.forEach { runCatching(it::close) }
-        throw error
-    }
-
     init {
         // Constructor failure leaves the initial descriptor with the caller.
         proxy?.wakeOwnedByActor = true
@@ -135,7 +127,6 @@ internal class MeowzHostedPacketActor(
             retired = true
             stagedProxy.rejectPending()
             proxyQueue?.takeIf { it.adoptionResult() == null }?.adoption?.finish(false)
-            ordinary?.retire()
             if (!closed) signal()
         }
     }
@@ -147,8 +138,6 @@ internal class MeowzHostedPacketActor(
         written
     }
 
-    fun prepareOrdinary(): Boolean = ordinary?.start() ?: true
-
     fun run() {
         synchronized(state) {
             check(!started && !closed)
@@ -156,10 +145,8 @@ internal class MeowzHostedPacketActor(
             actor = Thread.currentThread()
         }
         try {
-            ordinary.use {
-                confirmServiceInstallation()
-                pump()
-            }
+            confirmServiceInstallation()
+            pump()
         } finally {
             synchronized(state) {
                 // The pump has stopped, even if its SDK lanes need time to finish closing.
@@ -190,7 +177,6 @@ internal class MeowzHostedPacketActor(
                 stagedProxy.rejectPending()
             }
         }
-        ordinary?.close()
     }
 
     private fun signal() {
@@ -210,8 +196,6 @@ internal class MeowzHostedPacketActor(
         val wakeBytes = ByteArray(64)
         var pendingProxyOutput = 0
         val proxyIngress = HostedProxyIngress()
-        var pendingOrdinaryFrame: ByteArray? = null
-        var ordinaryReady = ordinary != null
         var hostedReady = true
         var service: HostedServiceForwardingLane? = null
         var serviceReady = false
@@ -269,7 +253,6 @@ internal class MeowzHostedPacketActor(
                 service = nextService
                 serviceReady = service != null
             }
-            ordinary?.checkLive()
             var ready = 0
             if (proxyQueue?.isCurrent() == false) discardProxy(ProxyQueueRetirement.UnderlayChanged)
             proxyQueue?.let { queue ->
@@ -284,9 +267,9 @@ internal class MeowzHostedPacketActor(
                 }
             }
             if (retired || !currentOwner()) break
-            val needsWrite = hostedReady || serviceReady || ordinaryReady || pendingOrdinaryFrame != null ||
+            val needsWrite = hostedReady || serviceReady ||
                 pendingProxyOutput > 0 || ready and READABLE != 0
-            // The proxy queue cannot suspend reads for the RT and ordinary lanes.
+            // The proxy queue cannot suspend reads for the RT lane.
             tunEvent.events = (OsConstants.POLLIN or
                 (if (needsWrite) OsConstants.POLLOUT else 0)).toShort()
             val proxyCanRetry = proxyIngress.waiting && ready and WRITABLE != 0
@@ -302,7 +285,6 @@ internal class MeowzHostedPacketActor(
                 hostedReady = true
                 service = serviceSlots.reconcile()
                 serviceReady = service != null
-                ordinaryReady = ordinary != null
             }
             proxyEvent?.takeIf { it.ready(OsConstants.POLLIN) }?.let {
                 nonblocking { Os.read(it.fd, wakeBytes, 0, 8) }
@@ -312,13 +294,6 @@ internal class MeowzHostedPacketActor(
                 if (proxyIngress.rejected) discardProxy(ProxyQueueRetirement.SubmitRejected)
             }
             if (tunEvent.ready(OsConstants.POLLOUT)) {
-                if (ordinary != null && (ordinaryReady || pendingOrdinaryFrame != null)) {
-                    val frame = pendingOrdinaryFrame ?: ordinary.receive()
-                    ordinaryReady = frame != null
-                    val reply = frame?.let(ordinary::authorizedReply)
-                    pendingOrdinaryFrame = if (reply != null && synchronized(state) { write(reply, reply.size) } == 0)
-                        frame else null
-                }
                 if (hostedReady) hostedReady = when (session.writeNext(offer)) {
                     is HostedWrite.Written, HostedWrite.Dropped -> true
                     // A route lease can retire while the shared TUN is still
@@ -374,14 +349,11 @@ internal class MeowzHostedPacketActor(
             // the paired request delivered by this RT actor can authorize it.
             echoReplies.consumeReply(packet) || permitRustTier?.invoke(packet) != false
         }
-        val admission = if (!managed && proxyConfigured && egress == HostedPacketEgress.Discard)
-            ordinary?.authorize(packet) else null
         synchronized(state) {
             if (retired || !currentOwner()) return@synchronized
             when {
                 egress == HostedPacketEgress.RustTier -> session.submit(offer, packet)
                 egress == HostedPacketEgress.Proxy -> proxyIngress.offer(packet, ::submitProxy)
-                admission != null -> ordinary?.submit(packet, admission)
                 else -> Unit
             }
         }

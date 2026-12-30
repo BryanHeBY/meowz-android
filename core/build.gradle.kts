@@ -118,9 +118,6 @@ android {
     sourceSets.named("main") {
         java.srcDir("src/withoutZeroTier/java")
         jniLibs.srcDir(prepareMeowz.flatMap { it.bundleDirectory.dir("jniLibs") })
-        if (rustTierHosted) {
-            providers.gradleProperty("RUSTTIER_HOSTED_JNI").orNull?.let { jniLibs.srcDir(it) }
-        }
     }
 
     defaultConfig {

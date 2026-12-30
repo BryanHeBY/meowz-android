@@ -903,9 +903,8 @@ class VpnService : BaseVpnService(), BaseService.Interface {
         }
         val appCapture = hostedInventoryCapture(appPolicy.proxy, appPolicy.rustTier, hostedAppInventory(this))
         appCapture.emptyScope()?.let { throw HostedFailure(it.channel, it.code) }
-        if (appCapture.needsOrdinaryDirect && (!HostedOrdinaryLane.available ||
-                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isLockdownEnabled) ||
-                routes?.owner?.reviewUnderlayCurrent() != true)) throw HostedFailure(
+        // Public SDK direct forwarding is not yet available; retain the saved rules.
+        if (appCapture.needsOrdinaryDirect) throw HostedFailure(
             if (active?.mode?.rustTier == target.rustTier && active?.mode?.proxy == false)
                 HostedModeCoordinator.Channel.Proxy else HostedModeCoordinator.Channel.RustTier,
             "rusttier_app_rules_need_direct",

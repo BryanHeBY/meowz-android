@@ -411,29 +411,13 @@ internal class HostedVpnOwner(
             val tuple = TunFlowTuple.read(packet) ?: return false
             return vote(configured, effective, ownerGroup(tuple, inventory)) == HostedAppVote.Allow
         }
+        if (capture.needsOrdinaryDirect) return "rusttier_app_rules_need_direct"
         val actor = try {
             MeowzHostedPacketActor(
                 fd, runtime, next, live::get, physicalLan.routes, effective.routes, proxy,
                 proxyRetired = { proxyRetired(this, it) },
                 permitRustTier = { packet -> permits(packet, apps.rustTier, capture.rustTier) },
                 permitProxy = { packet -> permits(packet, apps.proxy, capture.proxy) },
-                ordinaryFactory = if (capture.needsOrdinaryDirect) ({ wake ->
-                    val logged = AtomicBoolean()
-                    checkNotNull(HostedOrdinaryLane.open(local, { tuple ->
-                        val owner = ownerGroup(tuple, inventory)
-                        owner?.takeIf {
-                            vote(apps.rustTier, capture.rustTier, it) == HostedAppVote.Allow &&
-                                vote(apps.proxy, capture.proxy, it) == HostedAppVote.Deny
-                        }?.let { HostedOrdinaryLane.AppIdentity(it.uid, it.representative) }
-                    }, { socket ->
-                        val bound = !service.isLockdownEnabled && reviewUnderlayCurrent() &&
-                            underlay.bind(socket, next.key.token) != null && reviewUnderlayCurrent()
-                        if (bound && logged.compareAndSet(false, true)) {
-                            android.util.Log.i("MeowzOrdinaryEgress", "protected_ordinary_socket_bound")
-                        }
-                        bound
-                    }, wake))
-                }) else null,
                 confirmServiceInstallation = {
                     // This callback already runs on the sole packet actor, with its original descriptor.
                     servicePortInstallation = portAttachment?.takeIf {
@@ -473,7 +457,6 @@ internal class HostedVpnOwner(
         }
         var published = false
         try {
-            if (!withContext(Dispatchers.IO) { actor.prepareOrdinary() }) return "rusttier_app_rules_need_direct"
             val stale = when {
                 !live.get() || !stillCurrent() -> "superseded"
                 currentPhysicalPath()?.let { MeowzHostedTunRoutes.physicalLan(it.second) } != physicalLan -> "physical_changed"

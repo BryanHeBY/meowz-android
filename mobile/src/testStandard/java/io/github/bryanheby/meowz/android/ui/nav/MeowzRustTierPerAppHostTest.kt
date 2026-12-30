@@ -18,6 +18,10 @@ import org.rusttier.android.perapp.PolicyRead
 import org.rusttier.android.ui.PerAppRuntimeSummary
 
 class MeowzRustTierPerAppHostTest {
+    @Test fun independentAppRuleEntryIsNotExportedToSdkUntilPublicDirectForwardingExists() {
+        assertNull(unavailableHostedPerAppHost())
+    }
+
     private val policy = PerAppPolicy(PerAppMode.Allow, setOf("test.allowed"))
     private val installed = HostedVpnModeState(
         1, false, true, false, true, "Applied", null, null,

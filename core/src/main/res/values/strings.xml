@@ -23,7 +23,7 @@
     <string name="vpn_start_core_failed">The MeowZ core could not start with this configuration. Review the selected subscription and try again.</string>
     <string name="vpn_proxy_reader_stopped">Proxy packet processing stopped. Turn on the proxy to reconnect.</string>
     <string name="vpn_permission_revoked">Android revoked VPN access. Reconnect and grant VPN access to continue.</string>
-    <string name="vpn_rusttier_app_rules_need_direct">Independent app rules cannot be installed together with the current MeowZ app filter.</string>
+    <string name="vpn_rusttier_app_rules_need_direct">Independent app rules are temporarily unavailable until the RustTier SDK supports direct forwarding. Saved rules are retained.</string>
     <string name="vpn_rusttier_app_rules_empty">No apps are eligible for this virtual network connection. Review the virtual network per-app rules before reconnecting. If the virtual network follows MeowZ, check the marked entries in the MeowZ tab.</string>
     <string name="vpn_app_capture_unavailable">The app rule contains an unavailable app or a shared app identity. Review the selected apps before reconnecting.</string>
     <string name="vpn_rusttier_app_rules_invalid">The virtual network app rules could not be read. Review and save them again.</string>
