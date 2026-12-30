@@ -26,7 +26,7 @@ lifecycle actions rather than falling back.
   UDS remains /dev/meowz/meowz.sock. The existing persisted MeowZ startOnBoot setting independently decides whether
   proxy engine/network forwarding starts after the control daemon initializes.
   No setting is rewritten by the split. The wrapper uses a one-run owned group,
-  the same supervisor lock and exact PID start-time identity, same app UID
+  the same supervisor lock (FD9 explicitly inherited by flock on Android mksh) and exact PID start-time identity, same app UID
   relabel/ping logic. It never respawns itself; DU restart policy owns retries.
 - State remains /data/local/meowz (config, profiles, ledger, network ownership
   journals). The thin installer refuses a live owner and does not recursively

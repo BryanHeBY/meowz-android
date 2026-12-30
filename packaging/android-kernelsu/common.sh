@@ -112,8 +112,11 @@ wait_and_label_socket() {
 
 # Hold fd 9 across child exits and backoff. Close it when starting children.
 lock_supervisor() {
-    exec 9>>"$DATA_DIR/logs/supervisor.lock"
-    flock -n 9
+    exec 9>>"$DATA_DIR/logs/supervisor.lock" || return 1
+    # Android mksh marks descriptors opened with exec as close-on-exec.
+    # Explicit self-redirection keeps this exact open file description
+    # available to flock; the parent shell retains the lock afterwards.
+    flock -n 9 9>&9
 }
 
 process_start() {

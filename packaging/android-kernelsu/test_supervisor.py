@@ -46,6 +46,30 @@ class SupervisorTest(unittest.TestCase):
         return subprocess.run(["sh", self.module / script], env=self.env, timeout=15,
                               capture_output=True, text=True)
 
+    def test_supervisor_lock_is_held_by_parent_and_released_on_exit(self):
+        # Check the same open file description survives the flock command.
+        holder = subprocess.Popen(
+            ["sh", "-c", '. "$0"; lock_supervisor || exit 1; echo locked; read stop',
+             self.module / "common.sh"], env=self.env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        )
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "locked")
+            contender = subprocess.run(
+                ["sh", "-c", '. "$0"; lock_supervisor', self.module / "common.sh"],
+                env=self.env, timeout=3)
+            self.assertNotEqual(contender.returncode, 0)
+        finally:
+            if holder.stdin:
+                holder.stdin.close()
+            holder.wait(timeout=3)
+            if holder.stdout:
+                holder.stdout.close()
+        free = subprocess.run(
+            ["sh", "-c", '. "$0"; lock_supervisor', self.module / "common.sh"],
+            env=self.env, timeout=3)
+        self.assertEqual(free.returncode, 0)
+
     def test_stale_start_time_cannot_keep_readiness_wait_alive(self):
         start = Path(f"/proc/{os.getpid()}/stat").read_text().split()[21]
         (self.logs / "daemon.pid").write_text(f"{os.getpid()} {start}\n")
