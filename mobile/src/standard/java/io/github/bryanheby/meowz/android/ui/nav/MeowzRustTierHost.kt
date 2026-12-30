@@ -164,7 +164,7 @@ internal class HostedRouteFailureState {
     }
 }
 
-internal fun unavailableHostedPerAppHost(): RustTierPerAppHost? = null
+internal fun hostedPerAppRulesSupported(apiLevel: Int): Boolean = apiLevel >= 33
 
 internal class MeowzRustTierPerAppHost(
     private val appContext: Context,
@@ -172,7 +172,7 @@ internal class MeowzRustTierPerAppHost(
     scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : RustTierPerAppHost {
-    private val supported = false // Wait for public SDK independent direct forwarding.
+    private val supported = hostedPerAppRulesSupported(Build.VERSION.SDK_INT)
     private val summaries = Summaries(supported)
     override val summaryFlow: StateFlow<PerAppRuntimeSummary> = summaries.flow
     override val pruneUninstalledOnOpen: Boolean = false
@@ -190,7 +190,7 @@ internal class MeowzRustTierPerAppHost(
     }
 
     init {
-        if (supported) scope.launch {
+        scope.launch {
             refresh()
             hostedMode.collect {
                 summaries.update { summary ->
@@ -205,7 +205,6 @@ internal class MeowzRustTierPerAppHost(
     }
 
     override suspend fun loadSummary(): PerAppRuntimeSummary = withContext(ioDispatcher) {
-        if (!supported) return@withContext summaries.flow.value
         summaries.update { readSummary(it) }
     }
 
@@ -226,7 +225,6 @@ internal class MeowzRustTierPerAppHost(
     }
 
     override suspend fun resetCorruptPolicy() {
-        check(supported) { "Independent RustTier app rules are temporarily unavailable" }
         // The SDK picker requests this only after the user confirms the reset.
         withContext(ioDispatcher) {
             summaries.update { previous ->
@@ -238,7 +236,6 @@ internal class MeowzRustTierPerAppHost(
 
     override suspend fun savePolicy(policy: PerAppPolicy): Result<PerAppRuntimeSummary> =
         withContext(ioDispatcher) {
-            if (!supported) return@withContext Result.failure(IllegalStateException("Independent RustTier app rules are temporarily unavailable"))
             try {
                 Result.success(summaries.update {
                     val canonical = policy.normalized()
@@ -381,8 +378,12 @@ class MeowzRustTierHost(
     )
     override val startOnBoot: RustTierStartOnBootHost = startOnBootHost
 
-    // The SDK only hides this entry when the optional host is absent.
-    override val perApp: RustTierPerAppHost? = unavailableHostedPerAppHost()
+    private val perAppHost = MeowzRustTierPerAppHost(
+        appContext = appContext,
+        hostedMode = vpn.hostedMode,
+        scope = scope,
+    )
+    override val perApp: RustTierPerAppHost = perAppHost
 
     private val portOwner = MutableStateFlow<HostedPortRuntimeOwner?>(null)
     private val portRuntimeState = MutableStateFlow(
@@ -638,6 +639,7 @@ class MeowzRustTierHost(
     fun onTabOpened() {
         scope.launch {
             startOnBootHost.refresh()
+            perAppHost.refresh()
             portForwardingAdapter.loadSummary()
         }
     }

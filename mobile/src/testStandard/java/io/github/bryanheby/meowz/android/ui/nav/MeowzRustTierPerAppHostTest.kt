@@ -18,8 +18,11 @@ import org.rusttier.android.perapp.PolicyRead
 import org.rusttier.android.ui.PerAppRuntimeSummary
 
 class MeowzRustTierPerAppHostTest {
-    @Test fun independentAppRuleEntryIsNotExportedToSdkUntilPublicDirectForwardingExists() {
-        assertNull(unavailableHostedPerAppHost())
+    @Test fun independentAppRulesStayAvailableWithoutOrdinaryDirectCompanion() {
+        assertFalse(hostedPerAppRulesSupported(32))
+        assertTrue(hostedPerAppRulesSupported(33))
+        assertTrue(hostedPerAppRulesSupported(37))
+        assertEquals(PerAppMode.All, PerAppPolicy().mode)
     }
 
     private val policy = PerAppPolicy(PerAppMode.Allow, setOf("test.allowed"))
