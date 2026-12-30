@@ -1241,8 +1241,9 @@ mod daemon_process {
         native.terminate();
 
         // Host defaults intentionally disable SELinux; the managed invocation
-        // requires an explicit true policy. The extra test UID is authorized
-        // independently of Android production SELinux peer domains.
+        // requires explicit true policy. Linux fixture peers intentionally
+        // lack production Android SELinux domains; use socket inode and
+        // SO_PEERCRED to establish daemon identity, not a business RPC.
         let cfg = Store::open(f.dir.path()).unwrap().config_path();
         fs::write(
             &cfg,
@@ -1252,8 +1253,26 @@ mod daemon_process {
             ),
         )
         .unwrap();
-        let live = f.serve_args(&["serve", "--du-managed"]);
-        assert!(!ready.exists(), "business status alone is not DU readiness");
+        let mut live = ChildGuard(
+            f.command()
+                .args(["serve", "--du-managed"])
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            assert!(
+                live.0.try_wait().unwrap().is_none(),
+                "managed daemon exited"
+            );
+            if std::os::unix::net::UnixStream::connect(&f.socket).is_ok() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "business listener missing");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(!ready.exists(), "business socket alone is not DU readiness");
         // Only the fixture's own unreaped child is signalled. In production
         // the signed wrapper sends this after the verified business UDS label.
         assert_eq!(
@@ -1262,7 +1281,29 @@ mod daemon_process {
         );
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if std::os::unix::net::UnixStream::connect(&ready).is_ok() {
+            if let Ok(peer) = std::os::unix::net::UnixStream::connect(&ready) {
+                use std::os::fd::AsRawFd;
+                let mut cred = libc::ucred {
+                    pid: 0,
+                    uid: 0,
+                    gid: 0,
+                };
+                let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+                // SAFETY: valid connected fd, writable credentials and length.
+                assert_eq!(
+                    unsafe {
+                        libc::getsockopt(
+                            peer.as_raw_fd(),
+                            libc::SOL_SOCKET,
+                            libc::SO_PEERCRED,
+                            (&mut cred as *mut libc::ucred).cast(),
+                            &mut len,
+                        )
+                    },
+                    0
+                );
+                assert_eq!(cred.pid as u32, live.0.id());
+                assert_eq!(cred.uid, current_uid());
                 break;
             }
             assert!(
@@ -1272,7 +1313,6 @@ mod daemon_process {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(fs::symlink_metadata(&ready).unwrap().mode() & 0o777, 0o600);
-        assert_eq!(f.status().unwrap()["pid"], live.0.id());
         live.terminate();
         assert!(!ready.exists());
         assert!(!f.socket.exists());
