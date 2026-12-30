@@ -10,8 +10,19 @@ case "$abi" in
 esac
 commit=$(sed -n 's/^meowzDev=//p' gradle/android-upstreams.properties)
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || exit 1
-ndk=${ANDROID_NDK_HOME:-${ANDROID_HOME:?}/ndk/28.2.13676358}
-grep -Fxq 'Pkg.Revision = 28.2.13676358' "$ndk/source.properties"
+# Hosted runners may export ANDROID_NDK_HOME for their default, differently
+# versioned NDK. Prefer the exact SDK package installed by our workflow.
+if [[ -n "${ANDROID_HOME:-}" ]]; then
+    ndk="$ANDROID_HOME/ndk/28.2.13676358"
+else
+    ndk="${ANDROID_NDK_HOME:?Set ANDROID_HOME or exact ANDROID_NDK_HOME}"
+fi
+if [[ ! -f "$ndk/source.properties" ]] ||
+    ! grep -Fxq 'Pkg.Revision = 28.2.13676358' "$ndk/source.properties"; then
+    printf 'Expected NDK 28.2.13676358 at %s\n' "$ndk" >&2
+    exit 1
+fi
+printf 'Verified NDK 28.2.13676358 at %s\n' "$ndk"
 export ANDROID_NDK_HOME="$ndk"
 # Same CMake and digest used by Core's official Android CI.
 root="$PWD"
