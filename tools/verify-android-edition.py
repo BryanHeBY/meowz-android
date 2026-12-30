@@ -242,7 +242,7 @@ def main():
     with ZipFile(args.apk) as apk, tempfile.TemporaryDirectory() as directory:
         verify_edition_dex(apk, "standard")
         sdk = properties(ROOT / "gradle/rusttier-sdk.properties")
-        hosted = properties(ROOT / "gradle/rusttier-trial.properties")
+        hosted = properties(ROOT / "gradle/rusttier-hosted.properties")
         require(hosted["revision"] == sdk["revision"], "Hosted runtime revision mismatch")
         hosted.update({key: value for key, value in sdk.items()
                        if key.endswith(".libRustTierOneJNI.so")})

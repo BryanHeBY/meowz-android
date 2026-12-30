@@ -215,7 +215,7 @@ def verify(args):
             require(not re.search(r"\(string\d+\)[^\n]*(?:RustTier|ZeroTier)", resources, re.I),
                     "Overlay wording in Lite resources")
         if args.edition == "standard":
-            hosted = properties(ROOT / "gradle/rusttier-trial.properties")
+            hosted = properties(ROOT / "gradle/rusttier-hosted.properties")
             sdk = properties(ROOT / "gradle/rusttier-sdk.properties")
             require(hosted["revision"] == sdk["revision"], "Hosted and SDK revision differ")
             hosted.update({k: v for k, v in sdk.items() if k.endswith(".libRustTierOneJNI.so")})
