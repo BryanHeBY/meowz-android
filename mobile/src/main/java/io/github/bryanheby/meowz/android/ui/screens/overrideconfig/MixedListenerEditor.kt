@@ -17,6 +17,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -62,7 +63,7 @@ internal fun MixedListenerEditor(
     val proposed = if (choice == MixedPortChoice.Custom && entered == null) null
         else configured ?: legacyPort ?: profile?.profileValues?.takeIf { it.mixedPortAvailable }?.let { it.mixedPort ?: 7895 }
     SectionHeader(stringResource(R.string.advanced_listeners))
-    GlassCard(modifier = Modifier.fillMaxWidth()) {
+    GlassCard(modifier = Modifier.fillMaxWidth().testTag("mixed_listener_settings")) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 text = listenerStatusText(status),
