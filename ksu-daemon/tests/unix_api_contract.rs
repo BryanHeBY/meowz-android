@@ -1240,6 +1240,18 @@ mod daemon_process {
         );
         native.terminate();
 
+        // Host defaults intentionally disable SELinux; the managed invocation
+        // requires an explicit true policy. The extra test UID is authorized
+        // independently of Android production SELinux peer domains.
+        let cfg = Store::open(f.dir.path()).unwrap().config_path();
+        fs::write(
+            &cfg,
+            format!(
+                "allowed_app_uids = [{}]\nenforce_selinux = true\n",
+                current_uid()
+            ),
+        )
+        .unwrap();
         let live = f.serve_args(&["serve", "--du-managed"]);
         assert!(!ready.exists(), "business status alone is not DU readiness");
         // Only the fixture's own unreaped child is signalled. In production
