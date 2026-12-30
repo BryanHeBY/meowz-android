@@ -272,6 +272,7 @@ jobs:
             ${{ runner.temp }}/meowz-ksu-paired-QA-ONLY.zip
             ${{ runner.temp }}/meowz-du-QA-ONLY/*.zip
             ${{ runner.temp }}/meowz-du-QA-ONLY/*.tar
+            ${{ runner.temp }}/meowz-du-QA-ONLY/*.gz
             ${{ runner.temp }}/meowz-du-QA-ONLY/*.zst
             ${{ runner.temp }}/meowz-du-QA-ONLY/fixture-public.pem
             ${{ runner.temp }}/meowz-du-QA-ONLY/DU_PREPARE_RECEIPT.json

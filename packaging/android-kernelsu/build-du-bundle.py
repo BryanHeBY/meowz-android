@@ -5,6 +5,8 @@ Inputs are an explicitly approved existing native bundle, never a live module
 directory. No APK is re-signed; no signing secrets are read or created here.
 """
 import argparse
+from contextlib import ExitStack
+import gzip
 import hashlib
 import io
 import json
@@ -175,7 +177,14 @@ def finalize(args):
     actual = {p.relative_to(root).as_posix() for p in (root / "payload").rglob("*")
               if not p.is_dir() or p.is_symlink()}
     require(actual == declared, "undeclared prepared payload objects")
-    with args.out.open("xb") as output, tarfile.open(fileobj=output, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+    # Formal distribution is deterministic gzip; uncompressed TAR remains
+    # available for internal fixtures and byte-for-byte archive comparison.
+    require(args.out.name.endswith((".du.tar", ".du.tar.gz")), "expected .du.tar or .du.tar.gz")
+    with ExitStack() as stack:
+        output = stack.enter_context(args.out.open("xb"))
+        if args.out.name.endswith(".du.tar.gz"):
+            output = stack.enter_context(gzip.GzipFile(filename="", fileobj=output, mode="wb", mtime=0))
+        tar = stack.enter_context(tarfile.open(fileobj=output, mode="w", format=tarfile.USTAR_FORMAT))
         for name, data, mode in [("manifest.json", manifest_bytes, 0o644),
                                  ("manifest.sig", signature, 0o644), *contents]:
             info = tarfile.TarInfo(name)

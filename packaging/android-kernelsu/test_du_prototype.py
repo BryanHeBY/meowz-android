@@ -1,5 +1,6 @@
 """Host-only DU hybrid lifecycle fixtures; never run actual Android/KSU commands."""
 import hashlib
+import gzip
 import json
 import os
 from pathlib import Path
@@ -239,6 +240,14 @@ while True: time.sleep(.05)
         subprocess.run(["python3", MODULE / "build-du-bundle.py", "finalize",
                         "--prepared", prepared, "--signature", sig, "--public-key", pub,
                         "--out", archive], check=True, capture_output=True)
+        compressed = self.root / "fixture.du.tar.gz"
+        repeated = self.root / "second.du.tar.gz"
+        for output in (compressed, repeated):
+            subprocess.run(["python3", MODULE / "build-du-bundle.py", "finalize",
+                            "--prepared", prepared, "--signature", sig, "--public-key", pub,
+                            "--out", output], check=True, capture_output=True)
+        self.assertEqual(compressed.read_bytes(), repeated.read_bytes())
+        self.assertEqual(gzip.decompress(compressed.read_bytes()), archive.read_bytes())
         with tarfile.open(archive) as tar:
             self.assertEqual(tar.extractfile("manifest.sig").read(), sig.read_bytes())
             self.assertEqual(tar.extractfile("payload/bin/meowz-daemon").read(), fake_elf)

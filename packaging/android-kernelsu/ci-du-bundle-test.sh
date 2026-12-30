@@ -17,7 +17,12 @@ openssl genpkey -algorithm Ed25519 -out "$keydir/fixture.pem"
 openssl pkey -in "$keydir/fixture.pem" -pubout -out "$out/fixture-public.pem"
 openssl pkeyutl -sign -rawin -inkey "$keydir/fixture.pem"     -in "$out/prepared/manifest.signing.bin" -out "$keydir/signature"
 python3 "$module/build-du-bundle.py" finalize --prepared "$out/prepared"     --signature "$keydir/signature" --public-key "$out/fixture-public.pem"     --out "$out/meowz-managed-QA-ONLY.du.tar"
+python3 "$module/build-du-bundle.py" finalize --prepared "$out/prepared" \
+    --signature "$keydir/signature" --public-key "$out/fixture-public.pem" \
+    --out "$out/meowz-managed-QA-ONLY.du.tar.gz"
+gzip -dc "$out/meowz-managed-QA-ONLY.du.tar.gz" | cmp - "$out/meowz-managed-QA-ONLY.du.tar"
 zstd -q -f -o "$out/meowz-managed-QA-ONLY.du.tar.zst" -- "$out/meowz-managed-QA-ONLY.du.tar"
+zstd -q -dc "$out/meowz-managed-QA-ONLY.du.tar.zst" | cmp - "$out/meowz-managed-QA-ONLY.du.tar"
 cp "$out/prepared/meowz-ksu-du-substrate.zip" "$out/meowz-ksu-du-substrate-QA-ONLY.zip"
 # Validate exact bytes and release split properties before upload.
 python3 - "$src" "$out" <<'PY'
@@ -42,6 +47,6 @@ PY
 cp "$out/prepared/DU_PREPARE_RECEIPT.json" "$out/DU_PREPARE_RECEIPT.json"
 (
     cd "$out"
-    sha256sum *.zip *.tar *.zst fixture-public.pem DU_PREPARE_RECEIPT.json > SHA256SUMS
+    sha256sum *.zip *.tar *.gz *.zst fixture-public.pem DU_PREPARE_RECEIPT.json > SHA256SUMS
     sha256sum -c SHA256SUMS
 )

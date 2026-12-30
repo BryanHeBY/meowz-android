@@ -85,13 +85,15 @@ and stand-alone signed APK are unchanged. Operator signs manifest.signing.bin
 with approved Ed25519 key to a raw 64-byte signature outside this repository;
 build script accepts only the signature and PEM public key, not private key or
 password, and verifies the signature plus payload hashes before writing a new
-DU TAR.
+deterministic DU TAR.GZ. Internal CI also validates uncompressed TAR and Zstd
+against the identical signed TAR bytes; only .du.tar.gz is a formal release
+artifact.
 
     python3 packaging/android-kernelsu/build-du-bundle.py finalize \
       --prepared /new/prepared/path --signature /approved/manifest.sig \
-      --public-key /approved/operator.pub.pem --out /new/meowz-managed.du.tar
+      --public-key /approved/operator.pub.pem --out /new/meowz-managed.du.tar.gz
 
-No trust enrollment or install is included. The separate KSU ZIP and DU TAR
+No trust enrollment or install is included. The separate KSU ZIP and DU TAR.GZ
 must not simultaneously own the original daemon. Real migration should first
 record/stop the native owner and verify its existing cleanup, back up state,
 stage both packages, reboot only when required for KSU substrate change, prove
