@@ -36,6 +36,36 @@ class HostedAppInventoryTest {
     ) = HostedAppInventory(records::get, packages, excludedPackages = setOf(own), missingReason = missingReason,
         visibleInstalledPackages = visibleInstalledPackages, userUid = user)
 
+    @Test fun directLaneRequirementMatchesEffectiveProxyAndRustTierScopes() {
+        // An old saved proxy allowlist must not affect a standalone RT start.
+        val rt = VpnAppCapture.fromPerAppPolicy(PerAppPolicy())
+        val alone = hostedInventoryCapture(null, rt, inventory())
+        assertFalse(alone.needsOrdinaryDirect)
+        assertEquals(all, alone.rustTier)
+        assertNull(alone.emptyScope())
+
+        val normal = hostedInventoryCapture(all, rt, inventory())
+        assertFalse(normal.needsOrdinaryDirect)
+        assertEquals(all, normal.proxy)
+        assertNull(normal.emptyScope())
+
+        val restricted = allow(a)
+        val mixed = hostedInventoryCapture(restricted, rt, inventory())
+        assertTrue(mixed.needsOrdinaryDirect)
+        assertEquals(restricted, mixed.proxy)
+        assertEquals(all, mixed.rustTier)
+        assertEquals(all, mixed.platform)
+        assertNull(mixed.emptyScope())
+
+        val same = hostedInventoryCapture(restricted, restricted, inventory())
+        assertFalse(same.needsOrdinaryDirect)
+        assertEquals(restricted, same.platform)
+
+        val explicitExclusion = hostedInventoryCapture(exclude(a), rt, inventory())
+        assertTrue(explicitExclusion.needsOrdinaryDirect)
+        assertEquals(exclude(a), explicitExclusion.proxy)
+    }
+
     @Test fun `missing names do not invalidate 54 saved selections or mutate either rule`() {
         val saved = allow(a, d, *Array(52) { "$missing$it" })
         val plan = hostedInventoryCapture(saved, null, inventory())
